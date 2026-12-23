@@ -18,8 +18,10 @@
 
 `main`에 병합하려면 GitHub Actions에서 아래 두 검사를 모두 통과하고 리뷰어 1명 이상의 승인을 받아야 한다.
 
-- [agent-check](../.github/workflows/check.yml)는 Python 3.12에서 `python scripts/check.py`를 실행한다. `main` 푸시에도 같은 검사를 실행한다.
+- [agent-check](../.github/workflows/check.yml)는 PR을 열거나 다시 열 때, 새 커밋을 푸시할 때, 초안을 리뷰 가능 상태로 바꿀 때 Python 3.12에서 `python scripts/check.py`를 실행한다. `main` 푸시에도 같은 검사를 실행한다.
 - [pr-rules](../.github/workflows/pr-rules.yml)는 PR을 열거나 다시 열 때, 커밋을 푸시할 때, 제목이나 본문을 수정할 때 실행한다. 저장소를 체크아웃하지 않고 PR 정보만 읽는다.
+
+제목이나 본문만 수정하면 `pr-rules`만 다시 실행한다. PR 대상을 다른 브랜치에서 `main`으로 바꾼 뒤 `agent-check` 결과가 없으면 PR을 닫았다가 다시 열어 두 검사를 실행한다.
 
 `pr-rules`가 실패하면 아래 항목을 확인한다.
 
@@ -33,9 +35,12 @@
 
 | 경로 | 허용 목적 |
 | --- | --- |
-| `harness/model.py` | 모델 공급자 SDK 호출 |
+| `harness/model.py` | 모델 공급자 SDK 호출과 LangChain 채팅 모델 초기화 |
 | `clients/backend.py` | 백엔드 도구 API 통신 |
-| `persistence/checkpoint.py` | 합의한 대화 체크포인트 연결 |
+| `persistence/checkpoint.py` | PostgreSQL 대화 체크포인트 연결 (`psycopg`, `psycopg2` 등) |
+| `persistence/cache.py` | 복구 가능한 임시 캐시에만 `redis` 또는 `valkey` 클라이언트 사용 |
+
+`langchain.chat_models`와 `langchain_community.chat_models`는 모델 초기화 경로에서만 가져온다. `openai`, `langchain_openai`와 커뮤니티 패키지의 `ChatOpenAI` 직접 import는 이 경로에서도 금지한다.
 
 실제 ERP·메일·그래프·검색 호출은 백엔드가 맡는다. 예외가 필요한 경우 허용 모듈과 금지 모듈의 테스트를 한 쌍으로 추가한다. 정적 검사는 명시된 import를 확인한다. 동적 로딩, 호출 주소, 인증·권한과 승인 대조는 런타임 테스트에서도 확인해야 한다.
 

@@ -9,10 +9,36 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = Path("src/venfit_agent")
 # Keep these exceptions narrow. Adding a new client needs an explicit review.
 BOUNDARIES = {
-    "harness/model.py": ("anthropic", "boto3", "botocore", "langchain_aws", "langchain_anthropic"),
+    # Global bans take precedence over broader module exceptions.
+    "": (
+        "openai",
+        "langchain_openai",
+        "langchain_community.chat_models.ChatOpenAI",
+        "langchain_community.chat_models.openai",
+        "smtplib",
+        "imaplib",
+        "neo4j",
+        "elasticsearch",
+        "sqlalchemy",
+        "asyncpg",
+    ),
+    "harness/model.py": (
+        "anthropic",
+        "boto3",
+        "botocore",
+        "langchain_aws",
+        "langchain_anthropic",
+        "langchain.chat_models",
+        "langchain_community.chat_models",
+    ),
     "clients/backend.py": ("httpx", "requests", "aiohttp", "urllib.request", "http.client"),
-    "persistence/checkpoint.py": ("langgraph.checkpoint.postgres", "psycopg", "psycopg_pool"),
-    "": ("openai", "smtplib", "imaplib", "neo4j", "elasticsearch", "sqlalchemy", "asyncpg"),
+    "persistence/checkpoint.py": (
+        "langgraph.checkpoint.postgres",
+        "psycopg",
+        "psycopg2",
+        "psycopg_pool",
+    ),
+    "persistence/cache.py": ("redis", "valkey"),
 }
 
 
@@ -32,6 +58,7 @@ def restricted_imports(path: Path, source: str) -> list[str]:
                 if any(module == name or module.startswith(name + ".") for name in prefixes):
                     target = owner or "백엔드 도구 API 또는 허용된 모델 경로"
                     errors.append(f"{path}:{node.lineno} {module} 직접 사용 금지 → {target}")
+                    break
     return errors
 
 
@@ -39,18 +66,35 @@ def restricted_imports(path: Path, source: str) -> list[str]:
     ("file", "source", "blocked"),
     [
         ("orchestrators/buyer.py", "import httpx as client", True),
+        ("orchestrators/buyer.py", "from langchain.chat_models import init_chat_model", True),
+        ("orchestrators/buyer.py", "from langchain_community.chat_models import ChatOpenAI", True),
+        ("orchestrators/buyer.py", "from langchain_community import chat_models", True),
+        ("orchestrators/buyer.py", "import langchain_openai", True),
+        ("orchestrators/buyer.py", "import psycopg2", True),
+        ("orchestrators/buyer.py", "import redis.asyncio as redis", True),
+        ("orchestrators/buyer.py", "from valkey import Valkey", True),
+        ("orchestrators/buyer.py", "import langchain.agents.middleware", False),
         ("agents/quote.py", "from langchain_aws import ChatBedrock", True),
         ("agents/vendor.py", "from neo4j import GraphDatabase", True),
         ("harness/model.py", "import boto3", False),
+        ("harness/model.py", "from langchain.chat_models import init_chat_model", False),
+        ("harness/model.py", "from langchain_community import chat_models", False),
+        ("harness/model.py", "from langchain_openai import ChatOpenAI", True),
+        ("harness/model.py", "from langchain_community.chat_models import ChatOpenAI", True),
+        ("harness/model.py", "from langchain_community.chat_models.openai import ChatOpenAI", True),
         ("harness/model.py", "import smtplib", True),
         ("clients/backend.py", "import httpx", False),
         ("clients/backend.py", "from psycopg import connect", True),
         ("persistence/checkpoint.py", "from langgraph.checkpoint import postgres", False),
+        ("persistence/checkpoint.py", "from psycopg2 import connect", False),
+        ("persistence/cache.py", "import redis.asyncio", False),
+        ("persistence/cache.py", "from valkey import Valkey", False),
+        ("persistence/cache.py", "import psycopg2", True),
         ("orchestrators/buyer.py", "from langgraph.checkpoint import postgres", True),
     ],
 )
 def test_import_rule(file, source, blocked):
-    assert bool(restricted_imports(PACKAGE / file, source)) is blocked
+    assert len(restricted_imports(PACKAGE / file, source)) == (1 if blocked else 0)
 
 
 def test_product_imports():
