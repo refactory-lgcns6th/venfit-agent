@@ -1,16 +1,23 @@
 name: Development checks
 
-on:
+"on":
   pull_request:
+    branches: [develop, main]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
   push:
-    branches: [main]
+    branches: [develop, main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
+    name: agent-check
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
