@@ -16,7 +16,7 @@
 
 ## PR 자동 검사
 
-`main` 대상 PR에는 두 검사가 표시된다.
+`main`에 병합하려면 GitHub Actions에서 아래 두 검사를 모두 통과하고 리뷰어 1명 이상의 승인을 받아야 한다.
 
 - [agent-check](../.github/workflows/check.yml)는 Python 3.12에서 `python scripts/check.py`를 실행한다. `main` 푸시에도 같은 검사를 실행한다.
 - [pr-rules](../.github/workflows/pr-rules.yml)는 PR을 열거나 다시 열 때, 커밋을 푸시할 때, 제목이나 본문을 수정할 때 실행한다. 저장소를 체크아웃하지 않고 PR 정보만 읽는다.
