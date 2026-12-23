@@ -15,7 +15,8 @@
 | [scripts/check.py](scripts/check.py) | 로컬과 CI의 공통 검사 진입점 |
 | [tests/test_repository.py](tests/test_repository.py) | 문서 이름·링크와 비공개 파일 포함 여부 검사 |
 | [tests/test_architecture.py](tests/test_architecture.py) | 외부 라이브러리를 직접 불러올 수 있는 모듈과 예외 검사 |
-| [.github/workflows/check.yml](.github/workflows/check.yml) | PR과 `main` 푸시 시 실행할 검사 |
+| [.github/workflows/check.yml](.github/workflows/check.yml) | `develop`·`main` 대상 PR과 두 브랜치의 푸시에서 실행하는 `agent-check` |
+| [.github/workflows/main-pr-source.yml](.github/workflows/main-pr-source.yml) | `main` 대상 PR이 같은 저장소의 `develop`에서 왔는지 확인하는 `main-pr-source` |
 | `src/venfit_agent/` | 제품 구현을 시작할 때 만들 Python 패키지 |
 
 ## 개발 명령어
@@ -44,6 +45,19 @@ python scripts/check.py
 | 구매 담당자 채팅 | [첫 구현 계획과 검수 사례](docs/plans/001-buyer-orchestrator.md) |
 | 검사, CI, 평가 데이터 | [개발 검사와 평가 기준](docs/development-checks-and-evaluation.md)과 [하네스 구축 계획](docs/plans/000-development-harness.md) |
 
+## 명세가 바뀔 때
+
+- 에이전트별 책임과 위임 관계는 [역할과 실행 경계](docs/agent-roles-and-boundaries.md)를 기본으로 유지한다. 요구사항·기능명세가 바뀌면 최신 합의본의 관련 ID와 변경된 동작을 확인하고 업무 정책, 검수 사례, 테스트를 함께 갱신한다.
+- ERD와 API 명세는 바뀔 수 있다. 필드명·경로·오류 코드 변경은 연동 계층에서 변환한다. 데이터의 의미나 권한·승인 조건이 달라지면 영향받는 에이전트와 계약 테스트도 점검한다.
+- [연동 규격](docs/backend-and-chat-contracts.md)에는 합의된 항목과 제안을 구분하고 근거 버전을 남긴다. 목업의 예시 값이나 응답 형식으로 실제 계약을 확정하지 않는다.
+
+## JSON 목업 개발 원칙
+
+- 백엔드·DB·업무 데이터가 준비되기 전에는 합성 JSON을 `tests/fixtures/`에, 모의 백엔드와 고정 모델은 `tests/fakes/`에 둔다. 기본 검사에는 외부 통신, API 키, 실행 중인 DB가 필요 없어야 한다.
+- 오케스트레이터는 공통 도구 인터페이스로 업무 데이터를 받는다. JSON 읽기와 실제 API 응답 변환은 각각의 구현에 맡긴다. 오케스트레이터에 예시 값이나 ERD 컬럼명을 직접 넣지 않는다.
+- 매 테스트에서 JSON 원본을 새로 읽거나 복제한다. 상태 변경은 해당 테스트의 메모리에만 남긴다. 정상 무결과·부분 실패·권한 철회·버전 불일치를 구분하고 도구의 대상과 호출 횟수까지 검증한다.
+- 실제 연동 시 같은 사례를 실제 클라이언트로 다시 검증한다. DB 트랜잭션·동시성·재시작 복구는 별도 통합 시험으로 확인한다.
+
 ## 코딩 규칙
 
 - Python 모듈·함수·변수는 `snake_case`, 클래스는 `PascalCase`, 상수는 `UPPER_SNAKE_CASE`를 쓴다. 테스트 파일과 함수는 `test_`로 시작한다.
@@ -63,10 +77,11 @@ python scripts/check.py
 GitHub 작업에는 연결된 GitHub 플러그인을 우선 사용한다. 이슈에 연결된 브랜치 생성 등 플러그인이 지원하지 않는 작업은 GitHub CLI로 처리한다. 쓰기 전에는 대상 저장소와 로그인 계정이 맞는지 확인한다.
 
 1. **이슈** — 구현 전에 관련 이슈와 PR을 찾는다. 같은 작업이 없으면 [작업 이슈 양식](https://github.com/refactory-lgcns6th/.github/blob/main/.github/ISSUE_TEMPLATE/1-task.yml)에 맞춰 목적·내용·완료 조건·영향 범위·참고 사항을 적는다. 제목은 `태그 : [agent] 작업 요약`으로 쓰고 본인을 담당자로 지정한다. 라벨은 제목의 태그와 맞춘다.
-2. **브랜치** — 이슈 하나에 작업 브랜치 하나를 연결한다. 기존 연결이 없으면 원격 `main`에서 `<이슈 태그>/<이슈 번호>/<영문 작업명>`으로 만들고 로컬에서 같은 원격 브랜치를 추적한다. 예를 들어 `infra/1/dev-harness`는 인프라 작업 1번의 브랜치다.
+2. **브랜치** — 이슈에 연결된 작업 브랜치를 사용한다. 없으면 최신 `origin/develop`에서 `<이슈 태그>/<이슈 번호>/<영문 작업명>`으로 만들고 같은 이름의 원격 브랜치를 추적한다.
 3. **커밋** — 검사한 변경을 기능이나 수정 단위로 묶고 `태그 : 변경 내용`으로 작성한다. 커밋 태그는 변경 성격에 맞게 정한다. 커밋 메시지와 PR 본문에 자동 생성 서명을 넣지 않는다.
-4. **푸시** — 작업 브랜치에서 `git pull origin main`으로 최신 변경을 반영한다. 충돌을 해결하거나 변경이 들어오면 검사를 다시 실행하고 해당 작업 브랜치만 푸시한다.
-5. **PR** — [팀 PR 양식](https://github.com/refactory-lgcns6th/.github/blob/main/.github/pull_request_template.md)을 사용한다. 이슈와 같은 제목으로 작성하고 본문에 `Closes #<이슈 번호>`, 변경 내용, 다른 서비스 영향, 테스트 결과와 리뷰 요청사항을 적는다. 본인과 리뷰어를 지정하고 대상 브랜치와 변경 파일을 확인한다. 병합 전에는 리뷰와 CI 결과를 확인한다.
+4. **푸시** — 작업 브랜치에서 `git fetch origin`으로 원격 변경을 확인한다. 필요한 경우 `git merge origin/develop`으로 최신 변경을 반영하고 검사를 다시 실행한다. 해당 작업 브랜치만 푸시한다.
+5. **작업 PR** — 작업 브랜치에서 `develop`으로 보낸다. [팀 PR 양식](https://github.com/refactory-lgcns6th/.github/blob/main/.github/pull_request_template.md)에 따라 이슈와 같은 제목, `Refs #<이슈 번호>`, 변경 내용, 다른 서비스 영향, 테스트 결과와 리뷰 요청사항을 적는다. 본인과 리뷰어를 지정하고 대상 브랜치, 변경 파일, 리뷰와 최신 커밋의 `agent-check` 결과를 확인한다.
+6. **통합 PR** — 같은 저장소의 `develop`에서만 `main`으로 보낸다. 기본 브랜치인 `main`에 병합할 때 닫을 이슈마다 `Closes #<이슈 번호>`를 적는다. `agent-check`와 `main-pr-source`를 모두 확인한다.
 
 ## 테스트와 완료 조건
 
