@@ -85,7 +85,7 @@ def test_invalid_scope_is_rejected(changes):
 
 
 @pytest.mark.parametrize(
-    "name", ["T-06", "T-03", "T-24", "T-33", "U-054", "U-017", "U-096", "U-131"]
+    "name", ["T-06", "T-03", "T-24", "T-33", "T-34", "U-054", "U-017", "U-096", "U-131"]
 )
 def test_no_tool_is_available_by_default(name):
     backend = FakeBackend()

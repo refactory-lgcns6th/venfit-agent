@@ -18,6 +18,7 @@
 | [.github/workflows/check.yml](.github/workflows/check.yml) | `main` 대상 PR과 `main` 푸시에서 실행하는 `agent-check` |
 | [.github/workflows/pr-rules.yml](.github/workflows/pr-rules.yml) | `main` 대상 PR의 브랜치명, 제목, 이슈 연결 문구와 본문 양식을 검사하는 `pr-rules` |
 | [src/venfit_agent/main.py](src/venfit_agent/main.py) | FastAPI 진입점과 상태 확인 경로 |
+| [src/venfit_agent/chat.py](src/venfit_agent/chat.py) | R-01 요청 검증과 SSE 응답. [계약 검사](tests/test_chat_api.py)와 로컬 앱에만 모의 인증을 주입한다. |
 | [src/venfit_agent/harness/runtime.py](src/venfit_agent/harness/runtime.py) | 공통 실행 진입점. 같은 패키지에서 실행 입력·결과, 모델 초기화와 모델·도구 호출 검사를 관리한다. |
 | [tests/test_runtime.py](tests/test_runtime.py) | 서버 수명 주기, 오프라인 그래프 실행, 예시 설정으로 모델 초기화 검사 |
 | [tests/test_harness.py](tests/test_harness.py) | 합성 브리핑, 도구 제한, 호출 기록과 품목행별 결과·오류 격리 검사 |
@@ -55,7 +56,7 @@ python scripts/check.py
 
 - 에이전트별 책임과 위임 관계는 [역할과 실행 경계](docs/agent-roles-and-boundaries.md)를 기본으로 유지한다. 요구사항·기능명세가 바뀌면 최신 합의본의 관련 ID와 변경된 동작을 확인하고 업무 정책, 검수 사례, 테스트를 함께 갱신한다.
 - ERD와 API 명세는 바뀔 수 있다. 필드명·경로·오류 코드 변경은 연동 계층에서 변환한다. 데이터의 의미나 권한·승인 조건이 달라지면 영향받는 에이전트와 계약 테스트도 점검한다.
-- [연동 규격](docs/backend-and-chat-contracts.md)은 API 명세 v0.5를 따른다. 계약 변경 시 근거 버전, 영향을 받는 도구 목록, 검수 사례와 [.coderabbit.yaml](.coderabbit.yaml)을 함께 대조한다. 목업 예시, 확정 계약, 실제 연동 결과를 구분한다.
+- [연동 규격](docs/backend-and-chat-contracts.md)은 API 명세 v0.6을 따른다. 계약 변경 시 근거 버전, 영향을 받는 도구 목록, 검수 사례와 [.coderabbit.yaml](.coderabbit.yaml)을 함께 대조한다. 목업 예시, 확정 계약, 실제 연동 결과를 구분한다.
 
 ## JSON 목업 개발 원칙
 
@@ -73,7 +74,7 @@ python scripts/check.py
 ## 실행 경계와 금지 사항
 
 - 모델은 의도·대상 후보와 설명을 제안한다. 권한, 업무 대상, 버전, 실행 가능 여부와 수치의 근거는 코드로 검증한다. 모델 출력이나 채팅 문장을 승인 증거로 쓰지 않는다.
-- 전체 도구 32개 중 구매 담당자 오케스트레이터에는 [조회 도구 7개](docs/backend-and-chat-contracts.md#구매-담당자-조회-도구)만 노출한다. 일반 질문은 업무 조회 없이 답한다. 조회와 과거 대화 열람은 업무를 시작하거나 재개하지 않는다.
+- 전체 도구 33개 중 구매 담당자 오케스트레이터에는 [조회 도구 7개](docs/backend-and-chat-contracts.md#구매-담당자-조회-도구)만 노출한다. 일반 질문은 업무 조회 없이 답한다. 조회와 과거 대화 열람은 업무를 시작하거나 재개하지 않는다.
 - 구매요청 등록, 메일 발송, ERP 견적 전송은 사용자가 버튼으로 확인·승인한 뒤 Spring Boot 백엔드가 실행한다. 에이전트에 외부 실행 권한을 주지 않는다.
 - 업무 데이터와 외부 작업은 백엔드 도구 API를 거친다. 모델 호출은 [공통 실행 하네스](docs/agent-roles-and-boundaries.md#공통-실행-하네스)를 거친다. 호출자가 검증한 실행 범위는 `RunContext`로 전달하고 모델이 채우는 도구 인자와 분리한다. 도구 추가 시 허용 주체, 금지 사례, 실패 처리와 감사 범위를 함께 갱신한다.
 - 확인하지 못한 필드, API 번호, 서비스 주소는 제안으로 남긴다. 다른 서비스의 계약 변경은 [팀의 계약 변경 절차](https://github.com/refactory-lgcns6th/.github/blob/main/.github/ISSUE_TEMPLATE/3-contract-change.yml)를 따른다.

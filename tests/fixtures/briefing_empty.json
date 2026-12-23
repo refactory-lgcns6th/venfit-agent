@@ -1,0 +1,10 @@
+{
+  "groups": {
+    "OVERDUE": [],
+    "DUE_TODAY": [],
+    "UPCOMING": [],
+    "NO_DUE": []
+  },
+  "asOf": "2026-12-23T01:00:00Z",
+  "meta": {"partial": false, "failedSources": []}
+}

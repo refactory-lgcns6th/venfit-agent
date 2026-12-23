@@ -2,7 +2,7 @@
 
 벤핏의 고객사 환경에서 구매 요청과 구매 담당자의 업무를 연결하는 Python 서비스 저장소입니다. Spring Boot 백엔드가 인증과 업무 처리를 맡고, AI 서비스는 FastAPI로 요청을 받아 LangGraph로 에이전트를 연결합니다. LangChain 미들웨어에서 모델과 도구 호출을 검사합니다.
 
-직접 질문하려면 [로컬 채팅 테스트](#로컬-채팅-테스트)를 실행하세요. [공통 실행 하네스](src/venfit_agent/harness/runtime.py)를 통해 모의 도구를 호출합니다. 제품 서버는 현재 상태 확인 경로 두 개를 제공하며, R-01 채팅 API와 Spring Boot는 아직 연결하지 않았습니다.
+직접 질문하려면 [로컬 채팅 테스트](#로컬-채팅-테스트)를 실행하세요. [공통 실행 하네스](src/venfit_agent/harness/runtime.py)를 통해 모의 도구를 호출합니다. [R-01 채팅 API](src/venfit_agent/chat.py)는 로컬에서 모의 인증과 합성 데이터로 검증할 수 있습니다. 제품 서버는 Spring Boot 서비스 인증과 실행 권한 확인이 연결될 때까지 채팅을 차단합니다.
 
 [공통 실행 모듈 #8](https://github.com/refactory-lgcns6th/venfit-agent/issues/8)에서 오케스트레이터 2개와 업무 에이전트 5개를 [LangGraph에 등록](src/venfit_agent/orchestration.py)했습니다. 로컬 채팅에서는 역할별 위임과 차단을 확인할 수 있습니다. 업무별 판정과 실제 데이터 연동은 후속 작업입니다.
 
@@ -51,10 +51,23 @@ python -m uvicorn tests.local_chat:app --app-dir src --host 127.0.0.1 --port 801
 
 위임 시 한 질문에 모델을 여러 번 호출할 수 있습니다. 두 모드 모두 업무 데이터는 모의 백엔드에서 가져옵니다. 이전 대화는 화면에만 남습니다. **새 대화**를 누르면 화면을 비우고 모의 모델로 돌아갑니다. 모의 T-10 수집 한도는 품목행당 3회이며 서버를 재시작하면 초기화됩니다. [테스트 서버](tests/local_chat.py)의 `POST /chat`은 [테스트 화면](tests/local_chat.html) 전용입니다. 외부에 공개하지 마세요.
 
+### 로컬에서 R-01 응답 확인
+
+테스트 서버를 켜 두고 다른 터미널에서 실행합니다. `local-mock`은 8010번 테스트 앱에서만 쓰는 고정 문자열입니다. R-01 테스트는 항상 모의 모델을 사용합니다. 실제 토큰이나 API 키를 넣지 마세요.
+
+```sh
+curl -sS --fail -N http://127.0.0.1:8010/agent/v1/chat \
+  -H 'Authorization: Bearer local-mock' \
+  -H 'Content-Type: application/json' \
+  --data '{"taskRunId":"run-03","conversationId":"conversation-01","turnId":"turn-02","channel":"BUYER","text":"오늘 할 일 보여줘"}'
+```
+
+SSE로 `turn.started` → `intent` → `message.delta` → `turn.completed`가 도착합니다. 답변은 한 번에 한 조각으로 보냅니다. [R-01 테스트](tests/test_chat_api.py)에서 실행 ID 유지, 채널별 조회 제한, 정상·부분 실패·전체 실패를 확인합니다.
+
 ## 공통 실행 하네스 확인
 
 ```sh
-python -m pytest -q tests/test_harness.py tests/test_orchestration.py tests/test_local_chat.py
+python -m pytest -q tests/test_harness.py tests/test_orchestration.py tests/test_local_chat.py tests/test_chat_api.py
 ```
 
 [브리핑 테스트](tests/test_harness.py)는 “오늘 할 일 보여줘”라는 입력에 모의 T-06을 한 번 호출합니다. [합성 응답](tests/fixtures/briefing.json)에서 조회에 성공한 회신과 확인하지 못한 승인 목록을 구분하고, 근거 데이터를 답변과 분리해 반환하는지 확인합니다. [호출 제한과 실행 결과](docs/agent-roles-and-boundaries.md#공통-실행-하네스)도 같은 테스트에서 확인합니다.
@@ -67,12 +80,13 @@ python -m pytest -q tests/test_harness.py tests/test_orchestration.py tests/test
 python -m uvicorn venfit_agent.main:app --app-dir src --timeout-graceful-shutdown 30
 ```
 
-[API 문서](http://127.0.0.1:8000/docs)에서 다음 두 경로를 확인할 수 있습니다. 종료하려면 터미널에서 Ctrl+C를 누릅니다.
+[API 문서](http://127.0.0.1:8000/docs)에서 다음 경로를 확인할 수 있습니다. 종료하려면 터미널에서 Ctrl+C를 누릅니다.
 
 | 요청 | 확인하는 내용 |
 | --- | --- |
 | [GET /healthz](http://127.0.0.1:8000/healthz) | 서버가 응답하면 200과 `{"status":"ok"}`를 반환합니다. |
 | [GET /readyz](http://127.0.0.1:8000/readyz) | 앱 초기화가 완료되면 200과 `{"status":"ready"}`를 반환합니다. 현재 DB·백엔드·모델 연결은 검사하지 않습니다. |
+| `POST /agent/v1/chat` | R-01 요청 및 SSE 규격. 올바른 형식의 요청에 인증이 없으면 401, 인증 검증기가 연결되기 전에는 토큰을 넣어도 503을 반환합니다. |
 
 기본 실행은 `.env`를 읽지 않습니다. 로컬 모델 설정이 필요할 때만 [.env.example](.env.example)을 참고해 `.env`를 준비하고 실행 명령 끝에 `--env-file .env`를 붙입니다. 기존 파일은 덮어쓰지 마세요. 예시는 [Haiku 5.5](https://platform.claude.com/docs/en/models/overview)와 [Sonnet 5.5](https://platform.claude.com/docs/en/models/sonnet-5-5/overview)를 사용하며 API 키는 비워 둡니다.
 

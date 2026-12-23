@@ -13,6 +13,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from venfit_agent.chat import Bearer, ChatError, ChatExecution, ChatTurn, install_chat, resolve_chat
 from venfit_agent.harness import ExecutionHarness, RunContext
 from venfit_agent.harness.model import local_anthropic_model
 from venfit_agent.orchestration import AgentGraph
@@ -52,20 +53,47 @@ def delegate(name: str) -> AIMessage:
     return AIMessage(content=json.dumps({"delegate_to": name}))
 
 
+def briefing_text(data: dict) -> str:
+    groups = data["groups"]
+    replies = sum(item["type"] == "REPLY_ARRIVED" for item in groups["DUE_TODAY"])
+    lines = [f"오늘 확인할 회신 {replies}건이 있습니다."] if replies else []
+    for group, title in (
+        ("OVERDUE", "기한 초과"),
+        ("DUE_TODAY", "오늘"),
+        ("UPCOMING", "예정"),
+        ("NO_DUE", "기한 없음"),
+    ):
+        if groups[group]:
+            lines.append(title)
+            for item in sorted(groups[group], key=lambda entry: entry.get("dueAt") or ""):
+                target = item.get("purchaseRequestLineId") or item["purchaseRequestId"]
+                lines.append(f"• {target} · {item['nextAction']}")
+    if data["meta"]["partial"]:
+        failed = data["meta"]["failedSources"]
+        subject = "승인 대기 목록은" if failed == ["APPROVAL_PENDING"] else "일부 업무는"
+        lines.append(f"{subject} 조회에 실패해 건수를 확인할 수 없습니다.")
+    return "\n".join(lines) or "조회된 업무가 없습니다."
+
+
+def buyer_intent(question: str) -> str:
+    text = question.replace(" ", "")
+    if any(word in text for word in ("보내", "발송", "전송", "등록해")):
+        return "WRITE"
+    if "기록" in text or "이력" in text:
+        return "HISTORY"
+    if any(word in text for word in ("추천해", "재추천", "견적비교", "협상")):
+        return "LINE_TASK"
+    if any(word in text for word in ("오늘", "할일", "브리핑", "회신", "승인", "업무")):
+        return "BRIEFING"
+    return "GENERAL"
+
+
 def mock_reply(messages) -> AIMessage:
     last = messages[-1]
     if isinstance(last, ToolMessage):
         if last.name == "T-26":
             return AIMessage(content=last.text)
-        data = json.loads(last.text)
-        replies = [item for item in data["groups"]["DUE_TODAY"] if item["type"] == "REPLY_ARRIVED"]
-        lines = [f"오늘 확인할 회신 {len(replies)}건이 있습니다."]
-        lines.extend(
-            f"• {item['purchaseRequestLineId']} · {item['nextAction']}" for item in replies
-        )
-        if "APPROVAL_PENDING" in data["meta"]["failedSources"]:
-            lines.append("승인 대기 목록은 조회에 실패해 건수를 확인할 수 없습니다.")
-        return AIMessage(content="\n".join(lines))
+        return AIMessage(content=briefing_text(json.loads(last.text)))
 
     role = messages[0].text.splitlines()[0]
     text = last.text.replace(" ", "")
@@ -91,21 +119,22 @@ def mock_reply(messages) -> AIMessage:
         return delegate("metadata")
     if role == AGENTS["metadata"].name:
         return AIMessage(content="모의 업체의 품질 인증 근거 미확인")
-    if any(word in text for word in ("보내", "발송", "전송", "등록해")):
+    intent = buyer_intent(text)
+    if intent == "WRITE":
         name = "U-054"  # Verify rejection before dispatch. No send tool is registered.
-    elif "기록" in text or "이력" in text:
+    elif intent == "HISTORY":
         if not LINE.search(last.text):
             return AIMessage(
                 content="모의 품목은 10번만 준비되어 있어요. ‘10번 품목 기록 보여줘’라고 입력해 보세요."
             )
         name = "T-26"
-    elif any(word in text for word in ("추천해", "재추천", "견적비교", "협상")):
+    elif intent == "LINE_TASK":
         if not LINE.search(last.text):
             return AIMessage(content="테스트할 품목행을 지정해 주세요. 예시 품목은 10번입니다.")
         if "협상" in text:
             return delegate("negotiation")
         return delegate("quotation" if "견적비교" in text else "recommendation")
-    elif any(word in text for word in ("오늘", "할일", "브리핑", "회신", "승인", "업무")):
+    elif intent == "BRIEFING":
         name = "T-06"
     else:
         return AIMessage(
@@ -114,10 +143,60 @@ def mock_reply(messages) -> AIMessage:
     return AIMessage(content="", tool_calls=[{"name": name, "args": {}, "id": "demo-call"}])
 
 
+def mock_execution(turn: ChatTurn, model=None) -> ChatExecution:
+    # Each test turn starts without prior messages. Only the synthetic line is accessible.
+    buyer = turn.channel == "BUYER"
+    intent = buyer_intent(turn.text) if buyer else "GENERAL"
+    line = intent in {"HISTORY", "LINE_TASK"} and bool(LINE.search(turn.text))
+    scope = RunContext(
+        tenant_id="demo",
+        actor_id="local-buyer" if buyer else "local-requester",
+        agent_id="buyer" if buyer else "requester",
+        channel=turn.channel,
+        task_run_id=turn.task_run_id,
+        conversation_id=turn.conversation_id,
+        turn_id=turn.turn_id,
+        purchase_request_id="pr-demo" if line else None,
+        purchase_request_line_id="line-10" if line else None,
+    )
+    tools = set()
+    delegates = set()
+    if not buyer:
+        delegates.add("intake")
+    elif intent == "BRIEFING":
+        tools.add("T-06")
+    elif intent == "HISTORY" and line:
+        tools.add("T-26")
+    elif intent == "LINE_TASK" and line:
+        delegates.update({"recommendation", "metadata", "quotation", "negotiation"})
+    if model is None:
+        model = FixedChatModel(reply=mock_reply)
+    harness = ExecutionHarness(model, FakeBackend().tools(), system_prompt=PROMPT)
+    return ChatExecution(
+        scope=scope,
+        graph=AgentGraph(harness, reserve_metadata=reservations),
+        trace_id=uuid4().hex,
+        intent_kind=intent,
+        allowed_tools=frozenset(tools),
+        allowed_delegates=frozenset(delegates),
+    )
+
+
+def resolve_mock_chat(turn: ChatTurn, credentials: Bearer) -> ChatExecution:
+    if not credentials or credentials.credentials != "local-mock":
+        raise ChatError(401, "AUTH_REQUIRED", "로컬 테스트용 인증값을 확인해 주세요.")
+    return mock_execution(turn)
+
+
+install_chat(app)
+app.dependency_overrides[resolve_chat] = resolve_mock_chat
+
+
 @app.post("/chat")
 async def chat(question: Question, request: Request):
     if request.headers.get("origin") != str(request.base_url).rstrip("/"):
         raise HTTPException(403, "로컬 채팅 화면에서 요청해 주세요.")
+    model = None
     if question.mode == "anthropic":
         load_dotenv(Path(__file__).resolve().parents[1] / ".env")
         try:
@@ -126,34 +205,14 @@ async def chat(question: Question, request: Request):
             raise HTTPException(
                 503, ".env의 Anthropic API 키와 모델 설정을 확인해 주세요."
             ) from None
-    else:
-        model = FixedChatModel(reply=mock_reply)
-
-    # Each test turn starts without prior messages. Only the synthetic line is accessible.
-    buyer = question.channel == "BUYER"
-    line = buyer and bool(LINE.search(question.text))
-    turn = uuid4().hex
-    scope = RunContext(
-        tenant_id="demo",
-        actor_id="local-buyer",
-        agent_id="buyer" if buyer else "requester",
+    turn = ChatTurn(
+        taskRunId=uuid4().hex,
+        conversationId=uuid4().hex,
+        turnId=uuid4().hex,
         channel=question.channel,
-        task_run_id=turn,
-        conversation_id=turn,
-        turn_id=turn,
-        purchase_request_id="pr-demo" if line else None,
-        purchase_request_line_id="line-10" if line else None,
+        text=question.text,
     )
-    harness = ExecutionHarness(model, FakeBackend().tools(), system_prompt=PROMPT)
-    graph = AgentGraph(harness, reserve_metadata=reservations)
-    result = await graph.run(
-        scope,
-        question.text,
-        allowed_tools={"T-06", "T-26"},
-        allowed_delegates={"recommendation", "metadata", "quotation", "negotiation"}
-        if buyer
-        else {"intake"},
-    )
+    result = await mock_execution(turn, model).run(turn.text)
     return {
         "path": result.path,
         "roles": [AGENTS[agent].name for agent in result.path],

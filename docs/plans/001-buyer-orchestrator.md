@@ -1,6 +1,6 @@
 # 구매 담당자 오케스트레이터 구현 계획
 
-**7개 노드 등록과 모의 위임 검증 완료, 제품 채팅 API 연결 전** · [공통 실행 모듈 #8](https://github.com/refactory-lgcns6th/venfit-agent/issues/8)은 WBS 4.3.1 전체를 다룬다. [위임 검사](../../tests/test_orchestration.py)와 [로컬 채팅](../../README.md#로컬-채팅-테스트)에서 역할별 경로를 확인한다. 다음 단계는 R-01과 SSE 연결이다. 로컬 키워드 응답으로 자연어 분류 성능이나 업무별 검수 완료를 판단하지 않는다.
+**7개 노드와 R-01 브리핑을 모의 환경에서 검증** · [공통 실행 모듈 #8](https://github.com/refactory-lgcns6th/venfit-agent/issues/8)은 WBS 4.3.1을 다룬다. [위임 검사](../../tests/test_orchestration.py)와 [로컬 채팅](../../README.md#로컬-채팅-테스트)에서 역할별 경로를, [R-01 검사](../../tests/test_chat_api.py)에서 SSE와 T-06 호출을 확인한다. 서비스 인증과 Spring Boot 실연동은 후속 작업이다. 로컬 키워드 응답으로 자연어 분류 성능이나 업무별 검수 완료를 판단하지 않는다.
 
 ## 공통 실행 모듈에서 먼저 검증할 범위
 

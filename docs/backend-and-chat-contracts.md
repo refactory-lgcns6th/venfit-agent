@@ -1,22 +1,24 @@
 # 구매 담당자 채팅과 백엔드 연동 규격
 
-2026-12-23 확정된 벤핏 API 명세 v0.5의 공통 규칙, 사용자 API(U), 에이전트 실행 API(R), 에이전트 도구 API(T)를 기준으로 한다. 아래는 구현할 계약이다. [공통 실행 모듈 #8](https://github.com/refactory-lgcns6th/venfit-agent/issues/8)은 R-01과 모의 T-06으로 브리핑을 먼저 검증한다. 실제 서비스 연결과 운영 환경 검증은 별도다.
+벤핏 API 명세 v0.6(2026-12-23)의 공통 규칙, 사용자 API(U), 에이전트 실행 API(R), 에이전트 도구 API(T)를 기준으로 한다. [공통 실행 모듈 #8](https://github.com/refactory-lgcns6th/venfit-agent/issues/8)에 적힌 v0.5 이후 R-01에 실행 ID가 추가되고 서비스 인증으로 바뀌었다. [계약 검사](../tests/test_chat_api.py)에서는 R-01과 모의 T-06으로 브리핑을 검증한다. 실제 서비스 연결과 운영 환경 검증은 별도다.
 
 ## 채팅 한 턴
 
 1. 화면은 U-001로 역할에 맞는 대화(`REQUESTER` 또는 `BUYER`)를 연다. U-002 `POST /api/v1/chat/sessions/{conversationId}/messages`에 `clientMessageId`와 `text`를 보내고 `Idempotency-Key`에 같은 메시지 ID를 넣는다.
-2. Spring Boot가 인증한 사용자와 대화의 권한을 확인하고 R-01로 전달한다. FastAPI는 해당 채널의 오케스트레이터를 호출한다. 문장에 적힌 권한이나 식별자는 권한 판단의 근거로 쓰지 않는다.
+2. Spring Boot가 사용자와 대화 권한을 확인하고 턴마다 실행을 만든다(`start_kind=CHAT_TURN`, `event_id=turnId`). R-01에는 이 실행의 `taskRunId`를 전달한다. FastAPI는 서비스 인증과 실행 범위를 확인한 뒤 해당 채널의 오케스트레이터를 호출한다. 문장에 적힌 권한이나 식별자는 권한 판단의 근거로 쓰지 않는다.
 3. AI는 U-002와 같은 SSE(`text/event-stream`)로 응답한다. `turn.started`에서 턴 ID를 알리고, 의도와 도구 호출 가능 여부는 `intent`, 답변 조각은 `message.delta`, 종료는 `turn.completed`로 전달한다. 대상 선택은 `target.choice`, 버튼 안내는 `action.suggested`를 쓴다. 일반 질문에는 업무 도구를 호출하지 않는다.
 
 ## 백엔드가 호출하는 실행 API
 
 | ID · 메서드와 경로 | 요청 본문 필드 | 인증과 결과 |
 | --- | --- | --- |
-| R-01 `POST /agent/v1/chat` | `conversationId`, `turnId`, `channel`, `text` | 사용자 토큰. 채팅 응답을 SSE로 전달 |
-| R-02 `POST /agent/v1/runs` | `taskRunId`, `task`, `purchaseRequestLineId`, `resume` | 서비스 계정 토큰. 업체 추천·견적·협상·ERP 인계 시작 또는 재개. 202와 `taskRunId` 반환 |
+| R-01 `POST /agent/v1/chat` | `taskRunId`, `conversationId`, `turnId`, `channel`, `text` | 서비스 계정 토큰. 채팅 응답을 SSE로 전달 |
+| R-02 `POST /agent/v1/runs` | `taskRunId`, `task`, `purchaseRequestLineId`, `input`, `resume` | 서비스 계정 토큰. 업무별 입력으로 실행 시작 또는 재개. 202와 `taskRunId` 반환 |
 | R-03 `POST /agent/v1/runs/{taskRunId}/stop` | `reason` | 서비스 계정 토큰. 담당자 보류 시 중단 사유는 `BUYER_HOLD`. 202와 `taskRunId` 반환 |
 
-R-02 재전달 시 실행 중이거나 끝난 업무를 다시 시작하지 않는다. 중단한 실행은 같은 `taskRunId`와 `resume=true`로 이어가고 사용량을 누적한다. 재개할 수 없으면 `409 NOT_RESUMABLE`을 반환한다.
+현재 [채팅 경로](../src/venfit_agent/chat.py)는 잘못된 입력을 422로, 확인된 실행 범위와 다른 요청을 403으로 거부한다. 제품 서버는 인증이 없으면 401, 검증기 미연결 시 503을 반환한다. [로컬 앱](../tests/local_chat.py)에서만 모의 실행을 제공한다. 로컬 의도명과 추적 ID는 테스트용이다. `turn.completed`는 응답 종료를 뜻하며 업무 성공을 보장하지 않는다.
+
+R-02·R-03은 후속 구현 범위다. R-02 재전달 시 실행 중이거나 끝난 업무를 다시 시작하지 않는다. 중단한 실행은 같은 `taskRunId`와 `resume=true`로 이어가고 사용량을 누적한다. 재개할 수 없으면 `409 NOT_RESUMABLE`을 반환한다.
 
 ## 구매 담당자 조회 도구
 
@@ -32,7 +34,7 @@ R-02 재전달 시 실행 중이거나 끝난 업무를 다시 시작하지 않�
 | T-26 `work-records.list` | `/purchase-request-lines/{purchaseRequestLineId}/work-records` | 품목행의 단계·보류 여부와 기록을 조회한다. 함께 반환된 PR 전체 기록과 구분한다. |
 | T-28 `recommendation.get` | `/purchase-request-lines/{purchaseRequestLineId}/recommendation` | 저장된 추천 결과를 U-040과 같은 형식으로 조회한다. `evalRunId` 생략 시 최신 결과를 쓴다. 저장은 업체 추천 에이전트만 할 수 있다. |
 
-- 도구 호출은 위임된 사용자 토큰을 쓴다. 백그라운드 업무는 서비스 계정 토큰을 쓴다. 공통 헤더는 `X-Agent-Id`, `X-Run-Id`, `X-Pr-Id`, `X-Stage`이며 필요 시 `X-Pr-Line-Id`를 추가한다.
+- 도구 호출과 R-01~R-03은 호출 대상을 지정한 Kubernetes ServiceAccount 단기 토큰을 쓴다. 사용자 토큰은 AI로 전달하지 않는다. 도구 공통 헤더는 `X-Agent-Id`, `X-Run-Id`(백엔드의 `taskRunId`), `X-Pr-Id`, `X-Stage`이며 필요 시 `X-Pr-Line-Id`를 추가한다. 백엔드는 실행 상태, 최초 실행자의 현재 권한, 대상과 호출 주체, 업무 단계를 다시 확인한다.
 - 하네스가 도구와 인자를 검사하고 백엔드가 현재 권한을 다시 확인한다. 권한 밖이거나 권한을 확인할 수 없는 대상은 `404 NOT_FOUND`로 처리하고 후보와 건수에서 제외한다. 요청과 다른 품목행·업체·버전의 결과를 쓰지 않는다.
 - 추가 추천·근거 보완, 견적·회신·비교, 협상, 최종 검토는 [담당 에이전트와 워크플로](agent-roles-and-boundaries.md#요청은-어디로-가는가)에 위임한다. 확인한 대상과 필요한 버전만 전달하고 위임으로 권한을 넓히지 않는다.
 
@@ -60,5 +62,5 @@ R-02 재전달 시 실행 중이거나 끝난 업무를 다시 시작하지 않�
 
 ## 실제 연동 전 확인할 사항
 
-- R-01 본문에는 `taskRunId`가 없다. 도구의 `X-Run-Id`를 어떻게 전달받을지, 특정 PR을 고르기 전 브리핑에서 `X-Pr-Id`를 어떻게 처리할지 백엔드와 확인한다. 목업용 식별자를 실제 계약에 추가하지 않는다.
+- 서비스 토큰의 대상과 검증 방법, 실행 범위와 `task_run.trace_id` 조회 경로, 특정 PR을 고르기 전 브리핑의 `X-Pr-Id` 처리 방식을 백엔드·인프라 담당과 확인한다.
 - 권한 철회, 부분 실패, 오래된 카드와 중복 클릭을 실제 백엔드 응답으로 검증한다. 대화 한 턴을 Phoenix까지 추적하고 파드 재시작 뒤 체크포인트 복구와 업무 테이블 접근 차단을 확인한다.

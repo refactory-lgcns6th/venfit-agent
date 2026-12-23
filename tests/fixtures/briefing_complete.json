@@ -1,0 +1,36 @@
+{
+  "groups": {
+    "OVERDUE": [
+      {
+        "type": "APPROVAL_PENDING",
+        "purchaseRequestId": "pr-demo",
+        "purchaseRequestLineId": "line-11",
+        "dueAt": "2026-12-22T08:00:00Z",
+        "nextAction": "기한 경과 확인",
+        "onHold": false
+      }
+    ],
+    "DUE_TODAY": [
+      {
+        "type": "APPROVAL_PENDING",
+        "purchaseRequestId": "pr-demo",
+        "purchaseRequestLineId": "line-12",
+        "dueAt": "2026-12-23T09:00:00Z",
+        "nextAction": "승인 검토",
+        "onHold": false
+      },
+      {
+        "type": "REPLY_ARRIVED",
+        "purchaseRequestId": "pr-demo",
+        "purchaseRequestLineId": "line-10",
+        "dueAt": "2026-12-23T07:00:00Z",
+        "nextAction": "회신 확인",
+        "onHold": false
+      }
+    ],
+    "UPCOMING": [],
+    "NO_DUE": []
+  },
+  "asOf": "2026-12-23T01:00:00Z",
+  "meta": {"partial": false, "failedSources": []}
+}

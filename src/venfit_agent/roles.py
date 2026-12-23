@@ -16,7 +16,7 @@ class Role:
     delegates: tuple[AgentId, ...] = ()
 
 
-# API v0.5. No writes, mixed read/write tools, or internal budget tools.
+# API v0.6. No writes, mixed read/write tools, or harness-only tools.
 AGENTS: dict[AgentId, Role] = {
     "requester": Role(
         "요청자 오케스트레이터",

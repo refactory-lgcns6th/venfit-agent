@@ -29,6 +29,8 @@ class FakeReservations:
 
 
 class FakeBackend:
+    briefing_fixture = "briefing.json"
+
     def __init__(self):
         self.calls = []
 
@@ -37,7 +39,7 @@ class FakeBackend:
         async def briefing(runtime: ToolRuntime[RunState]) -> tuple[str, dict]:
             """구매 담당자의 업무 브리핑을 조회한다."""
             self.calls.append(("T-06", runtime.context.scope))
-            data = json.loads((FIXTURES / "briefing.json").read_text(encoding="utf-8"))
+            data = json.loads((FIXTURES / self.briefing_fixture).read_text(encoding="utf-8"))
             return json.dumps(data, ensure_ascii=False), data
 
         @tool("T-26", response_format="content_and_artifact")
