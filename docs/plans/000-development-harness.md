@@ -1,6 +1,6 @@
 # venfit-agent 개발 하네스 구축 계획
 
-개발자가 제안한 변경을 코딩 에이전트가 같은 기준으로 구현하고, 다른 팀원이 같은 명령으로 검증할 수 있게 한다. 이번 범위는 저장소의 개발 절차와 자동 검사다. 제품에서 모델 호출을 감싸는 실행 하네스는 다음 구현 단계에 포함한다.
+개발 하네스는 로컬과 CI에서 같은 명령으로 문서와 코드를 검사한다. 제품에서 모델·도구 호출을 검사하는 실행 하네스는 [공통 실행 모듈 #8](https://github.com/refactory-lgcns6th/venfit-agent/issues/8)에서 구현한다.
 
 ## 문서별 책임
 
@@ -9,7 +9,7 @@
 | [README.md](../../README.md) | 팀원용 시작 방법과 실행 가능 범위 | 설치·실행 방법 변경 |
 | [AGENT.md](../../AGENT.md) | 코딩 에이전트의 작업 순서, 읽을 문서, 변경과 검증 규칙 | 개발 절차 변경 |
 | [agent-roles-and-boundaries.md](../agent-roles-and-boundaries.md) | 에이전트별 책임, 위임, 상태·승인 원칙과 설계 출처 | 역할·권한 변경 |
-| [backend-and-chat-contracts.md](../backend-and-chat-contracts.md) | 채팅 입출력, 도구별 최소 정보, 팀 합의가 필요한 규격 | 연동 합의나 규격 변경 |
+| [backend-and-chat-contracts.md](../backend-and-chat-contracts.md) | 채팅·실행 API, 구매 담당자 조회 도구, 백엔드 실행 조건과 연동 전 확인 사항 | 연동 합의나 규격 변경 |
 | [development-checks-and-evaluation.md](../development-checks-and-evaluation.md) | 검사 명령, 실패 해석, 자동 검사와 별도 평가의 범위 | 검사 항목과 인수 기준 변경 |
 | [000-development-harness.md](000-development-harness.md) | 하네스 도입 순서와 단계별 완료 조건 | 개발 체계 확장 |
 | [001-buyer-orchestrator.md](001-buyer-orchestrator.md) | 첫 기능의 구현 순서와 검수 시나리오 | 구매 담당자 기능 구현·검수 |
@@ -21,7 +21,7 @@
 | 1. 진입점 정리 | 문서별 책임을 정하고 작업 지침에서 필요한 문서로 연결한다. | 파일명 대소문자와 상대 링크를 검사한다. |
 | 2. 로컬 검사 | [검사 명령](../../scripts/check.py)에 Ruff와 pytest를 묶는다. | 키 없이 실행하고, 잘못된 링크와 금지된 import를 넣은 경우 각각 실패하는지 확인한다. |
 | 3. CI 연결 | `main` 대상 PR에서 [코드와 PR 양식](../development-checks-and-evaluation.md#pr-자동-검사)을 검사하고 `main` 푸시에서 코드 검사를 반복한다. | 최신 커밋에서 `agent-check`와 `pr-rules`가 모두 통과하고 리뷰어 1명 이상이 승인해야 병합할 수 있다. |
-| 4. 구매 업무 검증 | 첫 제품 코드에 모의 도구와 결정이 고정된 모델을 연결한다. | 실제 그래프가 각 사례에서 호출한 도구, 대상과 횟수를 검증한다. |
+| 4. 공통 실행 검증 | 두 오케스트레이터와 다섯 업무 에이전트에 같은 실행 인터페이스를 적용한다. | 고정 모델과 모의 도구로 [브리핑과 위임](001-buyer-orchestrator.md#공통-실행-모듈에서-먼저-검증할-범위)을 검증한다. |
 | 5. 연동·평가 확장 | 백엔드 계약 테스트와 실모델 평가를 분리한다. | 승인 우회, 권한 밖 조회, 근거 없는 수치가 0건인지 확인한다. 품질·비용 기록과 배포 전환 기준을 연결한다. |
 
 ## 변경 한 건을 처리하는 방법
