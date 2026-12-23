@@ -1,0 +1,25 @@
+# Local development
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+build/
+dist/
+*.egg-info/
+.DS_Store
+.ds_store
+ds_store
+
+# Credentials, local state and non-public evaluation material
+.env*
+!.env.example
+*.pem
+*.key
+*.sqlite*
+*.db
+*.log
+ground_truth/
+evals/reports/

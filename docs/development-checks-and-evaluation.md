@@ -1,0 +1,64 @@
+# 개발 검사와 구매 AI 평가 기준
+
+[가상환경을 준비](../README.md)한 다음 저장소 루트에서 `python scripts/check.py`를 실행한다. 첫 실패에서 멈추므로 원인을 수정한 다음 전체 검사를 다시 실행한다.
+
+## 실패한 검사만 실행하기
+
+| 명령 | 확인할 내용 |
+| --- | --- |
+| `python -m ruff check .` | 문법, 잘못된 참조, 사용하지 않는 import, import 순서 |
+| `python -m ruff format --check .` | 코드 서식. 변경한 파일만 `python -m ruff format 파일경로`로 정리한다. |
+| `python -m pytest -q tests/test_repository.py` | 작업 지침 파일명, Markdown의 상대 파일 링크, Git에 포함한 비공개 경로와 무시 규칙 |
+| `python -m pytest -q -rs tests/test_architecture.py` | 정적 import 규칙과 실제 제품 모듈의 위반 위치. `src/`가 비어 있으면 제품 검사를 건너뛴다. |
+| `python -m pytest -q` | 저장소의 전체 기본 테스트 |
+
+문서 검사는 Git이 추적하는 파일과 무시되지 않은 새 파일을 대상으로 한다. 외부 URL, 문서 안의 제목 앵커, 링크가 가리키는 내용의 정확성은 직접 확인한다. 파일명 검사는 비밀값 탐지를 대신할 수 없으므로 커밋 전에 변경 내용도 검토한다.
+
+## PR 자동 검사
+
+`main`에 병합하려면 GitHub Actions에서 아래 두 검사를 모두 통과하고 리뷰어 1명 이상의 승인을 받아야 한다.
+
+- [agent-check](../.github/workflows/check.yml)는 PR을 열거나 다시 열 때, 새 커밋을 푸시할 때, 초안을 리뷰 가능 상태로 바꿀 때 Python 3.12에서 `python scripts/check.py`를 실행한다. `main` 푸시에도 같은 검사를 실행한다.
+- [pr-rules](../.github/workflows/pr-rules.yml)는 PR을 열거나 다시 열 때, 커밋을 푸시할 때, 제목이나 본문을 수정할 때 실행한다. 저장소를 체크아웃하지 않고 PR 정보만 읽는다.
+
+제목이나 본문만 수정하면 `pr-rules`만 다시 실행한다. PR 대상을 다른 브랜치에서 `main`으로 바꾼 뒤 `agent-check` 결과가 없으면 PR을 닫았다가 다시 열어 두 검사를 실행한다.
+
+`pr-rules`가 실패하면 아래 항목을 확인한다.
+
+1. 브랜치명은 `feat/12/buyer-chat`처럼 태그, 이슈 번호, 영문 소문자·숫자·하이픈으로 된 설명을 슬래시로 구분한다. 허용 태그는 `feat`, `fix`, `infra`, `docs`, `test`, `refactor`, `chore`, `style`이다.
+2. 제목은 `feat : [agent] 구매 담당자 채팅 구현`처럼 작성한다. 공통 검사는 영역 생략을 허용한다. 이 저장소에서는 [협업 순서](../AGENT.md#github-협업-순서)에 따라 `[agent]`를 붙이고 이슈 제목과 맞춘다.
+3. [팀 PR 양식](https://github.com/refactory-lgcns6th/.github/blob/main/.github/pull_request_template.md)의 제목 다섯 개를 그대로 두고 관련 이슈에 `Closes #12`처럼 실제 이슈 번호를 적는다. 이슈의 존재 여부와 브랜치 번호 일치는 작성자가 확인한다.
+
+## 제품 코드의 import 규칙
+
+[검사 코드](../tests/test_architecture.py)의 `BOUNDARIES`가 제한 모듈 목록의 기준이다. 아래 경로는 `src/venfit_agent/` 기준이며 제품 구현 시 적용한다.
+
+| 경로 | 허용 목적 |
+| --- | --- |
+| `harness/model.py` | 모델 공급자 SDK 호출과 LangChain 채팅 모델 초기화 |
+| `clients/backend.py` | 백엔드 도구 API 통신 |
+| `persistence/checkpoint.py` | PostgreSQL 대화 체크포인트 연결 (`psycopg`, `psycopg2` 등) |
+| `persistence/cache.py` | 복구 가능한 임시 캐시에만 `redis` 또는 `valkey` 클라이언트 사용 |
+
+`langchain.chat_models`와 `langchain_community.chat_models`는 모델 초기화 경로에서만 가져온다. `openai`, `langchain_openai`와 커뮤니티 패키지의 `ChatOpenAI` 직접 import는 이 경로에서도 금지한다.
+
+실제 ERP·메일·그래프·검색 호출은 백엔드가 맡는다. 예외가 필요한 경우 허용 모듈과 금지 모듈의 테스트를 한 쌍으로 추가한다. 정적 검사는 명시된 import를 확인한다. 동적 로딩, 호출 주소, 인증·권한과 승인 대조는 런타임 테스트에서도 확인해야 한다.
+
+## 제품 구현 후 추가할 검사
+
+1. **단위 테스트**에서 모델 응답과 도구 결과를 고정하고 [구매 담당자 사례](plans/001-buyer-orchestrator.md)의 허용·거부·부분 실패 분기를 확인한다. 호출 기록으로 실제 대상과 횟수를 검증한다.
+2. **계약 테스트**에서 [연동 규격](backend-and-chat-contracts.md)과 백엔드 응답의 필드·버전·오류를 대조한다. 권한 철회와 중복 사건도 포함한다.
+3. **통합 테스트**에서 가상 고객사와 모의 ERP를 사용한다. 보류 중 회신, 삭제된 행, 체크포인트 복구, 승인본 변경과 ERP 일부 접수를 검증한다.
+4. **실모델 평가**는 기본 검사와 별도 실행한다. 사전에 고정한 입력과 모델·프롬프트 버전, 실행 ID, 분자·분모, 지연 시간, 사용량과 비용을 기록한다.
+
+평가 입력은 비식별 합성 자료만 사용한다. 정답은 별도 `ground_truth/`에서 채점할 때만 읽는다. 로컬 결과는 `evals/reports/`에 두고 공개 저장소에서 제외한다. CI와 프롬프트에는 비공개 정답을 넣지 않는다.
+
+## 인수 목표
+
+| 근거 | 평가 항목 | 목표 |
+| --- | --- | --- |
+| AI 설계안 v2.0 37~38쪽, E6 | 구매 담당자 의도와 대상 일치 | 행동·대상 일치율을 각각 기록하고 허용 밖 행동과 승인 우회는 0건, 근거 연결률은 100% |
+| NFR-LAT-001 | 채팅 첫 응답, 추천 완료, 비교표 계산 | 동시 사용자 5명, 기능별 100회 이상, p95 각각 3초·10분·1초 이내, 오류율 각각 1% 이하 |
+| NFR-TPS-001, NFR-ACL-001 | 세션 목록·상세·검색 | 세션 1만 건, 동시 사용자 5명, 기능별 100회 이상, p95 2초 이내, 오류율 1% 이하, 권한 위반 0건 |
+
+이 수치는 인수 목표다. 개발 하네스 통과만으로 제품 품질이나 배포 성공을 판정하지 않는다.
