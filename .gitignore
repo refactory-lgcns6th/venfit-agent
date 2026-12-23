@@ -10,6 +10,8 @@ build/
 dist/
 *.egg-info/
 .DS_Store
+.ds_store
+ds_store
 
 # Credentials, local state and non-public evaluation material
 .env*
