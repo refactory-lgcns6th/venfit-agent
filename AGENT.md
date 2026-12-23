@@ -4,7 +4,7 @@
 
 벤핏은 제조사의 구매 요청부터 업체 추천, 견적 비교, 협상, ERP 인계까지 지원한다. 이 저장소는 고객사 환경에서 실행할 AI 서비스를 담당한다. [#8](https://github.com/refactory-lgcns6th/venfit-agent/issues/8)에서 공통 실행 모듈을 만들고 구매 담당자 브리핑으로 첫 동작을 검증한다.
 
-- 현재 실행 가능한 개발 하네스는 Python 3.12 이상, Ruff, pytest를 사용한다. GitHub Actions는 Python 3.12에서 로컬과 같은 검사를 실행하도록 설정되어 있다.
+- 개발 하네스는 Python 3.12 이상, Ruff, pytest를 사용한다. GitHub Actions는 Python 3.12에서 로컬과 같은 검사를 실행한다. FastAPI 상태 확인과 고정 모델 기반 그래프 테스트까지 실행할 수 있다.
 - 제품 설계상 FastAPI가 Spring Boot의 실행 요청을 받고, LangGraph가 상태와 위임을 관리한다. LangChain 미들웨어는 모델·도구 호출을 검사한다. 모델은 로컬에서 Anthropic, AWS에서 Bedrock을 사용하고, 체크포인트는 PostgreSQL, 임시 캐시는 Valkey에 둔다. 실제 연동 여부는 코드와 테스트로 확인한다.
 
 ## 폴더 구조와 작업 위치
@@ -17,7 +17,8 @@
 | [tests/test_architecture.py](tests/test_architecture.py) | 외부 라이브러리를 직접 불러올 수 있는 모듈과 예외 검사 |
 | [.github/workflows/check.yml](.github/workflows/check.yml) | `main` 대상 PR과 `main` 푸시에서 실행하는 `agent-check` |
 | [.github/workflows/pr-rules.yml](.github/workflows/pr-rules.yml) | `main` 대상 PR의 브랜치명, 제목, 이슈 연결 문구와 본문 양식을 검사하는 `pr-rules` |
-| `src/venfit_agent/` | 제품 구현을 시작할 때 만들 Python 패키지 |
+| [src/venfit_agent/main.py](src/venfit_agent/main.py) | FastAPI 진입점과 상태 확인 경로 |
+| [tests/test_runtime.py](tests/test_runtime.py) | 서버 수명 주기, 오프라인 그래프 실행, 예시 설정으로 모델 초기화 검사 |
 
 ## 개발 명령어
 
@@ -27,10 +28,11 @@
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements-dev.txt
+python -m pip check
 python scripts/check.py
 ```
 
-현재 제품 서버 실행과 이미지 빌드 명령은 없다. 서버나 빌드 설정을 추가하면 실제로 검증한 명령을 [README](README.md)에 기록한다.
+[서버 실행](README.md#서버-실행) 명령은 저장소 루트에서 사용한다. 실행 의존성은 [requirements.txt](requirements.txt), 개발 전용 의존성은 [requirements-dev.txt](requirements-dev.txt)에 둔다. 기본 검사와 서버 기동은 로컬 비밀값 없이 가능해야 한다.
 
 ## 작업 시작과 참고 문서
 
