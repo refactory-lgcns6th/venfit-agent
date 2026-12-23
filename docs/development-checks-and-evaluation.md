@@ -14,6 +14,19 @@
 
 문서 검사는 Git이 추적하는 파일과 무시되지 않은 새 파일을 대상으로 한다. 외부 URL, 문서 안의 제목 앵커, 링크가 가리키는 내용의 정확성은 직접 확인한다. 파일명 검사는 비밀값 탐지를 대신할 수 없으므로 커밋 전에 변경 내용도 검토한다.
 
+## PR 자동 검사
+
+`main` 대상 PR에는 두 검사가 표시된다.
+
+- [agent-check](../.github/workflows/check.yml)는 Python 3.12에서 `python scripts/check.py`를 실행한다. `main` 푸시에도 같은 검사를 실행한다.
+- [pr-rules](../.github/workflows/pr-rules.yml)는 PR을 열거나 다시 열 때, 커밋을 푸시할 때, 제목이나 본문을 수정할 때 실행한다. 저장소를 체크아웃하지 않고 PR 정보만 읽는다.
+
+`pr-rules`가 실패하면 아래 항목을 확인한다.
+
+1. 브랜치명은 `feat/12/buyer-chat`처럼 태그, 이슈 번호, 영문 소문자·숫자·하이픈으로 된 설명을 슬래시로 구분한다. 허용 태그는 `feat`, `fix`, `infra`, `docs`, `test`, `refactor`, `chore`, `style`이다.
+2. 제목은 `feat : [agent] 구매 담당자 채팅 구현`처럼 작성한다. 공통 검사는 영역 생략을 허용한다. 이 저장소에서는 [협업 순서](../AGENT.md#github-협업-순서)에 따라 `[agent]`를 붙이고 이슈 제목과 맞춘다.
+3. [팀 PR 양식](https://github.com/refactory-lgcns6th/.github/blob/main/.github/pull_request_template.md)의 제목 다섯 개를 그대로 두고 관련 이슈에 `Closes #12`처럼 실제 이슈 번호를 적는다. 이슈의 존재 여부와 브랜치 번호 일치는 작성자가 확인한다.
+
 ## 제품 코드의 import 규칙
 
 [검사 코드](../tests/test_architecture.py)의 `BOUNDARIES`가 제한 모듈 목록의 기준이다. 아래 경로는 `src/venfit_agent/` 기준이며 제품 구현 시 적용한다.

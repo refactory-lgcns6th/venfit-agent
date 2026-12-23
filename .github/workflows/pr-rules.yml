@@ -1,0 +1,40 @@
+name: PR 규칙
+
+"on":
+  pull_request:
+    branches: [main]
+    types: [opened, edited, reopened, synchronize]
+
+permissions: {}
+
+concurrency:
+  group: pr-rules-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-rules:
+    name: pr-rules
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - name: 브랜치명과 PR 제목, 본문 확인
+        shell: bash
+        env:
+          BRANCH: ${{ github.head_ref }}
+          TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          types='feat|fix|infra|docs|test|refactor|chore|style'
+          fail=0
+          grep -Eq "^($types)/[0-9]+/[a-z0-9-]+$" <<< "$BRANCH" \
+            || { echo "::error::브랜치명을 feat/12/buyer-chat 형식으로 작성하세요."; fail=1; }
+          grep -Eq "^($types) : (\[[a-z0-9-]+\] )?[^[ ].*$" <<< "$TITLE" \
+            || { echo "::error::PR 제목을 'feat : [agent] 구매 담당자 채팅 구현' 형식으로 작성하세요."; fail=1; }
+          body=$(sed 's/[[:space:]]*$//' <<< "$BODY")
+          grep -Eq '(^|[[:space:]])Closes #[0-9]+([[:space:],.]|$)' <<< "$body" \
+            || { echo "::error::관련 이슈에 Closes #이슈번호를 적어 주세요."; fail=1; }
+          for heading in '## 관련 이슈' '## 변경 내용' '## 다른 영역(서비스) 영향' '## 확인 방법' '## 체크리스트'; do
+            grep -Fxq "$heading" <<< "$body" \
+              || { echo "::error::PR 본문에서 다음 항목을 확인하세요. $heading"; fail=1; }
+          done
+          exit "$fail"
