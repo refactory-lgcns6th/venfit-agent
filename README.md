@@ -2,7 +2,7 @@
 
 벤핏의 고객사 환경에서 구매 요청과 구매 담당자의 업무를 연결하는 Python 서비스 저장소입니다. Spring Boot 백엔드가 인증과 업무 처리를 맡고, AI 서비스는 FastAPI로 요청을 받아 LangGraph로 에이전트를 연결합니다. LangChain 미들웨어에서 모델과 도구 호출을 검사합니다.
 
-현재 **FastAPI 서버**의 상태를 확인하고 **LangChain·LangGraph** 실행을 고정 응답으로 테스트할 수 있습니다. 구매 담당자 채팅과 백엔드 연동, 실제 모델 호출은 아직 구현 전입니다.
+직접 질문하려면 [로컬 채팅 테스트](#로컬-채팅-테스트)를 실행하세요. [공통 실행 하네스](src/venfit_agent/harness/runtime.py)를 통해 모의 도구를 호출합니다. 제품 서버는 현재 상태 확인 경로 두 개를 제공하며, R-01 채팅 API와 Spring Boot는 아직 연결하지 않았습니다.
 
 첫 개발 과제는 [공통 실행 모듈 #8](https://github.com/refactory-lgcns6th/venfit-agent/issues/8)입니다. 오케스트레이터 2개와 업무 에이전트 5개가 같은 방식으로 실행되도록 만들고, 구매 담당자의 “오늘 할 일 보여줘” 요청에 모의 브리핑을 반환하는 흐름부터 검증합니다.
 
@@ -27,6 +27,34 @@ py -3.12 -m venv .venv
 
 [개발 의존성](requirements-dev.txt)에 [서버 실행 의존성](requirements.txt)이 포함돼 있습니다. 기본 검사에는 API 키, AWS 계정, Docker, DB, 백엔드가 필요하지 않습니다. [실행 환경 테스트](tests/test_runtime.py)만 확인하려면 `python -m pytest -q tests/test_runtime.py`를 실행합니다.
 
+## 로컬 채팅 테스트
+
+가상환경을 활성화한 저장소 루트에서 아래 명령을 실행하고 [구매 담당자 채팅](http://127.0.0.1:8010/)을 엽니다. 8000번 서버는 따로 켤 필요가 없습니다. 종료는 터미널에서 Ctrl+C를 누릅니다.
+
+```sh
+python -m uvicorn tests.local_chat:app --app-dir src --host 127.0.0.1 --port 8010
+```
+
+기본값인 **모의 모델**은 키워드에 따라 응답합니다. 예시를 누르거나 직접 입력하고 Enter로 전송합니다. Shift+Enter로 줄을 바꿉니다. 답변 아래 **실행 기록**에서 도구 호출 순서, 결과와 합성 JSON을 확인할 수 있습니다.
+
+| 예시 질문 | 모의 모델에서 확인할 결과 |
+| --- | --- |
+| 오늘 할 일 보여줘 | T-06 한 번 호출. 회신 1건과 승인 목록 조회 실패를 구분 |
+| 10번 품목 기록 보여줘 | T-26으로 예시 품목행을 조회하고 기록이 없다고 응답 |
+| 견적 메일 보내줘 | 하네스가 허용되지 않은 호출을 차단. 발송 0건 |
+
+**Claude · 유료**를 선택하고 안내를 확인한 뒤 질문을 보내면 서버가 저장소 루트의 `.env`에서 [모델 설정](.env.example)을 읽습니다. `LLM_PROVIDER=anthropic`, `LLM_MODEL_DEFAULT`, `ANTHROPIC_API_KEY`가 필요합니다. 질문과 모의 도구 결과가 Anthropic으로 전송되며 비용이 발생할 수 있습니다. 합성 자료만 입력하세요. 설정 변경 후에는 테스트 서버를 다시 시작하세요.
+
+두 모드 모두 업무 데이터는 모의 백엔드에서 가져옵니다. 각 질문은 독립적으로 실행되며 이전 대화는 화면에만 남습니다. **새 대화**를 누르면 화면을 비우고 모의 모델로 돌아갑니다. [테스트 서버](tests/local_chat.py)의 `POST /chat`은 [테스트 화면](tests/local_chat.html) 전용입니다. 외부에 공개하지 마세요.
+
+## 공통 실행 하네스 확인
+
+```sh
+python -m pytest -q tests/test_harness.py
+```
+
+[브리핑 테스트](tests/test_harness.py)는 “오늘 할 일 보여줘”라는 입력에 모의 T-06을 한 번 호출합니다. [합성 응답](tests/fixtures/briefing.json)에서 조회에 성공한 회신과 확인하지 못한 승인 목록을 구분하고, 근거 데이터를 답변과 분리해 반환하는지 확인합니다. [호출 제한과 실행 결과](docs/agent-roles-and-boundaries.md#공통-실행-하네스)도 같은 테스트에서 확인합니다.
+
 ## 서버 실행
 
 가상환경을 활성화한 저장소 루트에서 실행합니다.
@@ -42,7 +70,9 @@ python -m uvicorn venfit_agent.main:app --app-dir src --timeout-graceful-shutdow
 | [GET /healthz](http://127.0.0.1:8000/healthz) | 서버가 응답하면 200과 `{"status":"ok"}`를 반환합니다. |
 | [GET /readyz](http://127.0.0.1:8000/readyz) | 앱 초기화가 완료되면 200과 `{"status":"ready"}`를 반환합니다. 현재 DB·백엔드·모델 연결은 검사하지 않습니다. |
 
-기본 실행은 `.env`를 읽지 않습니다. 로컬 모델 설정이 필요할 때만 [.env.example](.env.example)을 참고해 `.env`를 준비하고 실행 명령 끝에 `--env-file .env`를 붙입니다. 기존 파일은 덮어쓰지 마세요. 예시는 [Haiku 5.5](https://platform.claude.com/docs/en/models/overview)와 [Sonnet 5.5](https://platform.claude.com/docs/en/models/sonnet-5-5/overview)를 사용하며 API 키는 비워 둡니다. 설정을 불러와도 모델을 호출하지 않습니다.
+기본 실행은 `.env`를 읽지 않습니다. 로컬 모델 설정이 필요할 때만 [.env.example](.env.example)을 참고해 `.env`를 준비하고 실행 명령 끝에 `--env-file .env`를 붙입니다. 기존 파일은 덮어쓰지 마세요. 예시는 [Haiku 5.5](https://platform.claude.com/docs/en/models/overview)와 [Sonnet 5.5](https://platform.claude.com/docs/en/models/sonnet-5-5/overview)를 사용하며 API 키는 비워 둡니다.
+
+서버 기동과 기본 테스트는 외부 모델을 호출하지 않습니다. 로컬에서 [`local_anthropic_model()`](src/venfit_agent/harness/model.py)로 만든 모델을 하네스에 직접 전달해 실행하면 API 비용이 발생할 수 있습니다.
 
 ## 어디서 시작할까
 

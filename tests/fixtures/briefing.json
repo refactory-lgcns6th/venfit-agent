@@ -1,0 +1,19 @@
+{
+  "groups": {
+    "OVERDUE": [],
+    "DUE_TODAY": [
+      {
+        "type": "REPLY_ARRIVED",
+        "purchaseRequestId": "pr-demo",
+        "purchaseRequestLineId": "line-10",
+        "dueAt": "2026-12-23T07:00:00Z",
+        "nextAction": "회신 확인",
+        "onHold": false
+      }
+    ],
+    "UPCOMING": [],
+    "NO_DUE": []
+  },
+  "asOf": "2026-12-23T01:00:00Z",
+  "meta": {"partial": true, "failedSources": ["APPROVAL_PENDING"]}
+}

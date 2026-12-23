@@ -1,13 +1,14 @@
 from contextlib import closing
 from pathlib import Path
 
+import pytest
 from dotenv import dotenv_values
 from fastapi.testclient import TestClient
 from langchain.agents import create_agent
-from langchain.chat_models import init_chat_model
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langgraph.graph.state import CompiledStateGraph
 
+from venfit_agent.harness.model import local_anthropic_model
 from venfit_agent.main import app
 
 
@@ -44,6 +45,19 @@ def test_example_config_builds_local_models_without_calling_them(monkeypatch):
     key_is_blank = settings.pop("ANTHROPIC_API_KEY", None) == ""
     assert key_is_blank
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-only")
-    for key in ("LLM_MODEL_DEFAULT", "LLM_MODEL_UPPER"):
-        model = init_chat_model(settings[key], model_provider=settings["LLM_PROVIDER"])
-        assert model.model == settings[key]
+    for name, value in settings.items():
+        monkeypatch.setenv(name, value)
+    model = local_anthropic_model()
+    assert model.model == settings["LLM_MODEL_DEFAULT"]
+    assert model.max_retries == 0
+    assert local_anthropic_model(upper=True).model == settings["LLM_MODEL_UPPER"]
+
+
+@pytest.mark.parametrize("missing", ["LLM_PROVIDER", "LLM_MODEL_DEFAULT", "ANTHROPIC_API_KEY"])
+def test_local_model_fails_closed_on_missing_config(monkeypatch, missing):
+    monkeypatch.setenv("LLM_PROVIDER", "anthropic")
+    monkeypatch.setenv("LLM_MODEL_DEFAULT", "test-model")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-only")
+    monkeypatch.delenv(missing)
+    with pytest.raises(ValueError, match=missing):
+        local_anthropic_model()
