@@ -1,6 +1,6 @@
 # 구매 담당자 오케스트레이터 구현 계획
 
-**공통 실행 하네스 구현, 채팅 API 연결 전** · [공통 실행 모듈 #8](https://github.com/refactory-lgcns6th/venfit-agent/issues/8)은 WBS 4.3.1 전체를 다룬다. 현재 [하네스 테스트](../../tests/test_harness.py)에서 고정 모델로 모의 T-06을 한 번 호출하고 부분 조회 결과를 보존하는 동작까지 검증한다. 다음 단계는 에이전트 7개 등록과 위임 검증, R-01과 SSE 연결이다.
+**7개 노드 등록과 모의 위임 검증 완료, 제품 채팅 API 연결 전** · [공통 실행 모듈 #8](https://github.com/refactory-lgcns6th/venfit-agent/issues/8)은 WBS 4.3.1 전체를 다룬다. [위임 검사](../../tests/test_orchestration.py)와 [로컬 채팅](../../README.md#로컬-채팅-테스트)에서 역할별 경로를 확인한다. 다음 단계는 R-01과 SSE 연결이다. 로컬 키워드 응답으로 자연어 분류 성능이나 업무별 검수 완료를 판단하지 않는다.
 
 ## 공통 실행 모듈에서 먼저 검증할 범위
 

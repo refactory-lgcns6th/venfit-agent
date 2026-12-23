@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>구매 담당자 채팅 테스트 · Ven:Fit</title>
+<title>에이전트 채팅 테스트 · Ven:Fit</title>
 <link rel="icon" href="data:,">
 <style>
   :root { color: #192f33; background: #f6f9f8; font: 16px/1.6 "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; --green: #007565; --muted: #52696d; --line: #dbe5e3 }
@@ -79,7 +79,7 @@
     <path fill="#007565" d="M26 3h10L18 34l-5-9z"/>
     <path fill="#007565" d="M16 3h6l-4 7-3-5z"/>
   </svg>
-  <strong>Ven:Fit</strong><span class="title">구매 담당자 테스트</span>
+  <strong>Ven:Fit</strong><span class="title">에이전트 채팅 테스트</span>
   <button id="reset"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>새 대화</button>
 </header>
 <div class="stage">
@@ -91,8 +91,12 @@
   <section id="messages" role="log" aria-label="대화 및 실행 결과"></section>
   <form>
     <textarea rows="2" required maxlength="2000" aria-label="질문" placeholder="예) 오늘 할 일 보여줘"></textarea>
-    <div class="row">
-      <select aria-label="모델 선택">
+    <div class="row" style="flex-wrap:wrap">
+      <select id="channel" aria-label="채팅 역할">
+        <option value="BUYER">구매 담당자</option>
+        <option value="REQUESTER">요청자</option>
+      </select>
+      <select id="mode" aria-label="모델 선택">
         <option value="mock">모의 모델 · 무료</option>
         <option value="anthropic">Claude · 유료</option>
       </select>
@@ -104,6 +108,14 @@
   <p id="notice"></p>
   <div class="examples">
     <h2>바로 테스트하기</h2>
+    <button data-channel="REQUESTER">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14v18H5zM9 8h6m-6 5h6m-6 4h3"/></svg>
+      <span>볼트 10개 구매 요청</span><small>요청자 → 요청 접수</small>
+    </button>
+    <button>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M7 10l2 2 4-4"/></svg>
+      <span>10번 품목 업체 추천해줘</span><small>추천 → 근거 수집</small>
+    </button>
     <button>
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18m-12 5 2 2 4-4"/></svg>
       <span>오늘 할 일 보여줘</span><small>브리핑 · T-06</small>
@@ -122,12 +134,17 @@
 <script>
   const form = document.querySelector('form')
   const input = form.querySelector('textarea')
-  const mode = form.querySelector('select')
+  const mode = document.querySelector('#mode')
+  const channel = document.querySelector('#channel')
   const send = document.querySelector('#send')
   const reset = document.querySelector('#reset')
   const log = document.querySelector('#messages')
   const notice = document.querySelector('#notice')
   const errors = {
+    DELEGATION_NOT_ALLOWED: '허용된 위임 경로가 아니어서 중단했습니다.',
+    INVALID_DELEGATION: '위임 요청 형식을 확인할 수 없어 중단했습니다.',
+    METADATA_NOT_RESERVED: '이 품목의 모의 수집 한도 3회를 모두 사용했습니다. 테스트 서버를 재시작하면 초기화됩니다.',
+    METADATA_SCOPE_MISMATCH: '요청과 수집 대상이 일치하지 않아 중단했습니다.',
     TOOL_NOT_ALLOWED: '허용되지 않은 도구 요청을 차단했습니다. 메일은 발송되지 않았습니다.',
     MODEL_ERROR: '모델 호출에 실패했습니다. API 키, 모델 이름, 사용 한도와 네트워크를 확인해 주세요.',
     TOOL_ERROR: '모의 도구를 조회하지 못했습니다.',
@@ -139,7 +156,7 @@
     const live = mode.value === 'anthropic'
     document.body.classList.toggle('live', live)
     notice.textContent = live
-      ? '질문마다 Anthropic에 전송되며 비용이 발생합니다. 합성 데이터만 입력하세요.'
+      ? '위임 시 한 질문에 Claude를 여러 번 호출할 수 있습니다. 합성 데이터만 입력하세요.'
       : '각 질문은 독립적으로 실행됩니다. 외부 API를 호출하지 않습니다.'
   }
   mode.onchange = () => {
@@ -159,12 +176,17 @@
     log.replaceChildren()
     document.body.classList.remove('chatting')
     form.reset()
+    channel.value = 'BUYER'
+    input.placeholder = '예) 오늘 할 일 보여줘'
     mode.value = 'mock'
     send.disabled = true
     describeMode()
   }
   reset.onclick = () => { newChat(); input.focus() }
   input.oninput = () => { send.disabled = !input.value.trim() || input.readOnly }
+  channel.onchange = () => {
+    input.placeholder = channel.value === 'REQUESTER' ? '예) 볼트 10개 구매 요청' : '예) 오늘 할 일 보여줘'
+  }
   input.onkeydown = event => {
     if (event.key === 'Enter' && !event.isComposing && !event.shiftKey && event.keyCode !== 229) {
       event.preventDefault()
@@ -173,6 +195,8 @@
   }
   for (const button of document.querySelectorAll('.examples button')) {
     button.onclick = () => {
+      channel.value = button.dataset.channel || 'BUYER'
+      channel.onchange()
       input.value = button.querySelector('span').textContent
       input.oninput()
       if (mode.value === 'mock') form.requestSubmit()
@@ -183,7 +207,7 @@
     event.preventDefault()
     const text = input.value.trim()
     if (!text || input.readOnly) return
-    send.disabled = mode.disabled = reset.disabled = input.readOnly = true
+    send.disabled = channel.disabled = mode.disabled = reset.disabled = input.readOnly = true
     document.body.classList.add('chatting')
     add(log, 'p', text, 'question')
     input.value = ''
@@ -194,7 +218,7 @@
     try {
       const response = await fetch('/chat', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({text, mode: mode.value}), signal: AbortSignal.timeout(90000)
+        body: JSON.stringify({text, mode: mode.value, channel: channel.value}), signal: AbortSignal.timeout(90000)
       })
       const data = await response.json()
       if (!response.ok) {
@@ -204,16 +228,17 @@
       }
       answer.textContent = data.answer || errors[data.reason] || '실행이 중단되었습니다.'
       if (data.status !== 'DONE') answer.className = 'error'
+      add(reply, 'small', data.roles.join(' → '))
       const details = add(reply, 'details', '')
       const trace = data.calls.map(c => c.name === 'model' ? '모델' : c.name).join(' → ')
       add(details, 'summary', '실행 기록   ·   ' + trace)
-      const {status, reason, calls, artifacts} = data
-      add(details, 'pre', JSON.stringify({status, reason, calls, artifacts}, null, 2))
+      const {status, reason, path, calls, artifacts} = data
+      add(details, 'pre', JSON.stringify({status, reason, path, calls, artifacts}, null, 2))
     } catch {
       answer.textContent = '응답을 받지 못했습니다. 테스트 서버와 연결을 확인해 주세요. 자동으로 재전송하지 않습니다.'
       answer.className = 'error'
     } finally {
-      mode.disabled = reset.disabled = input.readOnly = false
+      channel.disabled = mode.disabled = reset.disabled = input.readOnly = false
       log.scrollTop = log.scrollHeight
       input.focus()
     }

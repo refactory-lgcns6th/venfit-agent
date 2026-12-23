@@ -1,12 +1,31 @@
 import asyncio
 import json
+from collections import Counter
 from pathlib import Path
 
 from langchain.tools import ToolRuntime, tool
 
-from venfit_agent.harness.state import RunState
+from venfit_agent.harness.state import RunContext, RunState
+from venfit_agent.orchestration import MetadataGrant
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
+
+
+class FakeReservations:
+    """T-10 mock for one event loop. Restarting the local server resets its counters."""
+
+    def __init__(self):
+        self.counts = Counter()
+
+    async def __call__(self, scope: RunContext) -> MetadataGrant | None:
+        key = (scope.tenant_id, scope.purchase_request_id, scope.purchase_request_line_id)
+        if self.counts[key] >= 3:
+            return None
+        targets = json.loads((FIXTURES / "metadata_targets.json").read_text(encoding="utf-8"))
+        self.counts[key] += 1
+        return MetadataGrant(
+            scope=scope, eval_run_id=scope.task_run_id, call_no=self.counts[key], targets=targets
+        )
 
 
 class FakeBackend:

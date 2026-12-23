@@ -21,7 +21,8 @@
 | [src/venfit_agent/harness/runtime.py](src/venfit_agent/harness/runtime.py) | 공통 실행 진입점. 같은 패키지에서 실행 입력·결과, 모델 초기화와 모델·도구 호출 검사를 관리한다. |
 | [tests/test_runtime.py](tests/test_runtime.py) | 서버 수명 주기, 오프라인 그래프 실행, 예시 설정으로 모델 초기화 검사 |
 | [tests/test_harness.py](tests/test_harness.py) | 합성 브리핑, 도구 제한, 호출 기록과 품목행별 결과·오류 격리 검사 |
-| [tests/local_chat.py](tests/local_chat.py)와 [테스트 화면](tests/local_chat.html) | [구매 담당자 채팅 수동 검사](README.md#로컬-채팅-테스트) 전용. 제품 앱과 분리하고 기본값은 모의 모델로 유지한다. |
+| [roles.py](src/venfit_agent/roles.py)와 [orchestration.py](src/venfit_agent/orchestration.py) | 역할별 지시문·조회 권한·위임 관계와 LangGraph 실행. 변경 시 [위임 검사](tests/test_orchestration.py)를 함께 갱신한다. |
+| [tests/local_chat.py](tests/local_chat.py)와 [테스트 화면](tests/local_chat.html) | [요청자·구매 담당자 채팅 수동 검사](README.md#로컬-채팅-테스트) 전용. 제품 앱과 분리하고 기본값은 모의 모델로 유지한다. |
 
 ## 개발 명령어
 

@@ -5,18 +5,8 @@ from langchain.agents.middleware import AgentMiddleware, ModelRequest, ToolCallR
 from langchain.messages import AIMessage, ToolMessage
 from langchain.tools import BaseTool
 
-from .state import AgentId, CallRecord, RunState, ToolArtifact
+from .state import RunState, ToolArtifact
 
-# API v0.5. Keep writes and mixed read/write tools closed until their policies are implemented.
-READ_TOOLS: dict[AgentId, frozenset[str]] = {
-    "buyer": frozenset({"T-05", "T-06", "T-08", "T-09", "T-23", "T-26", "T-28"}),
-    "requester": frozenset({"T-05", "T-23", "T-26"}),
-    "intake": frozenset({"T-02", "T-07", "T-27"}),
-    "recommendation": frozenset({"T-07", "T-08", "T-09", "T-25", "T-28", "T-32"}),
-    "metadata": frozenset({"T-08", "T-09", "T-11", "T-12"}),
-    "quotation": frozenset({"T-01", "T-15", "T-26"}),
-    "negotiation": frozenset({"T-08", "T-19", "T-26", "T-29"}),
-}
 MAX_TOOL_CALLS = 12
 MAX_IDENTICAL_CALLS = 3
 MAX_CONCURRENT_MODELS = 3
@@ -67,21 +57,21 @@ class ExecutionMiddleware(AgentMiddleware):
             async with self._model_slots:
                 response = await handler(request.override(tools=list(tools.values())))
         except Exception:
-            state.calls.append(CallRecord("model", "ERROR"))
+            state.record("model", "ERROR")
             raise CallFailure("MODEL_ERROR") from None
 
         message = response.result[-1] if response.result else None
         if not isinstance(message, AIMessage):
-            state.calls.append(CallRecord("model", "BLOCKED"))
+            state.record("model", "BLOCKED")
             raise StopRun("VALIDATION_FAILED")
         usage = message.usage_metadata or {}
         tokens = (usage.get("input_tokens"), usage.get("output_tokens"))
         try:
             validate_batch(state, message, tools)
         except StopRun:
-            state.calls.append(CallRecord("model", "BLOCKED", *tokens))
+            state.record("model", "BLOCKED", *tokens)
             raise
-        state.calls.append(CallRecord("model", "OK", *tokens))
+        state.record("model", "OK", *tokens)
         return response
 
     async def awrap_tool_call(self, request: ToolCallRequest, handler):
@@ -92,12 +82,12 @@ class ExecutionMiddleware(AgentMiddleware):
         try:
             result = await handler(request)
         except Exception:
-            state.calls.append(CallRecord(name, "ERROR"))
+            state.record(name, "ERROR")
             raise CallFailure("TOOL_ERROR") from None
         if not isinstance(result, ToolMessage) or result.status == "error":
-            state.calls.append(CallRecord(name, "ERROR"))
+            state.record(name, "ERROR")
             raise CallFailure("TOOL_ERROR")
-        state.calls.append(CallRecord(name, "OK"))
+        state.record(name, "OK")
         if result.artifact is not None:
             state.artifacts.append(ToolArtifact(name, result.artifact))
         return result

@@ -4,9 +4,7 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, model_validator
 
-type AgentId = Literal[
-    "requester", "buyer", "intake", "recommendation", "metadata", "quotation", "negotiation"
-]
+from ..roles import AgentId
 
 
 class RunContext(
@@ -46,6 +44,7 @@ class RunContext(
 
 @dataclass(frozen=True)
 class CallRecord:
+    agent_id: AgentId
     name: str
     status: Literal["OK", "ERROR", "BLOCKED"]
     input_tokens: int | None = None
@@ -66,6 +65,7 @@ class RunResult:
     artifacts: tuple[ToolArtifact, ...] = field(repr=False)
     answer: str | None = field(default=None, repr=False)
     reason: str | None = None
+    path: tuple[AgentId, ...] = ()
 
 
 @dataclass
@@ -78,3 +78,14 @@ class RunState:
     artifacts: list[ToolArtifact] = field(default_factory=list, repr=False)
     repetitions: Counter[tuple[str, str]] = field(default_factory=Counter, repr=False)
     call_ids: set[str] = field(default_factory=set, repr=False)
+
+    def record(
+        self,
+        name: str,
+        status: Literal["OK", "ERROR", "BLOCKED"],
+        input_tokens: int | None = None,
+        output_tokens: int | None = None,
+    ) -> None:
+        self.calls.append(
+            CallRecord(self.scope.agent_id, name, status, input_tokens, output_tokens)
+        )
