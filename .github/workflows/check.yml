@@ -2,10 +2,10 @@ name: Development checks
 
 "on":
   pull_request:
-    branches: [develop, main]
+    branches: [main]
     types: [opened, synchronize, reopened, edited, ready_for_review]
   push:
-    branches: [develop, main]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
