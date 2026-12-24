@@ -13,6 +13,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
 from .harness import RunContext, RunResult
+from .harness.permissions import PermissionDenied
 from .orchestration import AgentGraph
 from .roles import AgentId
 
@@ -46,6 +47,17 @@ class ChatExecution:
         )
 
 
+class ChatErrorDetail(BaseModel):
+    code: str
+    message: str
+    details: list[object]
+    trace_id: str = Field(alias="traceId")
+
+
+class ChatErrorResponse(BaseModel):
+    error: ChatErrorDetail
+
+
 class ChatError(Exception):
     def __init__(self, status: int, code: str, message: str):
         self.status = status
@@ -75,16 +87,25 @@ async def chat(turn: ChatTurn, execution: Annotated[ChatExecution, Depends(resol
     ):
         raise ChatError(403, "FORBIDDEN", "대화와 실행 범위가 일치하지 않습니다.")
 
+    try:
+        visible = await execution.graph.harness.policy.visible(scope, execution.allowed_tools)
+    except PermissionDenied as exc:
+        if str(exc) == "POLICY_UNAVAILABLE":
+            raise ChatError(503, "POLICY_UNAVAILABLE", "실행 권한을 확인할 수 없습니다.") from None
+        raise ChatError(403, "FORBIDDEN", "이 요청을 실행할 권한이 없습니다.") from None
+
     async def stream():
         yield _event("turn.started", turnId=turn.turn_id)
         yield _event(
             "intent",
             intentKind=execution.intent_kind,
-            toolInvocationAllowed=bool(execution.allowed_tools),
+            toolInvocationAllowed=bool(visible),
         )
         result = await execution.run(turn.text)
         if result.status == "DONE":
             answer = result.answer
+        elif result.reason == "POLICY_UNAVAILABLE":
+            answer = "실행 권한을 확인할 수 없어 요청을 중단했습니다."
         elif result.status == "STOPPED":
             answer = "허용된 실행 범위를 벗어나 요청을 중단했습니다."
         else:
@@ -109,21 +130,25 @@ def install_chat(app: FastAPI) -> None:
         chat,
         methods=["POST"],
         response_class=StreamingResponse,
-        responses={200: {"content": {"text/event-stream": {}}}},
+        responses={
+            200: {"content": {"text/event-stream": {}}},
+            401: {"model": ChatErrorResponse, "description": "AUTH_REQUIRED"},
+            403: {"model": ChatErrorResponse, "description": "FORBIDDEN"},
+            422: {"model": ChatErrorResponse, "description": "VALIDATION_FAILED"},
+            503: {"model": ChatErrorResponse, "description": "POLICY_UNAVAILABLE"},
+        },
     )
 
     @app.exception_handler(ChatError)
     async def chat_error(request: Request, error: ChatError):
         trace_id = uuid4().hex
+        body = ChatErrorResponse(
+            error=ChatErrorDetail(
+                code=error.code, message=error.message, details=[], traceId=trace_id
+            )
+        )
         return JSONResponse(
-            {
-                "error": {
-                    "code": error.code,
-                    "message": error.message,
-                    "details": [],
-                    "traceId": trace_id,
-                }
-            },
+            body.model_dump(by_alias=True),
             status_code=error.status,
             headers={"X-Trace-Id": trace_id},
         )

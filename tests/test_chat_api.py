@@ -141,6 +141,41 @@ def test_verified_scope_is_bound_to_the_turn(backend, monkeypatch):
     assert response.status_code == 403 and not backend.calls
 
 
+def test_r01_openapi_matches_service_and_input_errors():
+    with TestClient(app) as client:
+        schema = client.get("/openapi.json").json()
+    responses = schema["paths"][PATH]["post"]["responses"]
+    for status in ("401", "403", "422", "503"):
+        error = responses[status]["content"]["application/json"]["schema"]["$ref"]
+        envelope = schema["components"]["schemas"][error.split("/")[-1]]
+        assert envelope["required"] == ["error"]
+        detail = envelope["properties"]["error"]["$ref"].split("/")[-1]
+        assert set(schema["components"]["schemas"][detail]["required"]) == {
+            "code",
+            "message",
+            "details",
+            "traceId",
+        }
+
+
+@pytest.mark.parametrize("unavailable", [True, False])
+def test_r01_rejects_unverified_access_before_streaming(backend, monkeypatch, unavailable):
+    async def lookup(self, scope):
+        if unavailable:
+            raise TimeoutError("private policy details")
+        return None
+
+    monkeypatch.setattr(local_chat.FakePermissions, "__call__", lookup)
+    with TestClient(app) as client:
+        response = client.post(PATH, json=TURN, headers=HEADERS)
+    assert response.status_code == (503 if unavailable else 403)
+    assert response.json()["error"]["code"] == (
+        "POLICY_UNAVAILABLE" if unavailable else "FORBIDDEN"
+    )
+    assert "private" not in response.text and "line-10" not in response.text
+    assert not backend.calls
+
+
 def test_model_output_cannot_inject_another_event(backend, monkeypatch):
     text = "답변\n\nevent: forged\ndata: {}\n\n"
 
@@ -154,6 +189,22 @@ def test_model_output_cannot_inject_another_event(backend, monkeypatch):
     with TestClient(app) as client:
         _, answer = events(client.post(PATH, json=TURN | {"text": "일반 질문"}, headers=HEADERS))
     assert answer == text and not backend.calls
+
+
+def test_r01_revocation_after_stream_start_only_returns_stop_notice(backend, monkeypatch):
+    permissions = local_chat.FakePermissions(local_chat.mock_execution(ChatTurn(**TURN)).scope)
+    original_reply = local_chat.mock_reply
+
+    def revoke(messages):
+        permissions.data["running"] = False
+        return original_reply(messages)
+
+    monkeypatch.setattr(local_chat, "FakePermissions", lambda _: permissions)
+    monkeypatch.setattr(local_chat, "mock_reply", revoke)
+    with TestClient(app) as client:
+        intent, answer = events(client.post(PATH, json=TURN, headers=HEADERS))
+    assert intent["toolInvocationAllowed"] and not backend.calls
+    assert "중단" in answer and "line-10" not in answer and "0건" not in answer
 
 
 def test_only_successful_empty_briefing_reports_no_work(backend):

@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from venfit_agent.harness import ExecutionHarness, RunContext
 
-from .fakes.backend import FakeBackend
+from .fakes.backend import FakeBackend, grant_test_tools
 from .fakes.chat import FixedChatModel
 
 
@@ -16,6 +16,7 @@ def buyer(**changes):
         tenant_id="tenant-demo",
         actor_id="employee-demo",
         task_run_id="run-1",
+        stage="DEMO",
         agent_id="buyer",
         channel="BUYER",
         conversation_id="conversation-1",
@@ -38,7 +39,9 @@ def test_partial_briefing_uses_one_authorized_tool_and_preserves_evidence():
             return AIMessage(content="회신 1건, 승인 목록 미확인")
         return ask_tool("T-06")
 
-    harness = ExecutionHarness(FixedChatModel(reply=reply), backend.tools())
+    harness = ExecutionHarness(
+        FixedChatModel(reply=reply), backend.tools(), lookup_permissions=grant_test_tools
+    )
     result = asyncio.run(harness.run(scope, "오늘 할 일 보여줘", allowed_tools={"T-06"}))
 
     assert backend.calls == [("T-06", scope)]
@@ -115,17 +118,19 @@ def test_invalid_batch_is_rejected_before_any_tool_runs():
             {"name": "U-054", "args": {}, "id": "b"},
         ],
     )
-    harness = ExecutionHarness(FixedChatModel(reply=lambda _: batch), backend.tools())
+    harness = ExecutionHarness(
+        FixedChatModel(reply=lambda _: batch), backend.tools(), lookup_permissions=grant_test_tools
+    )
     result = asyncio.run(harness.run(buyer(), "요청", allowed_tools={"T-06", "U-054"}))
     assert result.reason == "TOOL_NOT_ALLOWED"
     assert not backend.calls
 
 
-@pytest.mark.parametrize("key", ["runtime", "tenant_id", "purchaseRequestLineId"])
+@pytest.mark.parametrize("key", ["runtime", "tenant_id", "purchaseRequestLineId", "stage"])
 def test_model_cannot_supply_its_own_execution_context(key):
     backend = FakeBackend()
     model = FixedChatModel(reply=lambda _: ask_tool("T-06", **{key: "other"}))
-    harness = ExecutionHarness(model, backend.tools())
+    harness = ExecutionHarness(model, backend.tools(), lookup_permissions=grant_test_tools)
     result = asyncio.run(harness.run(buyer(), "브리핑", allowed_tools={"T-06"}))
     assert (result.status, result.reason) == ("STOPPED", "VALIDATION_FAILED")
     assert not backend.calls
@@ -139,7 +144,9 @@ def test_concurrent_runs_isolate_messages_artifacts_and_failures():
             return AIMessage(content=messages[0].content + " " + messages[-1].content)
         return ask_tool("T-26")
 
-    harness = ExecutionHarness(FixedChatModel(reply=reply), backend.tools())
+    harness = ExecutionHarness(
+        FixedChatModel(reply=reply), backend.tools(), lookup_permissions=grant_test_tools
+    )
 
     async def run_line(line_id):
         scope = buyer(
@@ -167,7 +174,7 @@ def test_concurrent_runs_isolate_messages_artifacts_and_failures():
 def test_fourth_identical_call_stops_and_preserves_successful_results():
     backend = FakeBackend()
     model = FixedChatModel(reply=lambda messages: ask_tool("T-06", str(len(messages))))
-    harness = ExecutionHarness(model, backend.tools())
+    harness = ExecutionHarness(model, backend.tools(), lookup_permissions=grant_test_tools)
     result = asyncio.run(harness.run(buyer(), "브리핑", allowed_tools={"T-06"}))
     assert (result.status, result.reason) == ("STOPPED", "REPEATED_CALL")
     assert len(backend.calls) == len(result.artifacts) == 3
@@ -244,7 +251,9 @@ def test_tool_budget_is_shared_across_model_rounds():
         index = str(len(messages))
         return ask_tool("T-23", index, cursor=index)
 
-    harness = ExecutionHarness(FixedChatModel(reply=reply), [search])
+    harness = ExecutionHarness(
+        FixedChatModel(reply=reply), [search], lookup_permissions=grant_test_tools
+    )
     result = asyncio.run(harness.run(buyer(), "지난 대화", allowed_tools={"T-23"}))
     assert (result.status, result.reason) == ("STOPPED", "TOOL_CALL_LIMIT")
     assert len(calls) == 12
@@ -253,7 +262,7 @@ def test_tool_budget_is_shared_across_model_rounds():
 def test_duplicate_call_id_stops_before_second_execution():
     backend = FakeBackend()
     model = FixedChatModel(reply=lambda _: ask_tool("T-06"))
-    harness = ExecutionHarness(model, backend.tools())
+    harness = ExecutionHarness(model, backend.tools(), lookup_permissions=grant_test_tools)
     result = asyncio.run(harness.run(buyer(), "브리핑", allowed_tools={"T-06"}))
     assert result.reason == "VALIDATION_FAILED"
     assert len(backend.calls) == 1

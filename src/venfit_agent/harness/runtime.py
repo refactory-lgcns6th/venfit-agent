@@ -6,11 +6,10 @@ from langchain.tools import BaseTool
 from langchain_core.language_models import BaseChatModel
 from pydantic.alias_generators import to_camel
 
-from ..roles import AGENTS
-from .middleware import CallFailure, ExecutionMiddleware, StopRun
+from .middleware import CallFailure, ExecutionMiddleware
+from .permissions import PermissionDenied, PermissionLookup, StopRun, ToolPolicy
 from .state import RunContext, RunResult, RunState
 
-LINE_TOOLS = frozenset({"T-07", "T-26", "T-27", "T-28"})
 SCOPE_FIELDS = set(RunContext.model_fields) | {to_camel(k) for k in RunContext.model_fields}
 
 
@@ -22,12 +21,13 @@ class ExecutionHarness:
         model: BaseChatModel,
         tools: Sequence[BaseTool] = (),
         *,
+        lookup_permissions: PermissionLookup | None = None,
         system_prompt: str | None = None,
     ):
         if not isinstance(model, BaseChatModel):
             raise TypeError("초기화한 채팅 모델을 전달해야 합니다.")
-        self._names = frozenset(t.name for t in tools)
-        if len(self._names) != len(tools):
+        names = frozenset(t.name for t in tools)
+        if len(names) != len(tools):
             raise ValueError("도구 ID는 중복될 수 없습니다.")
         if any(t.return_direct for t in tools):
             raise ValueError("도구 원문을 최종 답변으로 반환할 수 없습니다.")
@@ -38,10 +38,11 @@ class ExecutionHarness:
             if SCOPE_FIELDS.intersection(schema.model_fields):
                 raise ValueError("실행 범위는 도구 인자 대신 RunContext로 전달해야 합니다.")
         self._system_prompt = system_prompt
+        self.policy = ToolPolicy(names, lookup_permissions)
         self._graph = create_agent(
             model=model,
             tools=tools,
-            middleware=[ExecutionMiddleware()],
+            middleware=[ExecutionMiddleware(self.policy)],
             context_schema=RunState,
         )
 
@@ -55,14 +56,12 @@ class ExecutionHarness:
         if not isinstance(text, str) or not text.strip():
             raise ValueError("실행할 입력이 필요합니다.")
         scope = turn.scope
-        allowed = self._names.intersection(AGENTS[scope.agent_id].read_tools, turn.allowed)
-        if scope.purchase_request_line_id is None:
-            allowed = allowed.difference(LINE_TOOLS)
-        state = replace(turn, allowed=allowed)
         messages = [{"role": "user", "content": text}]
         prompt = "\n".join(filter(None, (instructions, self._system_prompt)))
         if prompt:
             messages.insert(0, {"role": "system", "content": prompt})
+        # Narrow this node's tools without changing the parent's grants or shared counters.
+        state = replace(turn)
         try:
             output = await self._graph.ainvoke(
                 {"messages": messages},
@@ -75,7 +74,7 @@ class ExecutionHarness:
                 scope,
                 status,
                 tuple(state.calls),
-                tuple(state.artifacts),
+                () if isinstance(exc, PermissionDenied) else tuple(state.artifacts),
                 reason=str(exc),
                 path=(scope.agent_id,),
             )

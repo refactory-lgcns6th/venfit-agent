@@ -16,6 +16,7 @@ class RunContext(
     actor_id: str
     task_run_id: str
     agent_id: AgentId
+    stage: str | None = None
     channel: Literal["REQUESTER", "BUYER"] | None = None
     conversation_id: str | None = None
     turn_id: str | None = None

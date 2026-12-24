@@ -11,7 +11,7 @@ from venfit_agent.harness.state import AgentId, RunState
 from venfit_agent.orchestration import AgentGraph, MetadataGrant
 from venfit_agent.roles import AGENTS
 
-from .fakes.backend import FakeReservations
+from .fakes.backend import FakeReservations, grant_test_tools
 from .fakes.chat import FixedChatModel
 
 
@@ -22,6 +22,7 @@ def context(agent="buyer", line="line-10", *, tenant="demo"):
         actor_id="employee",
         task_run_id=f"run-{line}",
         agent_id=agent,
+        stage="DEMO",
         channel=channel,
         conversation_id=f"chat-{line}" if channel else None,
         turn_id="turn-1" if channel else None,
@@ -36,7 +37,8 @@ def delegate(name, **extra):
 
 def graph(reply, tools=(), reserve=None):
     return AgentGraph(
-        ExecutionHarness(FixedChatModel(reply=reply), tools), reserve_metadata=reserve
+        ExecutionHarness(FixedChatModel(reply=reply), tools, lookup_permissions=grant_test_tools),
+        reserve_metadata=reserve,
     )
 
 

@@ -13,12 +13,25 @@
 | `python -m pytest -q -rs tests/test_architecture.py` | 정적 import 규칙과 실제 제품 모듈의 위반 위치. `src/`가 비어 있으면 제품 검사를 건너뛴다. |
 | `python -m pytest -q tests/test_runtime.py` | FastAPI 상태 응답, 고정 응답을 쓰는 LangChain 에이전트의 LangGraph 실행, 예시 설정으로 Anthropic 클라이언트 초기화. 외부 모델은 호출하지 않는다. |
 | `python -m pytest -q tests/test_harness.py` | 모의 T-06 브리핑, 역할·품목행 범위, 호출 전 일괄 검증, 횟수·동시 실행 제한, 토큰 기록, 동시 실행 중 한 품목행의 실패 격리 |
+| `python -m pytest -q tests/test_tool_permissions.py` | 7개 역할의 도구 노출과 호출, 권한 철회·정책 장애·다른 품목행 차단, T-10 예약 전후의 권한 재검사 |
 | `python -m pytest -q tests/test_orchestration.py` | 등록된 7개 노드, 위임 허용·거부, 위임 전후 동일 품목행과 도구 한도 유지, 모의 T-10 예약·반환·실패 격리 |
 | `python -m pytest -q tests/test_local_chat.py` | [로컬 채팅](../README.md#로컬-채팅-테스트)의 역할 선택·위임 경로·브리핑·업무 기록·발송 차단, 제품 앱과의 경로 분리, 외부 출처 차단과 모델 선택. 실모델 분기도 대역으로 검사한다. |
 | `python -m pytest -q tests/test_chat_api.py` | R-01의 서비스 인증 미연결 차단, 턴과 실행 범위 대조, SSE 이벤트, T-06 단일 호출 및 부분 실패 처리 |
 | `python -m pytest -q` | 저장소의 전체 기본 테스트 |
 
 문서 검사는 Git이 추적하는 파일과 무시되지 않은 새 파일을 대상으로 한다. 외부 URL, 문서 안의 제목 앵커, 링크가 가리키는 내용의 정확성은 직접 확인한다. 파일명 검사는 비밀값 탐지를 대신할 수 없으므로 커밋 전에 변경 내용도 검토한다.
+
+## 조회 도구를 추가할 때
+
+1. API 명세에서 호출 주체·행위 등급·대상 범위·업무 단계를 확인하고 [역할별 목록](../src/venfit_agent/roles.py)을 갱신한다. 쓰기와 조회가 섞인 도구는 모델에 직접 등록하지 않는다.
+2. [모의 백엔드](../tests/fakes/backend.py)에 도구를 등록한다. 식별자와 업무 단계는 `runtime.context.scope`에서 읽는다. 품목행이 필요한 도구는 [LINE_TOOLS](../src/venfit_agent/harness/permissions.py)에도 추가한다.
+3. [합성 권한](../tests/fixtures/tool_permissions.json)에서 허용할 역할에만 도구를 추가한다. [로컬 채팅](../tests/local_chat.py)의 해당 업무에만 실행 권한을 부여한다. [검사](../tests/test_tool_permissions.py)에서 허용된 경우의 호출 대상과 횟수, 거부 시 호출 0건과 데이터 미노출을 확인한다.
+4. 저장소 루트에서 아래 명령으로 권한과 위임, R-01을 함께 검사한다. 권한 철회는 실행 중 합성 권한을 바꿔 재현한다. 실제 서비스에 접속하지 않는다.
+
+```sh
+python -m pytest -q tests/test_tool_permissions.py tests/test_orchestration.py tests/test_chat_api.py
+python scripts/check.py
+```
 
 ## PR 자동 검사
 

@@ -12,7 +12,8 @@ from langgraph.types import Command
 from pydantic import BaseModel, Field, StringConstraints
 
 from .harness import ExecutionHarness, RunContext, RunResult
-from .harness.middleware import MAX_TOOL_CALLS, CallFailure, StopRun
+from .harness.middleware import MAX_TOOL_CALLS, CallFailure
+from .harness.permissions import PermissionDenied, StopRun
 from .harness.state import RunState
 from .roles import AGENTS, AgentId
 
@@ -102,10 +103,15 @@ class AgentGraph:
         return output["result"]
 
     async def _metadata_task(self, state: RunState) -> str:
-        if self.reserve_metadata is None:
+        if self.reserve_metadata is None or state.scope.agent_id != "recommendation":
             raise StopRun("DELEGATION_NOT_ALLOWED")
         if len(state.call_ids) >= MAX_TOOL_CALLS:
             raise StopRun("TOOL_CALL_LIMIT")
+        try:
+            await self.harness.policy.require(state.scope, {"T-10"})
+        except PermissionDenied:
+            state.record("T-10", "BLOCKED")
+            raise
         state.call_ids.add(uuid4().hex)
         try:
             grant = await self.reserve_metadata(state.scope)
@@ -149,21 +155,34 @@ class AgentGraph:
             return Command(goto=END, update={"result": result})
         try:
             target = _proposal(result.answer, options)
+            task = turn["question"]
+            if name == "metadata":
+                # Evidence returns to the recommender through the same permission checks.
+                target = "recommendation"
+                task = json.dumps({"question": task, "evidence": result.answer}, ensure_ascii=False)
             if target:
-                task = (
-                    await self._metadata_task(state) if target == "metadata" else turn["question"]
-                )
+                receiver = scope.model_copy(update={"agent_id": target})
+                if target == "metadata":
+                    # Check the recipient before spending a reservation and again before delivery.
+                    await self.harness.policy.current(receiver)
+                    task = await self._metadata_task(state)
+                else:
+                    await self.harness.policy.current(scope)
+                await self.harness.policy.current(receiver)
                 return Command(goto=target, update={"path": path, "text": task})
+            if turn["path"]:
+                await self.harness.policy.current(scope)
+                if scope != root.scope:
+                    await self.harness.policy.current(root.scope)
         except (StopRun, CallFailure) as exc:
             status = "STOPPED" if isinstance(exc, StopRun) else "FAILED"
             failed = replace(
-                result, status=status, reason=str(exc), answer=None, calls=tuple(root.calls)
+                result,
+                status=status,
+                reason=str(exc),
+                answer=None,
+                calls=tuple(root.calls),
+                artifacts=() if isinstance(exc, PermissionDenied) else result.artifacts,
             )
             return Command(goto=END, update={"result": failed})
-        if name == "metadata":
-            # Return evidence to the recommender, never directly to the user.
-            task = json.dumps(
-                {"question": turn["question"], "evidence": result.answer}, ensure_ascii=False
-            )
-            return Command(goto="recommendation", update={"path": path, "text": task})
         return Command(goto=END, update={"result": result})

@@ -5,15 +5,12 @@ from langchain.agents.middleware import AgentMiddleware, ModelRequest, ToolCallR
 from langchain.messages import AIMessage, ToolMessage
 from langchain.tools import BaseTool
 
+from .permissions import PermissionDenied, StopRun, ToolPolicy
 from .state import RunState, ToolArtifact
 
 MAX_TOOL_CALLS = 12
 MAX_IDENTICAL_CALLS = 3
 MAX_CONCURRENT_MODELS = 3
-
-
-class StopRun(Exception):
-    """Policy rejection before dispatch."""
 
 
 class CallFailure(Exception):
@@ -28,8 +25,8 @@ def validate_batch(state: RunState, message: AIMessage, tools: dict[str, BaseToo
         raise StopRun("TOOL_CALL_LIMIT")
     for call in message.tool_calls:
         name, args, call_id = call["name"], call["args"], call.get("id")
-        if name not in state.allowed:
-            raise StopRun("TOOL_NOT_ALLOWED")
+        if name not in tools:
+            raise PermissionDenied("TOOL_NOT_ALLOWED")
         if not call_id or call_id in state.call_ids:
             raise StopRun("VALIDATION_FAILED")
         schema = tools[name].tool_call_schema
@@ -47,15 +44,24 @@ def validate_batch(state: RunState, message: AIMessage, tools: dict[str, BaseToo
 
 
 class ExecutionMiddleware(AgentMiddleware):
-    def __init__(self):
+    def __init__(self, policy: ToolPolicy):
+        self.policy = policy
         self._model_slots = asyncio.Semaphore(MAX_CONCURRENT_MODELS)
 
     async def awrap_model_call(self, request: ModelRequest, handler):
         state: RunState = request.runtime.context
-        tools = {t.name: t for t in request.tools if t.name in state.allowed}
         try:
             async with self._model_slots:
+                # Resolve permissions after queuing. Do not forward old results after revocation.
+                if isinstance(request.messages[-1], ToolMessage):
+                    await self.policy.require(state.scope, state.allowed)
+                else:
+                    state.allowed = await self.policy.visible(state.scope, state.allowed)
+                tools = {t.name: t for t in request.tools if t.name in state.allowed}
                 response = await handler(request.override(tools=list(tools.values())))
+        except PermissionDenied:
+            state.record("model", "BLOCKED")
+            raise
         except Exception:
             state.record("model", "ERROR")
             raise CallFailure("MODEL_ERROR") from None
@@ -67,6 +73,9 @@ class ExecutionMiddleware(AgentMiddleware):
         usage = message.usage_metadata or {}
         tokens = (usage.get("input_tokens"), usage.get("output_tokens"))
         try:
+            if state.allowed:
+                # Recheck the complete batch before LangGraph can fan out any call.
+                await self.policy.require(state.scope, state.allowed)
             validate_batch(state, message, tools)
         except StopRun:
             state.record("model", "BLOCKED", *tokens)
@@ -78,7 +87,12 @@ class ExecutionMiddleware(AgentMiddleware):
         state: RunState = request.runtime.context
         name = request.tool_call["name"]
         if name not in state.allowed or request.tool is None or request.tool.return_direct:
-            raise StopRun("TOOL_NOT_ALLOWED")
+            raise PermissionDenied("TOOL_NOT_ALLOWED")
+        try:
+            await self.policy.require(state.scope, {name})
+        except PermissionDenied:
+            state.record(name, "BLOCKED")
+            raise
         try:
             result = await handler(request)
         except Exception:

@@ -1,0 +1,17 @@
+{
+  "tenant_id": "demo",
+  "stage": "DEMO",
+  "running": true,
+  "lines": {"line-10": "pr-demo"},
+  "actors": {
+    "local-buyer": {
+      "buyer": ["T-06", "T-26"],
+      "quotation": [],
+      "negotiation": [],
+      "recommendation": ["T-10"],
+      "metadata": []
+    },
+    "local-requester": {"requester": [], "intake": []},
+    "revoked": {}
+  }
+}
