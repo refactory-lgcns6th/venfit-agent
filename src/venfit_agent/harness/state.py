@@ -79,6 +79,7 @@ class RunState:
     artifacts: list[ToolArtifact] = field(default_factory=list, repr=False)
     repetitions: Counter[tuple[str, str]] = field(default_factory=Counter, repr=False)
     call_ids: set[str] = field(default_factory=set, repr=False)
+    path: tuple[AgentId, ...] = ()
 
     def record(
         self,

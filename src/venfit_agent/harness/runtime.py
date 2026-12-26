@@ -6,7 +6,6 @@ from langchain.tools import BaseTool
 from langchain_core.language_models import BaseChatModel
 from pydantic.alias_generators import to_camel
 
-from ..roles import AgentId
 from .middleware import CallError, ExecutionMiddleware
 from .permissions import PermissionDeniedError, PermissionLookup, RunStoppedError, ToolPolicy
 from .state import RunContext, RunResult, RunState
@@ -62,7 +61,7 @@ class ExecutionHarness:
         if prompt:
             messages.insert(0, {"role": "system", "content": prompt})
         # Narrow this node's tools without changing the parent's grants or shared counters.
-        state = replace(turn)
+        state = replace(turn, path=turn.path or (scope.agent_id,))
         try:
             output = await self._graph.ainvoke(
                 {"messages": messages},
@@ -70,22 +69,22 @@ class ExecutionHarness:
                 context=state,
             )
         except (RunStoppedError, CallError) as exc:
-            return await self.failure_result(state, exc, (scope.agent_id,))
+            return await self.failure_result(state, exc)
         return RunResult(
             scope,
             "DONE",
             tuple(state.calls),
             tuple(state.artifacts),
             answer=output["messages"][-1].text,
-            path=(scope.agent_id,),
+            path=state.path,
         )
 
     async def failure_result(
-        self, state: RunState, error: RunStoppedError | CallError, path: tuple[AgentId, ...]
+        self, state: RunState, error: RunStoppedError | CallError
     ) -> RunResult:
         if state.artifacts and not isinstance(error, PermissionDeniedError):
             try:
-                await self.policy.require_evidence(state, path)
+                await self.policy.require(state)
             except PermissionDeniedError as denied:
                 error = denied
         return RunResult(
@@ -94,5 +93,5 @@ class ExecutionHarness:
             tuple(state.calls),
             () if isinstance(error, PermissionDeniedError) else tuple(state.artifacts),
             reason=str(error),
-            path=path,
+            path=state.path,
         )

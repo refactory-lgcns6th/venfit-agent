@@ -58,15 +58,18 @@ class ToolPolicy:
             raise PermissionDeniedError("PERMISSION_DENIED")
         return allowed
 
-    async def require(self, scope: RunContext, names: Collection[str]) -> None:
-        if not set(names).issubset(await self.current(scope)):
-            raise PermissionDeniedError("PERMISSION_DENIED")
-
-    async def require_evidence(self, state: RunState, roles: Collection[AgentId]) -> None:
-        """Check each role once, including the tools it used before delegation."""
-        required: dict[AgentId, set[str]] = {role: set() for role in roles}
+    async def require(
+        self, state: RunState, names: Collection[str] = (), *, target: AgentId | None = None
+    ) -> None:
+        """Check every participant, including callers that delegated without using a tool."""
+        required: dict[AgentId, set[str]] = {role: set() for role in state.path}
+        required.setdefault(state.scope.agent_id, set()).update(names)
+        if target:
+            required.setdefault(target, set())
         for call in state.calls:
             if call.status == "OK" and call.name != "model":
                 required.setdefault(call.agent_id, set()).add(call.name)
-        for role, names in required.items():
-            await self.require(state.scope.model_copy(update={"agent_id": role}), names)
+        for role, tools in required.items():
+            scope = state.scope.model_copy(update={"agent_id": role})
+            if not tools.issubset(await self.current(scope)):
+                raise PermissionDeniedError("PERMISSION_DENIED")

@@ -108,7 +108,7 @@ class AgentGraph:
         if len(state.call_ids) >= MAX_TOOL_CALLS:
             raise RunStoppedError("TOOL_CALL_LIMIT")
         try:
-            await self.harness.policy.require(state.scope, {"T-10"})
+            await self.harness.policy.require(state, {"T-10"})
         except PermissionDeniedError:
             state.record("T-10", "BLOCKED")
             raise
@@ -127,15 +127,13 @@ class AgentGraph:
         state.record("T-10", "OK")
         return grant.model_dump_json(include={"targets"})
 
-    async def _handoff(
-        self, state: RunState, path: tuple[AgentId, ...], target: AgentId, task: str
-    ) -> Command:
+    async def _handoff(self, state: RunState, target: AgentId, task: str) -> Command:
         if target == "metadata":
             # Check the recipient before spending a reservation, then recheck both sides.
             await self.harness.policy.current(state.scope.model_copy(update={"agent_id": target}))
             task = await self._metadata_task(state)
-        await self.harness.policy.require_evidence(state, (*path, target))
-        return Command(goto=target, update={"path": path, "text": task})
+        await self.harness.policy.require(state, target=target)
+        return Command(goto=target, update={"path": state.path, "text": task})
 
     async def _step(self, name: AgentId, turn: _Turn) -> Command:
         root = turn["root"]
@@ -158,9 +156,9 @@ class AgentGraph:
             prompt += "\n다른 에이전트에 위임하지 않는다."
 
         scope = RunContext.model_validate({**root.scope.model_dump(), "agent_id": name})
-        state = replace(root, scope=scope)
+        state = replace(root, scope=scope, path=path)
         step = await self.harness.run_agent(state, turn["text"], instructions=prompt)
-        result = replace(step, scope=root.scope, path=path)
+        result = replace(step, scope=root.scope)
         if result.status != "DONE" or not result.answer:
             return Command(goto=END, update={"result": result})
         try:
@@ -171,9 +169,9 @@ class AgentGraph:
                 target = "recommendation"
                 task = json.dumps({"question": task, "evidence": result.answer}, ensure_ascii=False)
             if target:
-                return await self._handoff(state, path, target, task)
+                return await self._handoff(state, target, task)
             if turn["path"]:
-                await self.harness.policy.require_evidence(state, path)
+                await self.harness.policy.require(state)
         except (RunStoppedError, CallError) as exc:
-            result = await self.harness.failure_result(root, exc, path)
+            result = await self.harness.failure_result(replace(root, path=path), exc)
         return Command(goto=END, update={"result": result})

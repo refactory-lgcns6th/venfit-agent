@@ -52,11 +52,12 @@ class ExecutionMiddleware(AgentMiddleware):
         state: RunState = request.runtime.context
         try:
             async with self._model_slots:
-                # Resolve permissions after queuing. Do not forward old results after revocation.
-                if isinstance(request.messages[-1], ToolMessage):
-                    await self.policy.require(state.scope, state.allowed)
-                else:
+                after_tool = isinstance(request.messages[-1], ToolMessage)
+                if not after_tool:
                     state.allowed = await self.policy.visible(state.scope, state.allowed)
+                # Delegated inputs can contain targets even without a visible tool.
+                if after_tool or len(state.path) > 1:
+                    await self.policy.require(state, state.allowed)
                 tools = {t.name: t for t in request.tools if t.name in state.allowed}
                 response = await handler(request.override(tools=list(tools.values())))
         except PermissionDeniedError:
@@ -75,7 +76,7 @@ class ExecutionMiddleware(AgentMiddleware):
         try:
             if state.allowed:
                 # Recheck the complete batch before LangGraph can fan out any call.
-                await self.policy.require(state.scope, state.allowed)
+                await self.policy.require(state, state.allowed)
             validate_batch(state, message, tools)
         except RunStoppedError:
             state.record("model", "BLOCKED", *tokens)
@@ -89,7 +90,7 @@ class ExecutionMiddleware(AgentMiddleware):
         if name not in state.allowed or request.tool is None or request.tool.return_direct:
             raise PermissionDeniedError("TOOL_NOT_ALLOWED")
         try:
-            await self.policy.require(state.scope, {name})
+            await self.policy.require(state, {name})
         except PermissionDeniedError:
             state.record(name, "BLOCKED")
             raise

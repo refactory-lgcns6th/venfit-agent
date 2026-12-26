@@ -6,6 +6,7 @@ from langchain.tools import tool
 from langchain_core.messages import AIMessage, ToolMessage
 
 from venfit_agent.harness import ExecutionHarness, RunContext, ToolGrant
+from venfit_agent.harness.middleware import ExecutionMiddleware
 from venfit_agent.orchestration import AgentGraph
 
 from .fakes.backend import FakeBackend, FakePermissions, FakeReservations
@@ -336,6 +337,31 @@ def test_metadata_requires_both_roles_and_a_code_only_grant(blocked_role):
     assert result.reason == "PERMISSION_DENIED" and not reservations.counts
 
 
+def test_revoked_caller_stops_quotation_before_dispatch():
+    scope = buyer()
+    backend, permissions = FakeBackend(), FakePermissions(scope)
+    roles = permissions.data["actors"]["local-buyer"]
+    roles["quotation"] = ["T-26"]
+
+    def reply(messages):
+        if "구매 담당자" in messages[0].text:
+            return AIMessage(content='{"delegate_to":"quotation"}')
+        del roles["buyer"]
+        return ask("T-26")
+
+    graph = AgentGraph(
+        ExecutionHarness(
+            FixedChatModel(reply=reply), backend.tools(), lookup_permissions=permissions
+        )
+    )
+    result = asyncio.run(
+        graph.run(scope, "비교", allowed_tools={"T-26"}, allowed_delegates={"quotation"})
+    )
+    assert result.path == ("buyer", "quotation")
+    assert (result.status, result.reason) == ("STOPPED", "PERMISSION_DENIED")
+    assert not backend.calls and not result.artifacts and result.answer is None
+
+
 def test_child_cannot_inherit_buyers_line_tool():
     scope = buyer()
     backend, permissions = FakeBackend(), FakePermissions(scope)
@@ -406,3 +432,71 @@ def test_reservation_cannot_pass_targets_after_revocation(revoked):
     assert result.path == ("buyer", "recommendation")
     assert (result.status, result.reason) == ("STOPPED", "PERMISSION_DENIED")
     assert result.answer is None and not result.artifacts
+
+
+@pytest.fixture
+def model_queue(monkeypatch):
+    waiting = asyncio.Event()
+
+    class ModelSlots(asyncio.Semaphore):
+        async def acquire(self):
+            if self.locked():
+                waiting.set()
+            return await super().acquire()
+
+    slots = ModelSlots(1)
+
+    def middleware(policy):
+        instance = ExecutionMiddleware(policy)
+        instance._model_slots = slots
+        return instance
+
+    monkeypatch.setattr("venfit_agent.harness.runtime.ExecutionMiddleware", middleware)
+    return slots, waiting
+
+
+@pytest.mark.parametrize("change", [None, "metadata", "T-10", "stopped"])
+def test_queued_metadata_rechecks_access_before_model_input(model_queue, change):
+    slots, waiting = model_queue
+    scope = buyer(agent_id="recommendation")
+    permissions, reservations = FakePermissions(scope), FakeReservations()
+    delivered = []
+
+    async def reserve(context):
+        await slots.acquire()  # Hold the only slot until the recipient is queued.
+        return await reservations(context)
+
+    def reply(messages):
+        if "메타데이터 에이전트" in messages[0].text:
+            delivered.append(json.loads(messages[-1].text)["targets"])
+            return AIMessage(content="수집 완료")
+        if "수집 결과 재검토" in messages[0].text:
+            return AIMessage(content="검토 완료")
+        return AIMessage(content='{"delegate_to":"metadata"}')
+
+    graph = AgentGraph(
+        ExecutionHarness(FixedChatModel(reply=reply), lookup_permissions=permissions),
+        reserve_metadata=reserve,
+    )
+
+    async def run():
+        task = asyncio.create_task(graph.run(scope, "추천", allowed_delegates={"metadata"}))
+        await asyncio.wait_for(waiting.wait(), timeout=3)
+        roles = permissions.data["actors"]["local-buyer"]
+        if change == "metadata":
+            del roles["metadata"]
+        elif change == "T-10":
+            roles["recommendation"].remove("T-10")
+        elif change == "stopped":
+            permissions.data["running"] = False
+        slots.release()
+        return await asyncio.wait_for(task, timeout=3)
+
+    result = asyncio.run(run())
+    assert sum(reservations.counts.values()) == 1
+    if change is None:
+        assert len(delivered) == 1 and result.status == "DONE"
+    else:
+        assert not delivered
+        assert (result.status, result.reason) == ("STOPPED", "PERMISSION_DENIED")
+        assert result.answer is None and not result.artifacts
