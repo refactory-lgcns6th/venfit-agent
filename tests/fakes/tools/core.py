@@ -1,0 +1,114 @@
+"""Local-only execution grants. Service tokens and user credentials are never accepted."""
+
+import json
+import sqlite3
+from contextlib import closing
+from dataclasses import dataclass
+from typing import Annotated, NoReturn
+
+from fastapi import Depends, HTTPException, Request
+
+from venfit_agent.roles import AGENTS
+
+AS_OF = "2026-12-23T01:00:00Z"
+# Additional callers include code-only operations. This never expands LLM permissions.
+CODE_TOOLS = {
+    "intake": {"T-03"},
+    "recommendation": {"T-10", "T-13"},
+    "metadata": {"T-30"},
+    "quotation": {"T-14", "T-16", "T-17"},
+    "negotiation": {"T-14", "T-18", "T-20"},
+    "event": {"T-16", "T-31"},
+    "erp": {"T-09", "T-21", "T-22", "T-28"},
+    "harness": {"T-24", "T-33", "T-34"},
+}
+
+
+def fail(status: int, code: str) -> NoReturn:
+    raise HTTPException(status, code)
+
+
+@dataclass
+class Session:
+    db: sqlite3.Connection
+    agent: str = "buyer"
+    pr: str = "pr-demo"
+    line: str = "line-10"
+    run: str = "run-demo"
+    scenario: str = "partial"
+
+    def get(self, kind, key, default=None):
+        row = self.db.execute("SELECT doc FROM demo WHERE kind=? AND id=?", (kind, key)).fetchone()
+        return json.loads(row[0]) if row else default
+
+    def require(self, kind, key):
+        value = self.get(kind, key)
+        if value is None:
+            fail(404, "NOT_FOUND")
+        return value
+
+    def put(self, kind, key, value):
+        self.db.execute(
+            "INSERT OR REPLACE INTO demo(kind,id,doc) VALUES (?,?,?)",
+            (kind, key, json.dumps(value, ensure_ascii=False, allow_nan=False)),
+        )
+
+    def all(self, kind):
+        return [
+            json.loads(row[0])
+            for row in self.db.execute("SELECT doc FROM demo WHERE kind=? ORDER BY rowid", (kind,))
+        ]
+
+    def authorize(self, request: Request):
+        tool = request.scope["route"].name
+        role = AGENTS.get(self.agent)
+        allowed = set(role.read_tools if role else ()) | CODE_TOOLS.get(self.agent, set())
+        if tool == "T-17" and request.method == "GET":
+            allowed.discard(tool)
+            if self.agent in {"negotiation", "erp"}:
+                allowed.add(tool)
+        if tool not in allowed or request.headers.get("X-Stage") != "DEMO":
+            fail(403, "ACTION_NOT_ALLOWED")
+        grant = self.require("grant", self.run)
+        params = request.path_params
+        if (
+            self.scenario == "revoked"
+            or grant["line"] != self.line
+            or grant["pr"] != self.pr
+            or params.get("taskRunId", self.run) != self.run
+            or params.get("purchaseRequestId", self.pr) != self.pr
+            or params.get("purchaseRequestLineId", self.line) != self.line
+            or self.agent in {"requester", "intake"}
+            and not self.require("pr", self.pr)["own"]
+        ):
+            fail(404, "NOT_FOUND")
+        if tool != "T-34" and self.get("finished", self.run):
+            fail(403, "ACTION_NOT_ALLOWED")
+        if self.scenario == "unavailable":
+            fail(503, "SERVICE_UNAVAILABLE")
+
+
+def session(request: Request):
+    h = request.headers
+    agent = h.get("X-Agent-Id", "")
+    token = h.get("Authorization", "")
+    if not token.startswith("Bearer local-only-"):
+        fail(401, "AUTH_REQUIRED")
+    if not agent or token != "Bearer local-only-" + agent:
+        fail(403, "ACTION_NOT_ALLOWED")
+    with closing(sqlite3.connect(request.app.state.path, check_same_thread=False)) as db, db:
+        # Reserve the write lock before reading versions, quotas and idempotency records.
+        db.execute("BEGIN IMMEDIATE" if request.method != "GET" else "BEGIN")
+        ctx = Session(
+            db,
+            agent,
+            h.get("X-Pr-Id", ""),
+            h.get("X-Pr-Line-Id", ""),
+            h.get("X-Run-Id", ""),
+            h.get("X-Demo-Scenario", "partial"),
+        )
+        ctx.authorize(request)
+        yield ctx
+
+
+Context = Annotated[Session, Depends(session, scope="function")]
