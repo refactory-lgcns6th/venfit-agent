@@ -83,7 +83,7 @@ def buyer_intent(question: str) -> str:
         return "HISTORY"
     if any(word in text for word in ("추천해", "재추천", "견적비교", "협상")):
         return "LINE_TASK"
-    if any(word in text for word in ("오늘", "할일", "브리핑", "회신", "승인", "업무")):
+    if any(word in text for word in ("할일", "브리핑", "회신", "승인", "업무")):
         return "BRIEFING"
     return "GENERAL"
 
@@ -96,15 +96,8 @@ def mock_reply(messages) -> AIMessage:
         return AIMessage(content=briefing_text(json.loads(last.text)))
 
     role = messages[0].text.splitlines()[0]
-    text = last.text.replace(" ", "")
     if role == AGENTS["requester"].name:
-        if any(word in text for word in ("상태", "조회", "기록", "진행", "이력", "지난")):
-            return AIMessage(
-                content="모의 환경에서 요청자 본인의 구매 요청 상태 조회는 아직 지원하지 않습니다."
-            )
-        if "구매요청" in text or "보완" in text:
-            return delegate("intake")
-        return AIMessage(content="요청자 모드에서는 ‘볼트 10개 구매 요청’을 입력해 보세요.")
+        return requester_reply(last.text)
     if role == AGENTS["intake"].name:
         return AIMessage(
             content="요청 접수 단계입니다. 희망 입고일을 알려주세요. 아직 등록되지 않았습니다."
@@ -119,17 +112,33 @@ def mock_reply(messages) -> AIMessage:
         return delegate("metadata")
     if role == AGENTS["metadata"].name:
         return AIMessage(content="모의 업체의 품질 인증 근거 미확인")
+    return buyer_reply(last.text)
+
+
+def requester_reply(question: str) -> AIMessage:
+    text = question.replace(" ", "")
+    if any(word in text for word in ("상태", "조회", "기록", "진행", "이력", "지난")):
+        return AIMessage(
+            content="모의 환경에서 요청자 본인의 구매 요청 상태 조회는 아직 지원하지 않습니다."
+        )
+    if "구매요청" in text or "보완" in text:
+        return delegate("intake")
+    return AIMessage(content="요청자 모드에서는 ‘볼트 10개 구매 요청’을 입력해 보세요.")
+
+
+def buyer_reply(question: str) -> AIMessage:
+    text = question.replace(" ", "")
     intent = buyer_intent(text)
     if intent == "WRITE":
         name = "U-054"  # Verify rejection before dispatch. No send tool is registered.
     elif intent == "HISTORY":
-        if not LINE.search(last.text):
+        if not LINE.search(question):
             return AIMessage(
                 content="모의 품목은 10번만 준비되어 있어요. ‘10번 품목 기록 보여줘’라고 입력해 보세요."
             )
         name = "T-26"
     elif intent == "LINE_TASK":
-        if not LINE.search(last.text):
+        if not LINE.search(question):
             return AIMessage(content="테스트할 품목행을 지정해 주세요. 예시 품목은 10번입니다.")
         if "협상" in text:
             return delegate("negotiation")

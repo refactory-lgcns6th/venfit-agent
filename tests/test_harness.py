@@ -3,7 +3,7 @@ import asyncio
 import pytest
 from langchain.tools import tool
 from langchain_core.messages import AIMessage, ToolMessage
-from pydantic import ValidationError
+from pydantic import ValidationError, create_model
 
 from venfit_agent.harness import ExecutionHarness, RunContext
 
@@ -173,6 +173,41 @@ def test_fourth_identical_call_stops_and_preserves_successful_results():
     assert len(backend.calls) == len(result.artifacts) == 3
 
 
+@pytest.mark.parametrize(
+    ("last_args", "expected_calls"),
+    [({}, 0), ({"evalRunId": None}, 0), ({"evalRunId": "eval-2"}, 4)],
+)
+def test_batch_counts_omitted_and_explicit_defaults_together(last_args, expected_calls):
+    calls = []
+    schema = create_model("RecommendationInput", evalRunId=(str | None, None))
+
+    @tool("T-28", args_schema=schema)
+    def recommendation(**kwargs):
+        """품목행의 추천 결과 조회."""
+        calls.append(kwargs.get("evalRunId"))
+        return "ok"
+
+    def reply(messages):
+        if isinstance(messages[-1], ToolMessage):
+            return AIMessage(content="완료")
+        return AIMessage(
+            content="",
+            tool_calls=[
+                {"name": "T-28", "args": args, "id": str(i)}
+                for i, args in enumerate([{}, {}, {}, last_args])
+            ],
+        )
+
+    scope = buyer(purchase_request_id="pr-demo", purchase_request_line_id="line-10")
+    harness = ExecutionHarness(FixedChatModel(reply=reply), [recommendation])
+    result = asyncio.run(harness.run(scope, "추천 조회", allowed_tools={"T-28"}))
+    assert len(calls) == expected_calls
+    if expected_calls:
+        assert result.status == "DONE" and calls.count("eval-2") == 1
+    else:
+        assert (result.status, result.reason) == ("STOPPED", "REPEATED_CALL")
+
+
 def test_model_failure_is_not_exposed_as_an_answer():
     def fail(_):
         raise TimeoutError("private model details")
@@ -205,11 +240,14 @@ def test_missing_line_cannot_query_line_tools(agent, channel, name):
     assert (result.status, result.reason) == ("STOPPED", "TOOL_NOT_ALLOWED")
 
 
-def test_tool_schema_must_not_expose_trusted_identifiers_to_the_model():
-    @tool("T-26")
-    def unsafe_read(purchaseRequestLineId: str) -> str:
+@pytest.mark.parametrize("field", ["purchaseRequestLineId", "purchase_request_line_id"])
+def test_tool_schema_must_not_expose_trusted_identifiers_to_the_model(field):
+    schema = create_model("UnsafeInput", **{field: (str, ...)})
+
+    @tool("T-26", args_schema=schema)
+    def unsafe_read(**kwargs) -> str:
         """품목행 기록 조회."""
-        return purchaseRequestLineId
+        return kwargs[field]
 
     model = FixedChatModel(reply=lambda _: AIMessage(content="ok"))
     with pytest.raises(ValueError, match="RunContext"):

@@ -7,7 +7,7 @@ from langchain_core.language_models import BaseChatModel
 from pydantic.alias_generators import to_camel
 
 from ..roles import AGENTS
-from .middleware import CallFailure, ExecutionMiddleware, StopRun
+from .middleware import CallError, ExecutionMiddleware, RunStoppedError
 from .state import RunContext, RunResult, RunState
 
 LINE_TOOLS = frozenset({"T-07", "T-26", "T-27", "T-28"})
@@ -69,8 +69,8 @@ class ExecutionHarness:
                 config={"configurable": {"thread_id": scope.thread_id}},
                 context=state,
             )
-        except (StopRun, CallFailure) as exc:
-            status = "STOPPED" if isinstance(exc, StopRun) else "FAILED"
+        except (RunStoppedError, CallError) as exc:
+            status = "STOPPED" if isinstance(exc, RunStoppedError) else "FAILED"
             return RunResult(
                 scope,
                 status,

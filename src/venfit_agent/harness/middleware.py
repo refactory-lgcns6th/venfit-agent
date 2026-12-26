@@ -12,38 +12,38 @@ MAX_IDENTICAL_CALLS = 3
 MAX_CONCURRENT_MODELS = 3
 
 
-class StopRun(Exception):
+class RunStoppedError(Exception):
     """Policy rejection before dispatch."""
 
 
-class CallFailure(Exception):
+class CallError(Exception):
     """Sanitized failure code for a model or tool invocation."""
 
 
 def validate_batch(state: RunState, message: AIMessage, tools: dict[str, BaseTool]) -> None:
     # LangGraph may fan out tool calls. Check the entire batch before any can start.
     if message.invalid_tool_calls or not (message.tool_calls or message.text.strip()):
-        raise StopRun("VALIDATION_FAILED")
+        raise RunStoppedError("VALIDATION_FAILED")
     if len(state.call_ids) + len(message.tool_calls) > MAX_TOOL_CALLS:
-        raise StopRun("TOOL_CALL_LIMIT")
+        raise RunStoppedError("TOOL_CALL_LIMIT")
     for call in message.tool_calls:
         name, args, call_id = call["name"], call["args"], call.get("id")
         if name not in state.allowed:
-            raise StopRun("TOOL_NOT_ALLOWED")
+            raise RunStoppedError("TOOL_NOT_ALLOWED")
         if not call_id or call_id in state.call_ids:
-            raise StopRun("VALIDATION_FAILED")
+            raise RunStoppedError("VALIDATION_FAILED")
         schema = tools[name].tool_call_schema
         if isinstance(schema, dict) or not args.keys() <= schema.model_fields.keys():
-            raise StopRun("VALIDATION_FAILED")
+            raise RunStoppedError("VALIDATION_FAILED")
         try:
-            schema.model_validate(args, strict=True)
-            key = (name, json.dumps(args, sort_keys=True, allow_nan=False))
+            validated = schema.model_validate(args, strict=True)
+            key = (name, json.dumps(validated.model_dump(), sort_keys=True, allow_nan=False))
         except (TypeError, ValueError):
-            raise StopRun("VALIDATION_FAILED") from None
+            raise RunStoppedError("VALIDATION_FAILED") from None
         state.call_ids.add(call_id)
         state.repetitions[key] += 1
         if state.repetitions[key] > MAX_IDENTICAL_CALLS:
-            raise StopRun("REPEATED_CALL")
+            raise RunStoppedError("REPEATED_CALL")
 
 
 class ExecutionMiddleware(AgentMiddleware):
@@ -58,17 +58,17 @@ class ExecutionMiddleware(AgentMiddleware):
                 response = await handler(request.override(tools=list(tools.values())))
         except Exception:
             state.record("model", "ERROR")
-            raise CallFailure("MODEL_ERROR") from None
+            raise CallError("MODEL_ERROR") from None
 
         message = response.result[-1] if response.result else None
         if not isinstance(message, AIMessage):
             state.record("model", "BLOCKED")
-            raise StopRun("VALIDATION_FAILED")
+            raise RunStoppedError("VALIDATION_FAILED")
         usage = message.usage_metadata or {}
         tokens = (usage.get("input_tokens"), usage.get("output_tokens"))
         try:
             validate_batch(state, message, tools)
-        except StopRun:
+        except RunStoppedError:
             state.record("model", "BLOCKED", *tokens)
             raise
         state.record("model", "OK", *tokens)
@@ -78,15 +78,15 @@ class ExecutionMiddleware(AgentMiddleware):
         state: RunState = request.runtime.context
         name = request.tool_call["name"]
         if name not in state.allowed or request.tool is None or request.tool.return_direct:
-            raise StopRun("TOOL_NOT_ALLOWED")
+            raise RunStoppedError("TOOL_NOT_ALLOWED")
         try:
             result = await handler(request)
         except Exception:
             state.record(name, "ERROR")
-            raise CallFailure("TOOL_ERROR") from None
+            raise CallError("TOOL_ERROR") from None
         if not isinstance(result, ToolMessage) or result.status == "error":
             state.record(name, "ERROR")
-            raise CallFailure("TOOL_ERROR")
+            raise CallError("TOOL_ERROR")
         state.record(name, "OK")
         if result.artifact is not None:
             state.artifacts.append(ToolArtifact(name, result.artifact))
