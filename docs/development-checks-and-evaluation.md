@@ -47,7 +47,7 @@ python scripts/check.py
 1. 브랜치명은 `feat/12/buyer-chat`처럼 태그, 이슈 번호, 영문 소문자·숫자·하이픈으로 된 설명을 슬래시로 구분한다. 허용 태그는 `feat`, `fix`, `infra`, `docs`, `test`, `refactor`, `chore`, `style`이다.
 2. 제목은 `feat : [agent] 구매 담당자 채팅 구현`처럼 작성한다. 공통 검사는 영역 생략을 허용한다. 이 저장소에서는 [협업 순서](../AGENT.md#github-협업-순서)에 따라 `[agent]`를 붙이고 이슈 제목과 맞춘다.
 3. [팀 PR 양식](https://github.com/refactory-lgcns6th/.github/blob/main/.github/pull_request_template.md)의 제목 다섯 개를 그대로 두고 관련 이슈에 `Closes #12`처럼 실제 이슈 번호를 적는다. 브랜치 번호와 이슈 번호가 같은지는 작성자가 확인한다.
-4. PR 본문과 연결된 이슈의 문장은 명사형(~함, ~음, 명사)으로 끝낸다. 이슈는 org 이슈 양식의 항목을 그대로 둔다. 이슈만 고쳤으면 `pr-rules`를 Re-run 한다.
+4. 연결된 이슈는 제목 형식과 org 이슈 양식의 항목을 그대로 둔다. 이슈만 고쳤으면 `pr-rules`를 Re-run 한다. 명사형이 아닌 문장과 긴 글은 경고만 표시하고 실패시키지 않는다.
 
 ## 제품 코드의 import 규칙
 
