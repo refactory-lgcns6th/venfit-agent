@@ -58,7 +58,7 @@ R-02·R-03은 후속 구현 범위다. R-02 재전달 시 실행 중이거나 �
 ## 세션과 실패 처리
 
 - 대화의 LangGraph `thread_id`는 `conversation_id`다. 대화 없이 시작한 업무는 `task_run_id`를 쓴다. 브리핑 첫 화면에는 품목행이 없다. 품목 세션은 고객사 안에서 ERP PR 번호와 행 번호로 만든 `session_key`를 기준으로 중복을 막는다.
-- ERD v1.0의 `chat_message.turn_id`로 질문과 답변을 묶고, `task_run.trace_id`와 응답의 `X-Trace-Id`로 한 실행을 추적한다. 토큰·단가를 로그에 남기지 않는다.
+- DB v5.6의 `chat_message.turn_id`로 질문과 답변을 묶고, `task_run.trace_id`와 응답의 `X-Trace-Id`로 한 실행을 추적한다. 토큰·단가를 로그에 남기지 않는다.
 - 정상 조회 결과가 비었을 때만 ‘없음’으로 표시한다. 일부 실패하면 확인된 값과 실패한 범위를 함께 표시한다. 마지막 정상값을 쓰면 그 시점과 갱신 실패를 밝힌다.
 - [배포 정책의 agent-to-db](https://github.com/refactory-lgcns6th/venfit-deploy/blob/45a81d20b4805d1e2d427b9f24587fb1a67380eb/platform/overlays/customer-a/network-policies.yaml#L174-L188)는 에이전트 파드의 Aurora 연결을 허용한다. PostgresSaver 전용 계정의 범위는 체크포인트 스키마로 한정한다. 장기 업무 상태는 백엔드에서 다시 조회한다.
 
