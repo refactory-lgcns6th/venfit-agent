@@ -7,6 +7,7 @@ extend-exclude = [".env*", "ground_truth", "evals/reports"]
 select = ["E4", "E7", "E9", "F", "I", "B", "UP"]
 
 [tool.pytest.ini_options]
+pythonpath = ["src"]
 testpaths = ["tests"]
 addopts = "--strict-markers --strict-config"
 norecursedirs = ["ground_truth", ".venv", "evals/reports"]

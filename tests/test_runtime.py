@@ -1,0 +1,63 @@
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+from dotenv import dotenv_values
+from fastapi.testclient import TestClient
+from langchain.agents import create_agent
+from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+from langgraph.graph.state import CompiledStateGraph
+
+from venfit_agent.harness.model import local_anthropic_model
+from venfit_agent.main import app
+
+
+def test_server_health_and_readiness():
+    with TestClient(app) as client:
+        health = client.get("/healthz")
+        ready = client.get("/readyz")
+        assert health.status_code == 200
+        assert health.json() == {"status": "ok"}
+        assert ready.status_code == 200
+        assert ready.json() == {"status": "ready"}
+
+
+def test_server_is_not_ready_before_startup():
+    with closing(TestClient(app)) as client:
+        assert client.get("/readyz").status_code == 503
+
+
+def test_langchain_graph_runs_offline(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("LANGSMITH_TRACING", "false")
+    monkeypatch.setenv("LANGCHAIN_TRACING_V2", "false")
+    model = GenericFakeChatModel(messages=iter(["pong"]))
+    graph = create_agent(model=model, tools=[])
+    assert isinstance(graph, CompiledStateGraph)
+
+    result = graph.invoke({"messages": [{"role": "user", "content": "ping"}]})
+    assert result["messages"][-1].content == "pong"
+
+
+def test_example_config_builds_local_models_without_calling_them(monkeypatch):
+    example = Path(__file__).resolve().parents[1] / ".env.example"
+    settings = dotenv_values(example, interpolate=False)
+    key_is_blank = settings.pop("ANTHROPIC_API_KEY", None) == ""
+    assert key_is_blank
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-only")
+    for name, value in settings.items():
+        monkeypatch.setenv(name, value)
+    model = local_anthropic_model()
+    assert model.model == settings["LLM_MODEL_DEFAULT"]
+    assert model.max_retries == 0
+    assert local_anthropic_model(upper=True).model == settings["LLM_MODEL_UPPER"]
+
+
+@pytest.mark.parametrize("missing", ["LLM_PROVIDER", "LLM_MODEL_DEFAULT", "ANTHROPIC_API_KEY"])
+def test_local_model_fails_closed_on_missing_config(monkeypatch, missing):
+    monkeypatch.setenv("LLM_PROVIDER", "anthropic")
+    monkeypatch.setenv("LLM_MODEL_DEFAULT", "test-model")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-only")
+    monkeypatch.delenv(missing)
+    with pytest.raises(ValueError, match=missing):
+        local_anthropic_model()

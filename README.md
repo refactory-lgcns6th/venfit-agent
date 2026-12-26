@@ -1,10 +1,12 @@
 # venfit-agent
 
-벤핏의 고객사 환경에서 구매 요청과 구매 담당자의 업무를 연결하는 Python 서비스 저장소입니다. 첫 구현 대상은 구매 담당자 오케스트레이터입니다.
+벤핏의 고객사 환경에서 구매 요청과 구매 담당자의 업무를 연결하는 Python 서비스 저장소입니다. Spring Boot 백엔드가 인증과 업무 처리를 맡고, AI 서비스는 FastAPI로 요청을 받아 LangGraph로 에이전트를 연결합니다. LangChain 미들웨어에서 모델과 도구 호출을 검사합니다.
 
-현재 실행할 수 있는 것은 **개발 하네스**입니다. 문서 링크, Git에 포함할 수 없는 파일, Python 코드 품질과 외부 라이브러리 사용 경계를 검사합니다. 에이전트 서버와 실제 모델 호출은 후속 작업입니다.
+직접 질문하려면 [로컬 채팅 테스트](#로컬-채팅-테스트)를 실행하세요. [공통 실행 하네스](src/venfit_agent/harness/runtime.py)를 통해 모의 도구를 호출합니다. [R-01 채팅 API](src/venfit_agent/chat.py)는 로컬에서 모의 인증과 합성 데이터로 검증할 수 있습니다. 제품 서버는 Spring Boot 서비스 인증과 실행 권한 확인이 연결될 때까지 채팅을 차단합니다.
 
-## 로컬에서 검사하기
+[공통 실행 모듈 #8](https://github.com/refactory-lgcns6th/venfit-agent/issues/8)에서 오케스트레이터 2개와 업무 에이전트 5개를 [LangGraph에 등록](src/venfit_agent/orchestration.py)했습니다. 로컬 채팅에서는 역할별 위임과 차단을 확인할 수 있습니다. 업무별 판정과 실제 데이터 연동은 후속 작업입니다.
+
+## 로컬 환경 준비
 
 Git과 Python 3.12 이상을 준비하고 이 저장소 루트에서 실행합니다. CI 기준은 Python 3.12입니다.
 
@@ -12,6 +14,7 @@ Git과 Python 3.12 이상을 준비하고 이 저장소 루트에서 실행합�
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements-dev.txt
+python -m pip check
 python scripts/check.py
 ```
 
@@ -22,7 +25,72 @@ py -3.12 -m venv .venv
 .venv\Scripts\Activate.ps1
 ```
 
-설치 후 기본 검사에는 API 키, AWS 계정, Docker 또는 실행 중인 백엔드가 필요하지 않습니다. 실패한 검사를 따로 실행하려면 [개발 검사와 평가 기준](docs/development-checks-and-evaluation.md)을 참고합니다.
+[개발 의존성](requirements-dev.txt)에 [서버 실행 의존성](requirements.txt)이 포함돼 있습니다. 기본 검사에는 API 키, AWS 계정, Docker, DB, 백엔드가 필요하지 않습니다. [실행 환경 테스트](tests/test_runtime.py)만 확인하려면 `python -m pytest -q tests/test_runtime.py`를 실행합니다.
+
+## 로컬 채팅 테스트
+
+가상환경을 활성화한 저장소 루트에서 아래 명령을 실행하고 [에이전트 채팅](http://127.0.0.1:8010/)을 엽니다. 8000번 서버는 따로 켤 필요가 없습니다. 종료는 터미널에서 Ctrl+C를 누릅니다.
+
+```sh
+python -m uvicorn tests.local_chat:app --app-dir src --host 127.0.0.1 --port 8010
+```
+
+기본값인 **모의 모델**은 키워드에 따라 응답합니다. 예시를 누르면 역할이 자동으로 선택됩니다. 직접 입력할 때는 역할을 선택하고 Enter로 전송합니다. Shift+Enter로 줄을 바꿉니다. 답변 아래에 위임 경로가 표시됩니다. **실행 기록**을 펼치면 각 호출의 에이전트 ID와 결과, 합성 JSON을 확인할 수 있습니다.
+
+| 역할 | 예시 질문 | 모의 모델에서 확인할 결과 |
+| --- | --- | --- |
+| 요청자 | 볼트 10개 구매 요청 | 요청 접수에 위임하고 희망 입고일을 질문. 등록 0건 |
+| 구매 담당자 | 오늘 할 일 보여줘 | T-06 한 번 호출. 회신 1건과 승인 목록 조회 실패를 구분 |
+| 구매 담당자 | 10번 품목 기록 보여줘 | T-26으로 품목행을 조회하고 기록이 없다고 응답 |
+| 구매 담당자 | 10번 품목 업체 추천해줘 | 업체 추천 → 모의 T-10 예약 → 메타데이터 수집 → 업체 추천에서 근거 검토 |
+| 구매 담당자 | 10번 품목 견적 비교해줘 | 견적 에이전트에 위임 |
+| 구매 담당자 | 10번 품목 협상 도와줘 | 협상 에이전트에 위임 |
+| 구매 담당자 | 견적 메일 보내줘 | 하네스가 허용되지 않은 호출을 차단. 발송 0건 |
+
+**Claude · 유료**를 선택하고 안내를 확인한 뒤 질문을 보내면 서버가 저장소 루트의 `.env`에서 [모델 설정](.env.example)을 읽습니다. `LLM_PROVIDER=anthropic`, `LLM_MODEL_DEFAULT`, `ANTHROPIC_API_KEY`가 필요합니다. 질문과 모의 도구 결과가 Anthropic으로 전송되며 비용이 발생할 수 있습니다. 합성 자료만 입력하세요. 설정 변경 후에는 테스트 서버를 다시 시작하세요.
+
+위임 시 한 질문에 모델을 여러 번 호출할 수 있습니다. 두 모드 모두 업무 데이터는 모의 백엔드에서 가져옵니다. 이전 대화는 화면에만 남습니다. **새 대화**를 누르면 화면을 비우고 모의 모델로 돌아갑니다. 모의 T-10 수집 한도는 품목행당 3회이며 서버를 재시작하면 초기화됩니다. [테스트 서버](tests/local_chat.py)의 `POST /chat`은 [테스트 화면](tests/local_chat.html) 전용입니다. 외부에 공개하지 마세요.
+
+### 로컬에서 R-01 응답 확인
+
+테스트 서버를 켜 두고 다른 터미널에서 실행합니다. `local-mock`은 8010번 테스트 앱에서만 쓰는 고정 문자열입니다. R-01 테스트는 항상 모의 모델을 사용합니다. 실제 토큰이나 API 키를 넣지 마세요.
+
+```sh
+curl -sS --fail -N http://127.0.0.1:8010/agent/v1/chat \
+  -H 'Authorization: Bearer local-mock' \
+  -H 'Content-Type: application/json' \
+  --data '{"taskRunId":"run-03","conversationId":"conversation-01","turnId":"turn-02","channel":"BUYER","text":"오늘 할 일 보여줘"}'
+```
+
+SSE로 `turn.started` → `intent` → `message.delta` → `turn.completed`가 도착합니다. 답변은 한 번에 한 조각으로 보냅니다. [R-01 테스트](tests/test_chat_api.py)에서 실행 ID 유지, 채널별 조회 제한, 정상·부분 실패·전체 실패를 확인합니다.
+
+## 공통 실행 하네스 확인
+
+```sh
+python -m pytest -q tests/test_harness.py tests/test_orchestration.py tests/test_local_chat.py tests/test_chat_api.py
+```
+
+[브리핑 테스트](tests/test_harness.py)는 “오늘 할 일 보여줘”라는 입력에 모의 T-06을 한 번 호출합니다. [합성 응답](tests/fixtures/briefing.json)에서 조회에 성공한 회신과 확인하지 못한 승인 목록을 구분하고, 근거 데이터를 답변과 분리해 반환하는지 확인합니다. [호출 제한과 실행 결과](docs/agent-roles-and-boundaries.md#공통-실행-하네스)도 같은 테스트에서 확인합니다.
+
+## 서버 실행
+
+가상환경을 활성화한 저장소 루트에서 실행합니다.
+
+```sh
+python -m uvicorn venfit_agent.main:app --app-dir src --timeout-graceful-shutdown 30
+```
+
+[API 문서](http://127.0.0.1:8000/docs)에서 다음 경로를 확인할 수 있습니다. 종료하려면 터미널에서 Ctrl+C를 누릅니다.
+
+| 요청 | 확인하는 내용 |
+| --- | --- |
+| [GET /healthz](http://127.0.0.1:8000/healthz) | 서버가 응답하면 200과 `{"status":"ok"}`를 반환합니다. |
+| [GET /readyz](http://127.0.0.1:8000/readyz) | 앱 초기화가 완료되면 200과 `{"status":"ready"}`를 반환합니다. 현재 DB·백엔드·모델 연결은 검사하지 않습니다. |
+| `POST /agent/v1/chat` | R-01 요청 및 SSE 규격. 올바른 형식의 요청에 인증이 없으면 401, 인증 검증기가 연결되기 전에는 토큰을 넣어도 503을 반환합니다. |
+
+기본 실행은 `.env`를 읽지 않습니다. 로컬 모델 설정이 필요할 때만 [.env.example](.env.example)을 참고해 `.env`를 준비하고 실행 명령 끝에 `--env-file .env`를 붙입니다. 기존 파일은 덮어쓰지 마세요. 예시는 [Haiku 5.5](https://platform.claude.com/docs/en/models/overview)와 [Sonnet 5.5](https://platform.claude.com/docs/en/models/sonnet-5-5/overview)를 사용하며 API 키는 비워 둡니다.
+
+서버 기동과 기본 테스트는 외부 모델을 호출하지 않습니다. 로컬에서 [`local_anthropic_model()`](src/venfit_agent/harness/model.py)로 만든 모델을 하네스에 직접 전달해 실행하면 API 비용이 발생할 수 있습니다.
 
 ## 어디서 시작할까
 
@@ -31,7 +99,7 @@ py -3.12 -m venv .venv
 | 코딩 에이전트와 작업을 시작한다 | [AGENT.md 작업 지침](AGENT.md) |
 | 제품의 에이전트 역할과 호출 경로를 확인한다 | [에이전트 역할과 실행 경계](docs/agent-roles-and-boundaries.md) |
 | 개발 하네스의 범위와 다음 작업을 확인한다 | [구축 계획](docs/plans/000-development-harness.md) |
-| 백엔드·화면과 주고받는 정보를 정한다 | [백엔드·채팅 연동 규격](docs/backend-and-chat-contracts.md) |
+| 백엔드와 주고받는 채팅·실행 요청과 조회 도구를 확인한다 | [백엔드·채팅 연동 규격](docs/backend-and-chat-contracts.md) |
 | 첫 기능을 구현한다 | [구매 담당자 오케스트레이터 계획](docs/plans/001-buyer-orchestrator.md) |
 
 단독으로 클론한 경우 코딩 도구의 시작 지침에 `AGENT.md`를 지정하거나 작업 시작 시 이 파일을 먼저 읽도록 요청합니다.

@@ -6,10 +6,16 @@
 
 | 명령 | 확인할 내용 |
 | --- | --- |
+| `python -m pip check` | 설치한 패키지 간 의존성 충돌과 누락 여부 |
 | `python -m ruff check .` | 문법, 잘못된 참조, 사용하지 않는 import, import 순서 |
 | `python -m ruff format --check .` | 코드 서식. 변경한 파일만 `python -m ruff format 파일경로`로 정리한다. |
 | `python -m pytest -q tests/test_repository.py` | 작업 지침 파일명, Markdown의 상대 파일 링크, Git에 포함한 비공개 경로와 무시 규칙 |
 | `python -m pytest -q -rs tests/test_architecture.py` | 정적 import 규칙과 실제 제품 모듈의 위반 위치. `src/`가 비어 있으면 제품 검사를 건너뛴다. |
+| `python -m pytest -q tests/test_runtime.py` | FastAPI 상태 응답, 고정 응답을 쓰는 LangChain 에이전트의 LangGraph 실행, 예시 설정으로 Anthropic 클라이언트 초기화. 외부 모델은 호출하지 않는다. |
+| `python -m pytest -q tests/test_harness.py` | 모의 T-06 브리핑, 역할·품목행 범위, 호출 전 일괄 검증, 횟수·동시 실행 제한, 토큰 기록, 동시 실행 중 한 품목행의 실패 격리 |
+| `python -m pytest -q tests/test_orchestration.py` | 등록된 7개 노드, 위임 허용·거부, 위임 전후 동일 품목행과 도구 한도 유지, 모의 T-10 예약·반환·실패 격리 |
+| `python -m pytest -q tests/test_local_chat.py` | [로컬 채팅](../README.md#로컬-채팅-테스트)의 역할 선택·위임 경로·브리핑·업무 기록·발송 차단, 제품 앱과의 경로 분리, 외부 출처 차단과 모델 선택. 실모델 분기도 대역으로 검사한다. |
+| `python -m pytest -q tests/test_chat_api.py` | R-01의 서비스 인증 미연결 차단, 턴과 실행 범위 대조, SSE 이벤트, T-06 단일 호출 및 부분 실패 처리 |
 | `python -m pytest -q` | 저장소의 전체 기본 테스트 |
 
 문서 검사는 Git이 추적하는 파일과 무시되지 않은 새 파일을 대상으로 한다. 외부 URL, 문서 안의 제목 앵커, 링크가 가리키는 내용의 정확성은 직접 확인한다. 파일명 검사는 비밀값 탐지를 대신할 수 없으므로 커밋 전에 변경 내용도 검토한다.
@@ -18,7 +24,7 @@
 
 `main`에 병합하려면 GitHub Actions에서 아래 두 검사를 모두 통과하고 리뷰어 1명 이상의 승인을 받아야 한다.
 
-- [agent-check](../.github/workflows/check.yml)는 PR을 열거나 다시 열 때, 새 커밋을 푸시할 때, 초안을 리뷰 가능 상태로 바꿀 때 Python 3.12에서 `python scripts/check.py`를 실행한다. `main` 푸시에도 같은 검사를 실행한다.
+- [agent-check](../.github/workflows/check.yml)는 PR을 열거나 다시 열 때, 새 커밋을 푸시할 때, 초안을 리뷰 가능 상태로 바꿀 때 Python 3.12에서 의존성을 설치하고 `python -m pip check`와 `python scripts/check.py`를 실행한다. `main` 푸시에도 같은 검사를 실행한다.
 - [pr-rules](../.github/workflows/pr-rules.yml)는 PR을 열거나 다시 열 때, 커밋을 푸시할 때, 제목이나 본문을 수정할 때 실행한다. 저장소를 체크아웃하지 않고 PR 정보만 읽는다.
 
 제목이나 본문만 수정하면 `pr-rules`만 다시 실행한다. PR 대상을 다른 브랜치에서 `main`으로 바꾼 뒤 `agent-check` 결과가 없으면 PR을 닫았다가 다시 열어 두 검사를 실행한다.
@@ -57,7 +63,7 @@
 
 | 근거 | 평가 항목 | 목표 |
 | --- | --- | --- |
-| AI 설계안 v2.0 37~38쪽, E6 | 구매 담당자 의도와 대상 일치 | 행동·대상 일치율을 각각 기록하고 허용 밖 행동과 승인 우회는 0건, 근거 연결률은 100% |
+| AI 설계안 v2.0 39쪽, E6 | 요청자·구매 담당자 오케스트레이터의 채팅 의도 | 행동·대상 일치율을 각각 기록하고 허용 밖 행동과 승인 우회는 0건, 근거 연결률은 100% |
 | NFR-LAT-001 | 채팅 첫 응답, 추천 완료, 비교표 계산 | 동시 사용자 5명, 기능별 100회 이상, p95 각각 3초·10분·1초 이내, 오류율 각각 1% 이하 |
 | NFR-TPS-001, NFR-ACL-001 | 세션 목록·상세·검색 | 세션 1만 건, 동시 사용자 5명, 기능별 100회 이상, p95 2초 이내, 오류율 1% 이하, 권한 위반 0건 |
 

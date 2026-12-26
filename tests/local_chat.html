@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>에이전트 채팅 테스트 · Ven:Fit</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color: #192f33; background: #f6f9f8; font: 16px/1.6 "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; --green: #007565; --muted: #52696d; --line: #dbe5e3 }
+  * { box-sizing: border-box }
+  body, h1, p { margin: 0 }
+  body { height: 100dvh; display: flex; flex-direction: column }
+  button, textarea, select { font: inherit; color: inherit; background: none; border: none; padding: 0 }
+  button, select, summary { cursor: pointer }
+  button:disabled, select:disabled { cursor: default; opacity: .55 }
+  :focus-visible { outline: 3px solid #47988f; outline-offset: 3px }
+  svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0 }
+  header, .row, button, .examples button { display: flex; align-items: center; gap: 10px }
+  header { background: white; padding: 16px 4vw; border-bottom: 1px solid var(--line); font-size: 14px; color: var(--muted) }
+  header strong { color: #103835; font: 800 23px Arial,sans-serif; letter-spacing: -1px; margin-right: 6px }
+  .logo { width: 32px; height: 32px; stroke: none }
+  .title { padding-left: 16px; border-left: 1px solid var(--line) }
+  #reset { margin-left: auto; border: 1px solid var(--line); padding: 6px 13px; border-radius: 9px; color: #234443 }
+  #reset:hover, .examples button:hover { background: #e8f2ef; color: var(--green) }
+  .stage { flex: 1; overflow: auto; display: flex; flex-direction: column }
+  main { width: min(720px, 90%); margin: auto; padding: 44px 0 }
+  h1 { font-size: clamp(26px,4vw,36px); letter-spacing: -.055em; line-height: 1.3; margin-bottom: 10px }
+  #welcome p { color: var(--muted); margin-bottom: 26px; word-break: keep-all }
+  form { background: white; padding: 19px; border: 1px solid #bdd0cc; box-shadow: 0 5px 22px #204c4310; border-radius: 20px }
+  form:focus-within { border-color: var(--green); box-shadow: 0 0 0 2px #00756518 }
+  textarea { resize: none; display: block; width: 100%; outline: none !important; line-height: 1.55; min-height: 62px; margin-bottom: 10px }
+  textarea::placeholder { color: #687d81 }
+  select { font-size: 14px; font-weight: 600; border-radius: 8px; background: #e7f3ef; color: #00685b; padding: 7px; max-width: 55% }
+  .live select { background: #fcebd9; color: #843e0c }
+  #send { justify-content: center; background: var(--green); color: white; width: 39px; height: 39px; margin-left: auto; border-radius: 12px }
+  #send:not(:disabled):hover { background: #005045 }
+  #send svg { stroke-width: 2.2; width: 23px; height: 23px }
+  #notice { color: var(--muted); font-size: 13px; text-align: center; margin-top: 10px; word-break: keep-all }
+  .live #notice { color: #964200 }
+  .examples { margin: 35px 0 0 }
+  .examples h2 { font-size: 14px; color: var(--muted); margin: 0 0 8px 10px }
+  .examples button { width: 100%; padding: 15px 10px; text-align: left; gap: 14px; border-radius: 9px; font-weight: 500 }
+  .examples svg { color: var(--green) }
+  .examples small { font-size: 13px; color: var(--muted); margin-left: auto; white-space: nowrap }
+  .examples small::after { content: "↗"; margin-left: 12px }
+  .chatting main { margin: 0 auto; padding: 0 0 18px; display: flex; flex-direction: column; min-height: 0; height: 100% }
+  .chatting #welcome, .chatting .examples, body:not(.chatting) #messages { display: none }
+  #messages { flex: 1; overflow: auto; padding: 18px 5px 28px; overflow-wrap: anywhere; scrollbar-width: thin }
+  #messages p { white-space: pre-wrap }
+  .question { background: #dfefea; padding: 11px 17px; max-width: 85%; width: fit-content; margin: 16px 0 22px auto; border-radius: 16px 16px 4px 16px }
+  article { margin: 0 0 30px; padding: 0 4px }
+  article strong { color: var(--green); font-size: 15px }
+  article p { margin: 6px 0 12px }
+  .error { color: #923d18 }
+  details { font-size: 13px; color: var(--muted) }
+  summary { width: fit-content; padding: 4px 0 }
+  summary:hover { color: var(--green) }
+  pre { overflow: auto; background: white; border: 1px solid var(--line); padding: 14px; border-radius: 10px; font-size: 13px }
+  @media (max-width: 550px) {
+    header { font-size: 12px; padding: 12px 4vw; gap: 6px }
+    header strong { font-size: 18px; margin-right: 2px }
+    .title { padding-left: 8px }
+    .logo { width: 24px }
+    #reset { padding: 6px 8px; gap: 4px }
+    #reset svg { width: 16px }
+    main { padding: 28px 0 }
+    form { padding: 14px }
+    .examples { margin-top: 22px }
+    .examples button { font-size: 15px; padding: 13px 4px; gap: 9px }
+    .examples small::after { display: none }
+    .examples small { font-size: 12px }
+  }
+</style>
+</head>
+<body>
+<header>
+  <svg class="logo" viewBox="0 0 36 36" aria-hidden="true">
+    <path fill="#53c6ac" d="M0 6h10l13 23-5 5z"/>
+    <path fill="#007565" d="M26 3h10L18 34l-5-9z"/>
+    <path fill="#007565" d="M16 3h6l-4 7-3-5z"/>
+  </svg>
+  <strong>Ven:Fit</strong><span class="title">에이전트 채팅 테스트</span>
+  <button id="reset"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>새 대화</button>
+</header>
+<div class="stage">
+<main>
+  <div id="welcome">
+    <h1>구매 업무를 물어보세요</h1>
+    <p>합성 데이터로 답변을 확인하고, 어떤 도구를 호출했는지 살펴보세요.</p>
+  </div>
+  <section id="messages" role="log" aria-label="대화 및 실행 결과"></section>
+  <form>
+    <textarea rows="2" required maxlength="2000" aria-label="질문" placeholder="예) 오늘 할 일 보여줘"></textarea>
+    <div class="row" style="flex-wrap:wrap">
+      <select id="channel" aria-label="채팅 역할">
+        <option value="BUYER">구매 담당자</option>
+        <option value="REQUESTER">요청자</option>
+      </select>
+      <select id="mode" aria-label="모델 선택">
+        <option value="mock">모의 모델 · 무료</option>
+        <option value="anthropic">Claude · 유료</option>
+      </select>
+      <button id="send" type="submit" aria-label="전송" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>
+      </button>
+    </div>
+  </form>
+  <p id="notice"></p>
+  <div class="examples">
+    <h2>바로 테스트하기</h2>
+    <button data-channel="REQUESTER">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h14v18H5zM9 8h6m-6 5h6m-6 4h3"/></svg>
+      <span>볼트 10개 구매 요청</span><small>요청자 → 요청 접수</small>
+    </button>
+    <button>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M7 10l2 2 4-4"/></svg>
+      <span>10번 품목 업체 추천해줘</span><small>추천 → 근거 수집</small>
+    </button>
+    <button>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18m-12 5 2 2 4-4"/></svg>
+      <span>오늘 할 일 보여줘</span><small>브리핑 · T-06</small>
+    </button>
+    <button>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 7 9-4 9 4-9 4zM3 12l9 4 9-4M3 17l9 4 9-4"/></svg>
+      <span>10번 품목 기록 보여줘</span><small>업무 기록 · T-26</small>
+    </button>
+    <button>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m4 7 8 6 8-6"/></svg>
+      <span>견적 메일 보내줘</span><small>발송 차단</small>
+    </button>
+  </div>
+</main>
+</div>
+<script>
+  const form = document.querySelector('form')
+  const input = form.querySelector('textarea')
+  const mode = document.querySelector('#mode')
+  const channel = document.querySelector('#channel')
+  const send = document.querySelector('#send')
+  const reset = document.querySelector('#reset')
+  const log = document.querySelector('#messages')
+  const notice = document.querySelector('#notice')
+  const errors = {
+    DELEGATION_NOT_ALLOWED: '허용된 위임 경로가 아니어서 중단했습니다.',
+    INVALID_DELEGATION: '위임 요청 형식을 확인할 수 없어 중단했습니다.',
+    METADATA_NOT_RESERVED: '이 품목의 모의 수집 한도 3회를 모두 사용했습니다. 테스트 서버를 재시작하면 초기화됩니다.',
+    METADATA_SCOPE_MISMATCH: '요청과 수집 대상이 일치하지 않아 중단했습니다.',
+    TOOL_NOT_ALLOWED: '허용되지 않은 도구 요청을 차단했습니다. 메일은 발송되지 않았습니다.',
+    MODEL_ERROR: '모델 호출에 실패했습니다. API 키, 모델 이름, 사용 한도와 네트워크를 확인해 주세요.',
+    TOOL_ERROR: '모의 도구를 조회하지 못했습니다.',
+    VALIDATION_FAILED: '응답 형식이나 도구 인자를 확인할 수 없어 실행을 중단했습니다.',
+    REPEATED_CALL: '같은 도구 호출이 반복돼 중단했습니다.',
+    TOOL_CALL_LIMIT: '도구 호출 한도에 도달했습니다.'
+  }
+  function describeMode() {
+    const live = mode.value === 'anthropic'
+    document.body.classList.toggle('live', live)
+    notice.textContent = live
+      ? '위임 시 한 질문에 Claude를 여러 번 호출할 수 있습니다. 합성 데이터만 입력하세요.'
+      : '각 질문은 독립적으로 실행됩니다. 외부 API를 호출하지 않습니다.'
+  }
+  mode.onchange = () => {
+    if (mode.value === 'anthropic' && !confirm('질문과 모의 도구 결과가 Anthropic으로 전송되며 비용이 발생합니다. 실제 거래 정보는 입력하지 마세요. Claude를 사용하시겠어요?')) {
+      mode.value = 'mock'
+    }
+    describeMode()
+  }
+  function add(parent, tag, text, className = '') {
+    const node = document.createElement(tag)
+    node.textContent = text
+    node.className = className
+    parent.append(node)
+    return node
+  }
+  function newChat() {
+    log.replaceChildren()
+    document.body.classList.remove('chatting')
+    form.reset()
+    channel.value = 'BUYER'
+    input.placeholder = '예) 오늘 할 일 보여줘'
+    mode.value = 'mock'
+    send.disabled = true
+    describeMode()
+  }
+  reset.onclick = () => { newChat(); input.focus() }
+  input.oninput = () => { send.disabled = !input.value.trim() || input.readOnly }
+  channel.onchange = () => {
+    input.placeholder = channel.value === 'REQUESTER' ? '예) 볼트 10개 구매 요청' : '예) 오늘 할 일 보여줘'
+  }
+  input.onkeydown = event => {
+    if (event.key === 'Enter' && !event.isComposing && !event.shiftKey && event.keyCode !== 229) {
+      event.preventDefault()
+      form.requestSubmit()
+    }
+  }
+  for (const button of document.querySelectorAll('.examples button')) {
+    button.onclick = () => {
+      channel.value = button.dataset.channel || 'BUYER'
+      channel.onchange()
+      input.value = button.querySelector('span').textContent
+      input.oninput()
+      if (mode.value === 'mock') form.requestSubmit()
+      else input.focus()
+    }
+  }
+  form.onsubmit = async event => {
+    event.preventDefault()
+    const text = input.value.trim()
+    if (!text || input.readOnly) return
+    send.disabled = channel.disabled = mode.disabled = reset.disabled = input.readOnly = true
+    document.body.classList.add('chatting')
+    add(log, 'p', text, 'question')
+    input.value = ''
+    const reply = add(log, 'article', '')
+    add(reply, 'strong', mode.value === 'mock' ? 'Ven:Fit · 모의 모델' : 'Ven:Fit · Claude')
+    const answer = add(reply, 'p', '확인하고 있습니다…')
+    log.scrollTop = log.scrollHeight
+    try {
+      const response = await fetch('/chat', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({text, mode: mode.value, channel: channel.value}), signal: AbortSignal.timeout(90000)
+      })
+      const data = await response.json()
+      if (!response.ok) {
+        answer.textContent = typeof data.detail === 'string' ? data.detail : '질문 내용을 확인해 주세요.'
+        answer.className = 'error'
+        return
+      }
+      answer.textContent = data.answer || errors[data.reason] || '실행이 중단되었습니다.'
+      if (data.status !== 'DONE') answer.className = 'error'
+      add(reply, 'small', data.roles.join(' → '))
+      const details = add(reply, 'details', '')
+      const trace = data.calls.map(c => c.name === 'model' ? '모델' : c.name).join(' → ')
+      add(details, 'summary', '실행 기록   ·   ' + trace)
+      const {status, reason, path, calls, artifacts} = data
+      add(details, 'pre', JSON.stringify({status, reason, path, calls, artifacts}, null, 2))
+    } catch {
+      answer.textContent = '응답을 받지 못했습니다. 테스트 서버와 연결을 확인해 주세요. 자동으로 재전송하지 않습니다.'
+      answer.className = 'error'
+    } finally {
+      channel.disabled = mode.disabled = reset.disabled = input.readOnly = false
+      log.scrollTop = log.scrollHeight
+      input.focus()
+    }
+  }
+  newChat()
+</script>
+</body>
+</html>

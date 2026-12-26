@@ -1,0 +1,233 @@
+"""Loopback-only manual checks. This app is separate from venfit_agent.main."""
+
+import json
+import re
+from pathlib import Path
+from typing import Literal
+from uuid import uuid4
+
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse
+from langchain_core.messages import AIMessage, ToolMessage
+from pydantic import BaseModel, Field
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from venfit_agent.chat import Bearer, ChatError, ChatExecution, ChatTurn, install_chat, resolve_chat
+from venfit_agent.harness import ExecutionHarness, RunContext
+from venfit_agent.harness.model import local_anthropic_model
+from venfit_agent.orchestration import AgentGraph
+from venfit_agent.roles import AGENTS
+
+from .fakes.backend import FakeBackend, FakeReservations
+from .fakes.chat import FixedChatModel
+
+app = FastAPI(openapi_url=None)
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
+reservations = FakeReservations()
+LINE = re.compile(r"(?<!\d)10\s*(?:번|행)|\bline-10\b", re.IGNORECASE)
+PROMPT = (
+    "벤핏 로컬 테스트다. 한국어로 간단히 답한다. "
+    "업무 정보는 모의 도구 결과만 근거로 삼는다. 오늘 할 일은 T-06으로 한 번 조회한다. "
+    "APPROVAL_PENDING 조회 실패는 승인 대기 건수 미확인으로 표시한다. "
+    "T-26은 예시 품목 10번의 기록만 제공한다. 일반 질문에는 도구가 필요 없다. "
+    "등록·발송·승인·전송은 할 수 없으며 실행했다고 답하지 않는다."
+)
+
+
+class Question(BaseModel, extra="forbid", str_strip_whitespace=True):
+    text: str = Field(min_length=1, max_length=2000)
+    mode: Literal["mock", "anthropic"] = "mock"
+    channel: Literal["BUYER", "REQUESTER"] = "BUYER"
+
+
+@app.get("/")
+async def index():
+    return FileResponse(
+        Path(__file__).with_suffix(".html"),
+        headers={"X-Frame-Options": "DENY", "Cache-Control": "no-store"},
+    )
+
+
+def delegate(name: str) -> AIMessage:
+    return AIMessage(content=json.dumps({"delegate_to": name}))
+
+
+def briefing_text(data: dict) -> str:
+    groups = data["groups"]
+    replies = sum(item["type"] == "REPLY_ARRIVED" for item in groups["DUE_TODAY"])
+    lines = [f"오늘 확인할 회신 {replies}건이 있습니다."] if replies else []
+    for group, title in (
+        ("OVERDUE", "기한 초과"),
+        ("DUE_TODAY", "오늘"),
+        ("UPCOMING", "예정"),
+        ("NO_DUE", "기한 없음"),
+    ):
+        if groups[group]:
+            lines.append(title)
+            for item in sorted(groups[group], key=lambda entry: entry.get("dueAt") or ""):
+                target = item.get("purchaseRequestLineId") or item["purchaseRequestId"]
+                lines.append(f"• {target} · {item['nextAction']}")
+    if data["meta"]["partial"]:
+        failed = data["meta"]["failedSources"]
+        subject = "승인 대기 목록은" if failed == ["APPROVAL_PENDING"] else "일부 업무는"
+        lines.append(f"{subject} 조회에 실패해 건수를 확인할 수 없습니다.")
+    return "\n".join(lines) or "조회된 업무가 없습니다."
+
+
+def buyer_intent(question: str) -> str:
+    text = question.replace(" ", "")
+    if any(word in text for word in ("보내", "발송", "전송", "등록해")):
+        return "WRITE"
+    if "기록" in text or "이력" in text:
+        return "HISTORY"
+    if any(word in text for word in ("추천해", "재추천", "견적비교", "협상")):
+        return "LINE_TASK"
+    if any(word in text for word in ("할일", "브리핑", "회신", "승인", "업무")):
+        return "BRIEFING"
+    return "GENERAL"
+
+
+def mock_reply(messages) -> AIMessage:
+    last = messages[-1]
+    if isinstance(last, ToolMessage):
+        if last.name == "T-26":
+            return AIMessage(content=last.text)
+        return AIMessage(content=briefing_text(json.loads(last.text)))
+
+    role = messages[0].text.splitlines()[0]
+    if role == AGENTS["requester"].name:
+        return requester_reply(last.text)
+    if role == AGENTS["intake"].name:
+        return AIMessage(
+            content="요청 접수 단계입니다. 희망 입고일을 알려주세요. 아직 등록되지 않았습니다."
+        )
+    if role == AGENTS["quotation"].name:
+        return AIMessage(content="견적 단계입니다. 모의 환경에 비교할 견적서가 없습니다.")
+    if role == AGENTS["negotiation"].name:
+        return AIMessage(content="협상 단계입니다. 협상할 견적과 희망 조건을 확인해 주세요.")
+    if role == AGENTS["recommendation"].name:
+        if "수집 결과 재검토" in messages[0].text:
+            return AIMessage(content="품질 인증 근거를 확인하지 못해 이번 추천을 보류했습니다.")
+        return delegate("metadata")
+    if role == AGENTS["metadata"].name:
+        return AIMessage(content="모의 업체의 품질 인증 근거 미확인")
+    return buyer_reply(last.text)
+
+
+def requester_reply(question: str) -> AIMessage:
+    text = question.replace(" ", "")
+    if any(word in text for word in ("상태", "조회", "기록", "진행", "이력", "지난")):
+        return AIMessage(
+            content="모의 환경에서 요청자 본인의 구매 요청 상태 조회는 아직 지원하지 않습니다."
+        )
+    if "구매요청" in text or "보완" in text:
+        return delegate("intake")
+    return AIMessage(content="요청자 모드에서는 ‘볼트 10개 구매 요청’을 입력해 보세요.")
+
+
+def buyer_reply(question: str) -> AIMessage:
+    text = question.replace(" ", "")
+    intent = buyer_intent(text)
+    if intent == "WRITE":
+        name = "U-054"  # Verify rejection before dispatch. No send tool is registered.
+    elif intent == "HISTORY":
+        if not LINE.search(question):
+            return AIMessage(
+                content="모의 품목은 10번만 준비되어 있어요. ‘10번 품목 기록 보여줘’라고 입력해 보세요."
+            )
+        name = "T-26"
+    elif intent == "LINE_TASK":
+        if not LINE.search(question):
+            return AIMessage(content="테스트할 품목행을 지정해 주세요. 예시 품목은 10번입니다.")
+        if "협상" in text:
+            return delegate("negotiation")
+        return delegate("quotation" if "견적비교" in text else "recommendation")
+    elif intent == "BRIEFING":
+        name = "T-06"
+    else:
+        return AIMessage(
+            content="모의 모델에서는 오늘 할 일과 10번 품목의 기록, 업체 추천, 견적 비교, 협상을 확인할 수 있어요."
+        )
+    return AIMessage(content="", tool_calls=[{"name": name, "args": {}, "id": "demo-call"}])
+
+
+def mock_execution(turn: ChatTurn, model=None) -> ChatExecution:
+    # Each test turn starts without prior messages. Only the synthetic line is accessible.
+    buyer = turn.channel == "BUYER"
+    intent = buyer_intent(turn.text) if buyer else "GENERAL"
+    line = intent in {"HISTORY", "LINE_TASK"} and bool(LINE.search(turn.text))
+    scope = RunContext(
+        tenant_id="demo",
+        actor_id="local-buyer" if buyer else "local-requester",
+        agent_id="buyer" if buyer else "requester",
+        channel=turn.channel,
+        task_run_id=turn.task_run_id,
+        conversation_id=turn.conversation_id,
+        turn_id=turn.turn_id,
+        purchase_request_id="pr-demo" if line else None,
+        purchase_request_line_id="line-10" if line else None,
+    )
+    tools = set()
+    delegates = set()
+    if not buyer:
+        delegates.add("intake")
+    elif intent == "BRIEFING":
+        tools.add("T-06")
+    elif intent == "HISTORY" and line:
+        tools.add("T-26")
+    elif intent == "LINE_TASK" and line:
+        delegates.update({"recommendation", "metadata", "quotation", "negotiation"})
+    if model is None:
+        model = FixedChatModel(reply=mock_reply)
+    harness = ExecutionHarness(model, FakeBackend().tools(), system_prompt=PROMPT)
+    return ChatExecution(
+        scope=scope,
+        graph=AgentGraph(harness, reserve_metadata=reservations),
+        trace_id=uuid4().hex,
+        intent_kind=intent,
+        allowed_tools=frozenset(tools),
+        allowed_delegates=frozenset(delegates),
+    )
+
+
+def resolve_mock_chat(turn: ChatTurn, credentials: Bearer) -> ChatExecution:
+    if not credentials or credentials.credentials != "local-mock":
+        raise ChatError(401, "AUTH_REQUIRED", "로컬 테스트용 인증값을 확인해 주세요.")
+    return mock_execution(turn)
+
+
+install_chat(app)
+app.dependency_overrides[resolve_chat] = resolve_mock_chat
+
+
+@app.post("/chat")
+async def chat(question: Question, request: Request):
+    if request.headers.get("origin") != str(request.base_url).rstrip("/"):
+        raise HTTPException(403, "로컬 채팅 화면에서 요청해 주세요.")
+    model = None
+    if question.mode == "anthropic":
+        load_dotenv(Path(__file__).resolve().parents[1] / ".env")
+        try:
+            model = local_anthropic_model()
+        except ValueError:
+            raise HTTPException(
+                503, ".env의 Anthropic API 키와 모델 설정을 확인해 주세요."
+            ) from None
+    turn = ChatTurn(
+        taskRunId=uuid4().hex,
+        conversationId=uuid4().hex,
+        turnId=uuid4().hex,
+        channel=question.channel,
+        text=question.text,
+    )
+    result = await mock_execution(turn, model).run(turn.text)
+    return {
+        "path": result.path,
+        "roles": [AGENTS[agent].name for agent in result.path],
+        "status": result.status,
+        "answer": result.answer,
+        "reason": result.reason,
+        "calls": result.calls,
+        "artifacts": result.artifacts,
+    }

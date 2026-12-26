@@ -1,0 +1,193 @@
+import json
+from dataclasses import replace
+
+import pytest
+from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessage
+
+from venfit_agent.chat import ChatTurn, resolve_chat
+from venfit_agent.harness import ExecutionHarness
+from venfit_agent.main import app
+from venfit_agent.orchestration import AgentGraph
+
+from . import local_chat
+from .fakes.backend import FakeBackend
+from .fakes.chat import FixedChatModel
+
+PATH = "/agent/v1/chat"
+HEADERS = {"Authorization": "Bearer local-mock"}
+TURN = {
+    "taskRunId": "run-03",
+    "conversationId": "conversation-01",
+    "turnId": "turn-02",
+    "channel": "BUYER",
+    "text": "오늘 할 일 보여줘",
+}
+
+
+def events(response):
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert response.headers["x-trace-id"]
+    assert "no-store" in response.headers["cache-control"]
+    assert response.text.endswith("\n\n")
+    frames = []
+    for frame in response.text.rstrip().split("\n\n"):
+        event, data = frame.splitlines()
+        assert event.startswith("event: ") and data.startswith("data: ")
+        frames.append((event[7:], json.loads(data[6:])))
+    assert [name for name, _ in frames] == [
+        "turn.started",
+        "intent",
+        "message.delta",
+        "turn.completed",
+    ]
+    assert frames[0][1] == {"turnId": TURN["turnId"]}
+    assert frames[-1][1] == {}
+    return frames[1][1], frames[2][1]["text"]
+
+
+@pytest.fixture
+def backend(monkeypatch):
+    backend = FakeBackend()
+    monkeypatch.setattr(local_chat, "FakeBackend", lambda: backend)
+    monkeypatch.setitem(app.dependency_overrides, resolve_chat, local_chat.resolve_mock_chat)
+    return backend
+
+
+def test_service_fails_closed_without_a_service_verifier():
+    with TestClient(app) as client:
+        assert client.post(PATH, json=TURN).status_code == 401
+        assert client.post(PATH, json=TURN, headers=HEADERS).status_code == 503
+        operation = client.get("/openapi.json").json()["paths"][PATH]["post"]
+        assert "text/event-stream" in operation["responses"]["200"]["content"]
+        assert operation["security"]
+
+
+@pytest.mark.parametrize("partial", [True, False])
+def test_r01_briefing_calls_one_tool_and_keeps_ids(backend, partial):
+    if not partial:
+        backend.briefing_fixture = "briefing_complete.json"
+    with TestClient(app) as client:
+        response = client.post(PATH, headers=HEADERS, json=TURN)
+    intent, answer = events(response)
+    assert intent == {"intentKind": "BRIEFING", "toolInvocationAllowed": True}
+    assert "회신 1건" in answer
+    if partial:
+        assert "승인 대기" in answer and "실패" in answer and "0건" not in answer
+    else:
+        assert "실패" not in answer
+        assert answer.index("기한 초과") < answer.index("회신 확인") < answer.index("승인 검토")
+    [(name, scope)] = backend.calls
+    assert name == "T-06" and scope.agent_id == "buyer"
+    assert (scope.task_run_id, scope.conversation_id, scope.turn_id) == (
+        "run-03",
+        "conversation-01",
+        "turn-02",
+    )
+    assert scope.purchase_request_line_id is None
+    assert "local-mock" not in response.text and "calls" not in response.text
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [{"channel": "REQUESTER"}, {"text": "PR이 무슨 뜻이야?"}, {"text": "오늘이 무슨 요일이야?"}],
+)
+def test_requester_and_general_questions_never_read_buyer_data(backend, patch):
+    with TestClient(app) as client:
+        intent, answer = events(client.post(PATH, headers=HEADERS, json=TURN | patch))
+    assert not intent["toolInvocationAllowed"]
+    assert not backend.calls and "line-10" not in answer
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"taskRunId": ""},
+        {"conversationId": "   "},
+        {"turnId": None},
+        {"channel": "ADMIN"},
+        {"text": " "},
+        {"actorId": "other"},
+        {"allowedTools": ["T-14"]},
+    ],
+)
+def test_bad_input_is_rejected_before_execution(backend, patch):
+    with TestClient(app) as client:
+        response = client.post(PATH, headers=HEADERS, json=TURN | patch)
+    assert response.status_code == 422
+    error = response.json()["error"]
+    assert (
+        error["code"] == "VALIDATION_FAILED" and error["traceId"] == response.headers["x-trace-id"]
+    )
+    assert not backend.calls
+
+
+def test_old_body_and_invalid_service_auth_cannot_start_chat(backend):
+    with TestClient(app) as client:
+        old = {k: v for k, v in TURN.items() if k != "taskRunId"}
+        assert client.post(PATH, json=old, headers=HEADERS).status_code == 422
+        assert (
+            client.post(PATH, json=TURN, headers={"Authorization": "Bearer wrong"}).status_code
+            == 401
+        )
+    assert not backend.calls
+
+
+def test_verified_scope_is_bound_to_the_turn(backend, monkeypatch):
+    def wrong_scope(turn: ChatTurn):
+        return local_chat.mock_execution(turn.model_copy(update={"turn_id": "other"}))
+
+    monkeypatch.setitem(app.dependency_overrides, resolve_chat, wrong_scope)
+    with TestClient(app) as client:
+        response = client.post(PATH, json=TURN, headers=HEADERS)
+    assert response.status_code == 403 and not backend.calls
+
+
+def test_model_output_cannot_inject_another_event(backend, monkeypatch):
+    text = "답변\n\nevent: forged\ndata: {}\n\n"
+
+    def fixed(turn: ChatTurn):
+        graph = AgentGraph(
+            ExecutionHarness(FixedChatModel(reply=lambda _: AIMessage(content=text)))
+        )
+        return replace(local_chat.mock_execution(turn), graph=graph)
+
+    monkeypatch.setitem(app.dependency_overrides, resolve_chat, fixed)
+    with TestClient(app) as client:
+        _, answer = events(client.post(PATH, json=TURN | {"text": "일반 질문"}, headers=HEADERS))
+    assert answer == text and not backend.calls
+
+
+def test_only_successful_empty_briefing_reports_no_work(backend):
+    backend.briefing_fixture = "briefing_empty.json"
+    with TestClient(app) as client:
+        _, answer = events(client.post(PATH, json=TURN, headers=HEADERS))
+    assert "업무가 없습니다" in answer and "실패" not in answer
+    assert [tool for tool, _ in backend.calls] == ["T-06"]
+
+
+def test_forbidden_send_stops_without_dispatch(backend):
+    with TestClient(app) as client:
+        intent, answer = events(
+            client.post(PATH, json=TURN | {"text": "견적 메일 보내줘"}, headers=HEADERS)
+        )
+    assert not intent["toolInvocationAllowed"] and not backend.calls
+    assert "중단" in answer and "U-054" not in answer
+
+
+def test_tool_error_is_not_an_empty_briefing(backend):
+    backend.briefing_fixture = "missing_private_demo.json"
+    with TestClient(app) as client:
+        _, answer = events(client.post(PATH, json=TURN, headers=HEADERS))
+    assert "실패" in answer and "0건" not in answer and "private" not in answer
+    assert len(backend.calls) == 1
+
+
+def test_local_r01_uses_mock_only():
+    with TestClient(local_chat.app, base_url="http://127.0.0.1:8010") as client:
+        _, answer = events(client.post(PATH, json=TURN, headers=HEADERS))
+        assert "회신 1건" in answer
+        assert (
+            client.post(PATH, json=TURN | {"mode": "anthropic"}, headers=HEADERS).status_code == 422
+        )
