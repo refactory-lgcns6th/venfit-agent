@@ -1,0 +1,31 @@
+{
+  "version": "demo-1",
+  "items": [
+    ["밸브", "VALVE", "SUS304 DN25"], ["볼트", "BOLT", "M8x25"],
+    ["너트", "NUT", "M8"], ["평와셔", "WASHER", "M8"],
+    ["베어링", "BEARING", "6204ZZ"], ["육각볼트", "BOLT", "M10x40"],
+    ["오링", "SEAL", "NBR P20"], ["가스켓", "SEAL", "PTFE 25A"],
+    ["압력계", "GAUGE", "0~1 MPa"], ["커플링", "COUPLING", "20A"],
+    ["실린더", "CYLINDER", "32x100"], ["체크밸브", "VALVE", "20A"],
+    ["에어필터", "FILTER", "5 μm"], ["호스", "HOSE", "8mm 10m"],
+    ["릴레이", "RELAY", "DC24V"], ["차단기", "BREAKER", "2P 20A"],
+    ["센서", "SENSOR", "M12 NPN"], ["모터", "MOTOR", "0.75kW"],
+    ["인버터", "DRIVE", "1.5kW"], ["온도계", "GAUGE", "0~150℃"],
+    ["리니어가이드", "GUIDE", "15x500"], ["타이밍벨트", "BELT", "5M 450"],
+    ["히터", "HEATER", "220V 500W"], ["스냅링", "RING", "S20"],
+    ["로케이트핀", "PIN", "6x120"], ["스프링", "SPRING", "20x60"],
+    ["플랜지", "FLANGE", "10K 25A"], ["엘보", "ELBOW", "SUS304 25A"],
+    ["솔레노이드밸브", "VALVE", "DC24V"], ["진공패드", "PAD", "실리콘 30mm"]
+  ],
+  "vendors": ["가온정밀","나래기공","다온이엔지","라온금속","마루테크","보람산업","새봄공업","아람기계","자람부품","차오름산전"],
+  "requests": 50,
+  "vendorCount": 50,
+  "requestedDeliveryDate": "2027-01-25",
+  "offerUnitPrices": [10000,9000,11000],
+  "historyPrice": 8500,
+  "records": [
+    ["pr-demo", "PR", "구매요청 접수"],
+    ["line-10", "LINE", "밸브 견적 회신 도착"],
+    ["line-20", "LINE", "볼트 회신 대기"]
+  ]
+}

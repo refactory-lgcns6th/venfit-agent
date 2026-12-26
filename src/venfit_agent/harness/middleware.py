@@ -60,7 +60,7 @@ class ExecutionMiddleware(AgentMiddleware):
                     await self.policy.require(state, state.allowed)
                 tools = {t.name: t for t in request.tools if t.name in state.allowed}
                 response = await handler(request.override(tools=list(tools.values())))
-        except PermissionDeniedError:
+        except RunStoppedError:
             state.record("model", "BLOCKED")
             raise
         except Exception:
@@ -96,6 +96,9 @@ class ExecutionMiddleware(AgentMiddleware):
             raise
         try:
             result = await handler(request)
+        except RunStoppedError:
+            state.record(name, "BLOCKED")
+            raise
         except Exception:
             state.record(name, "ERROR")
             raise CallError("TOOL_ERROR") from None

@@ -115,6 +115,9 @@ class AgentGraph:
         state.call_ids.add(uuid4().hex)
         try:
             grant = await self.reserve_metadata(state.scope)
+        except RunStoppedError:
+            state.record("T-10", "BLOCKED")
+            raise
         except Exception:
             state.record("T-10", "ERROR")
             raise CallError("TOOL_ERROR") from None

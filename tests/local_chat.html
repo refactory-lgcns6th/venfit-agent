@@ -143,9 +143,10 @@
   const errors = {
     DELEGATION_NOT_ALLOWED: '허용된 위임 경로가 아니어서 중단했습니다.',
     INVALID_DELEGATION: '위임 요청 형식을 확인할 수 없어 중단했습니다.',
-    METADATA_NOT_RESERVED: '이 품목의 모의 수집 한도 3회를 모두 사용했습니다. 테스트 서버를 재시작하면 초기화됩니다.',
+    METADATA_NOT_RESERVED: '이 품목의 모의 수집 한도 3회를 모두 사용했습니다. HTTP 모드에서는 더미 DB를 초기화할 때까지 유지됩니다.',
     METADATA_SCOPE_MISMATCH: '요청과 수집 대상이 일치하지 않아 중단했습니다.',
     TOOL_NOT_ALLOWED: '허용되지 않은 도구 요청을 차단했습니다. 메일은 발송되지 않았습니다.',
+    USAGE_LIMIT_REACHED: '호출 수, 토큰 또는 비용 한도에 도달해 중단했습니다.',
     MODEL_ERROR: '모델 호출에 실패했습니다. API 키, 모델 이름, 사용 한도와 네트워크를 확인해 주세요.',
     TOOL_ERROR: '모의 도구를 조회하지 못했습니다.',
     VALIDATION_FAILED: '응답 형식이나 도구 인자를 확인할 수 없어 실행을 중단했습니다.',
@@ -229,6 +230,8 @@
       answer.textContent = data.answer || errors[data.reason] || '실행이 중단되었습니다.'
       if (data.status !== 'DONE') answer.className = 'error'
       add(reply, 'small', data.roles.join(' → '))
+      if (data.phoenix === 'sent') add(reply, 'small', 'Phoenix 기록 완료 · ' + data.traceId)
+      if (data.phoenix === 'missing') add(reply, 'small', 'Phoenix에 기록하지 못했습니다. 로컬 실행 기록을 확인하세요.')
       const details = add(reply, 'details', '')
       const trace = data.calls.map(c => c.name === 'model' ? '모델' : c.name).join(' → ')
       add(details, 'summary', '실행 기록   ·   ' + trace)

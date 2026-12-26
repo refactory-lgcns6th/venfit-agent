@@ -1,0 +1,152 @@
+"""Fixed demo targets come from the trusted scenario, never from arbitrary chat text."""
+
+import json
+from decimal import Decimal
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+import httpx
+from langchain.tools import ToolRuntime, tool
+
+from venfit_agent.clients.backend import send
+from venfit_agent.harness.permissions import RunStoppedError
+from venfit_agent.harness.state import RunState
+from venfit_agent.orchestration import MetadataGrant
+
+from .tools.server import headers
+
+URL = "http://127.0.0.1:18081/tools/v1"
+LINE = "/purchase-request-lines/line-10"
+LOOKUPS = {
+    "T-05": ("/purchase-requests/pr-demo/status", {}, "현재 구매요청의 품목별 진행 상태"),
+    "T-06": ("/briefing", {}, "오늘의 업무 브리핑"),
+    "T-08": (
+        "/erp/suppliers/0000000001/transactions",
+        {"itemCode": "ITEM-001", "from": "2026-01-01", "to": "2026-12-31"},
+        "밸브 거래 실적",
+    ),
+    "T-09": ("/vendors/vendor-1/meta", {"metaCodes": "QUALITY_CERT"}, "첫 업체의 품질 인증 근거"),
+    "T-23": ("/sessions", {"prNo": "PR-0001"}, "예시 구매요청의 이전 대화"),
+    "T-26": (LINE + "/work-records", {}, "현재 품목행과 전체 구매요청의 업무 기록"),
+    "T-28": (LINE + "/recommendation", {}, "현재 품목행에 저장된 추천"),
+}
+
+
+class HttpTools:
+    def __init__(self, url=URL, *, transport=None, scenario="partial"):
+        uri = urlsplit(url.rstrip("/"))
+        if (
+            uri.scheme != "http"
+            or uri.hostname not in {"127.0.0.1", "localhost"}
+            or uri.port in {None, 8081}
+            or uri.username is not None
+            or uri.query
+            or uri.fragment
+            or uri.path != "/tools/v1"
+        ):
+            raise ValueError("로컬 더미 API 전용 주소를 사용하세요.")
+        self.url = url.rstrip("/")
+        self.transport = transport
+        self.scenario = scenario
+
+    async def request(self, method, path, payload=None, *, agent="harness", params=None, key=None):
+        h = headers(agent, run="chat-demo")
+        h["X-Demo-Scenario"] = self.scenario
+        if key:
+            h["Idempotency-Key"] = str(key)
+        try:
+            result = await send(
+                self.url, method, path, h, transport=self.transport, payload=payload, params=params
+            )
+        except httpx.HTTPStatusError as exc:
+            if agent == "harness" and exc.response.status_code == 429:
+                raise RunStoppedError("USAGE_LIMIT_REACHED") from None
+            raise
+        data = result["data"]
+        if path == "/briefing":
+            data["meta"] = result["meta"]
+        return data
+
+    async def check(self):
+        left = (await self.request("GET", "/runs/chat-demo/budget"))["remaining"]
+        if any(Decimal(str(left[k])) <= 0 for k in ("calls", "tokens", "timeSec", "costUsd")):
+            raise RunStoppedError("USAGE_LIMIT_REACHED")
+
+    def lookup(self, name):
+        path, params, description = LOOKUPS[name]
+
+        @tool(name, description=description, response_format="content_and_artifact")
+        async def fetch(runtime: ToolRuntime[RunState]) -> tuple[str, dict | list]:
+            scope = runtime.context.scope
+            if (
+                scope.tenant_id != "demo"
+                or scope.actor_id != "local-buyer"
+                or scope.agent_id != "buyer"
+            ):
+                raise ValueError("합성 구매 담당자만 사용할 수 있습니다.")
+            if name not in {"T-06", "T-23"} and (
+                scope.purchase_request_id,
+                scope.purchase_request_line_id,
+            ) != ("pr-demo", "line-10"):
+                raise ValueError("합성 품목 범위를 확인하세요.")
+            await self.check()
+            data = await self.request("GET", path, agent=scope.agent_id, params=params)
+            return json.dumps(data, ensure_ascii=False), data
+
+        return fetch
+
+    def tools(self):
+        return [self.lookup(name) for name in LOOKUPS]
+
+    async def reserve(self, scope):
+        if scope.agent_id != "recommendation" or scope.purchase_request_line_id != "line-10":
+            return None
+        await self.check()
+        targets = {"vendor-1": ["QUALITY_CERT"]}
+        body = {
+            "purchaseRequestLineId": scope.purchase_request_line_id,
+            "targets": [{"vendorId": k, "metaCodes": v} for k, v in targets.items()],
+            "triggerKind": "BUYER_REQUEST",
+        }
+        try:
+            result = await self.request(
+                "POST", "/metadata/collect", body, agent=scope.agent_id, key=uuid4()
+            )
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 429:
+                return None
+            raise
+        return MetadataGrant(
+            scope=scope, eval_run_id=result["evalRunId"], call_no=result["callNo"], targets=targets
+        )
+
+
+def summary(name, data):
+    if name == "T-05":
+        return "\n".join(f"{r['itemName']} · {r['stage']}" for r in data["status"]["lines"])
+    if name == "T-08":
+        return f"거래 상태 {data['tradingStatus']} · 조회 결과 {data['status']} · 거래 실적 {len(data['records'])}건"
+    if name == "T-09":
+        return (
+            "\n".join(f"{v['value']} · {v['status']}" for v in data["values"]) or "확인된 인증 없음"
+        )
+    if name == "T-23":
+        return (
+            "\n".join(f"{r['conversationId']} · {', '.join(r['prNos'])}" for r in data)
+            or "이전 대화 없음"
+        )
+    if name == "T-26":
+        return (
+            "\n".join(f"{r['targetId']} · {r.get('detail', r['kind'])}" for r in data["records"])
+            or "기록 없음"
+        )
+    if name == "T-28":
+        return (
+            "\n".join(
+                f"{v['vendorName']} · {v['reason']}"
+                for v in data["runs"][0]["vendors"]
+                if v.get("rank")
+            )
+            or "저장된 추천 없음"
+        )
+    raise ValueError("등록되지 않은 조회입니다.")
