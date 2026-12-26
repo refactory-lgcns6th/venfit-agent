@@ -184,7 +184,7 @@ def collect(ctx: Context, body: Collection, idempotency_key: Annotated[UUID, Hea
     if body.purchase_request_line_id != ctx.line:
         fail(404, "NOT_FOUND")
     key = str(idempotency_key)
-    request = body.model_dump()
+    request = {"run": ctx.run, "body": body.model_dump()}
     saved = ctx.get("reservation", key)
     if saved:
         if saved["request"] != request:

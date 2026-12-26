@@ -45,7 +45,13 @@ def quotes(ctx):
 
 def latest(ctx):
     # Fixture revisions are ordered by verified receipt time.
-    return {q["rfqVendorId"]: q for q in quotes(ctx)}
+    # Keep an incomplete offer as reference only if this vendor has no valid offer.
+    result = {}
+    for quote in quotes(ctx):
+        key = quote["rfqVendorId"]
+        if quote["valid"] or not result.get(key, {}).get("valid"):
+            result[key] = quote
+    return result
 
 
 class Mail(Input):
@@ -191,7 +197,7 @@ def compare(ctx: Context, line_id: Line, body: Compare):
         fail(409, "NO_VALID_QUOTE")
     # Local 'today' is pinned to the snapshot date for repeated experiments.
     order_date = body.assumed_order_date.isoformat() if body.assumed_order_date else AS_OF[:10]
-    key = payload_hash([line_id, order_date, sorted(q["quoteId"] for q in vendors.values())])
+    key = payload_hash([line, order_date, sorted(q["quoteId"] for q in vendors.values())])
     if previous := ctx.get("comparison", key):
         return previous
     version = ctx.get("current_comparison", line_id, {}).get("versionNo", 0) + 1
@@ -214,6 +220,7 @@ def compare(ctx: Context, line_id: Line, body: Compare):
         "createdAt": AS_OF,
     }
     ctx.put("comparison", key, result)
+    ctx.put("comparison_line", line_id, line)
     ctx.put("current_comparison", line_id, result)
     return result
 
@@ -225,7 +232,9 @@ def latest_comparison(ctx: Context, line_id: Line):
 
 def current(ctx, comparison_id):
     comparison = ctx.require("current_comparison", ctx.line)
-    if comparison["quoteComparisonId"] != comparison_id:
+    if comparison["quoteComparisonId"] != comparison_id or ctx.get(
+        "comparison_line", ctx.line
+    ) != ctx.require("line", ctx.line):
         fail(409, "SUPERSEDED")
     return comparison
 

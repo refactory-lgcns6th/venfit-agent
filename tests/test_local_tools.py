@@ -166,3 +166,43 @@ def test_reset_refuses_unrelated_db(tmp_path):
         db.execute("CREATE TABLE customer(id INTEGER)")
     with pytest.raises(ValueError):
         create_app(path, reset=True)
+
+
+def test_quotes_match_vendor_catalog(client):
+    from .fakes.tools.core import Session
+
+    with closing(sqlite3.connect(client.app.state.path)) as db:
+        ctx = Session(db)
+        for row in ctx.all("quote"):
+            line = ctx.require("line", row["purchaseRequestLineId"])
+            assert ctx.require("vendor", row["vendorId"])["itemCode"] == line["itemCode"]
+
+
+def test_new_draft_invalidates_prior_comparison(client):
+    path = LINE + "/comparisons"
+    quotation = headers("quotation")
+    first = client.post(path, headers=quotation, json={}).json()["data"]
+    payload = dict(
+        versionNo=1,
+        lines=[
+            dict(
+                lineNo=10,
+                itemName="밸브",
+                rawText="밸브 10개",
+                requestedQty="10.000",
+                requestedUom="EA",
+                requestedDeliveryDate="2027-01-16",
+                missingFields=[],
+            )
+        ],
+    )
+    h = headers("intake") | {"If-Match": "1"}
+    assert client.put(PR + "/draft", json=payload, headers=h).status_code == 200
+    r = client.post(
+        LINE + "/final-reviews",
+        headers=headers("erp"),
+        json=dict(basisQuoteComparisonId=first["quoteComparisonId"], explanations=[]),
+    )
+    assert r.status_code == 409
+    updated = client.post(path, headers=quotation, json={}).json()["data"]
+    assert updated["versionNo"] == 2 and not updated["rows"][0]["meetsRequestedDate"]
