@@ -96,6 +96,9 @@ class ExecutionMiddleware(AgentMiddleware):
             raise
         try:
             result = await handler(request)
+        except RunStoppedError:
+            state.record(name, "BLOCKED")
+            raise
         except Exception:
             state.record(name, "ERROR")
             raise CallError("TOOL_ERROR") from None

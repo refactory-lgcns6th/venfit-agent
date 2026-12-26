@@ -1,8 +1,11 @@
 """Loopback-only manual checks. This app is separate from venfit_agent.main."""
 
 import json
+import os
 import re
+from functools import partial
 from pathlib import Path
+from time import time_ns
 from typing import Literal
 from uuid import uuid4
 
@@ -21,6 +24,9 @@ from venfit_agent.roles import AGENTS
 
 from .fakes.backend import FakeBackend, FakePermissions, FakeReservations
 from .fakes.chat import FixedChatModel
+from .fakes.http_tools import LOOKUPS, HttpTools, summary
+from .fakes.metered import metered
+from .fakes.phoenix import local_phoenix
 
 app = FastAPI(openapi_url=None)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
@@ -75,10 +81,21 @@ def briefing_text(data: dict) -> str:
     return "\n".join(lines) or "조회된 업무가 없습니다."
 
 
-def buyer_intent(question: str) -> str:
+def buyer_intent(question: str, http=False) -> str:
     text = question.replace(" ", "")
     if any(word in text for word in ("보내", "발송", "전송", "등록해")):
         return "WRITE"
+    if http:
+        if "지난대화" in text or "이전대화" in text:
+            return "T-23"
+        for keyword, name in (
+            ("상태", "T-05"),
+            ("거래실적", "T-08"),
+            ("업체인증", "T-09"),
+            ("저장된추천", "T-28"),
+        ):
+            if keyword in text and LINE.search(question):
+                return name
     if "기록" in text or "이력" in text:
         return "HISTORY"
     if any(word in text for word in ("추천해", "재추천", "견적비교", "협상")):
@@ -88,9 +105,11 @@ def buyer_intent(question: str) -> str:
     return "GENERAL"
 
 
-def mock_reply(messages) -> AIMessage:
+def mock_reply(messages, *, http=False) -> AIMessage:
     last = messages[-1]
     if isinstance(last, ToolMessage):
+        if http and last.name != "T-06":
+            return AIMessage(content=summary(last.name, json.loads(last.text)))
         if last.name == "T-26":
             return AIMessage(content=last.text)
         return AIMessage(content=briefing_text(json.loads(last.text)))
@@ -112,7 +131,7 @@ def mock_reply(messages) -> AIMessage:
         return delegate("metadata")
     if role == AGENTS["metadata"].name:
         return AIMessage(content="모의 업체의 품질 인증 근거 미확인")
-    return buyer_reply(last.text)
+    return buyer_reply(last.text, http)
 
 
 def requester_reply(question: str) -> AIMessage:
@@ -126,9 +145,9 @@ def requester_reply(question: str) -> AIMessage:
     return AIMessage(content="요청자 모드에서는 ‘볼트 10개 구매 요청’을 입력해 보세요.")
 
 
-def buyer_reply(question: str) -> AIMessage:
+def buyer_reply(question: str, http=False) -> AIMessage:
     text = question.replace(" ", "")
-    intent = buyer_intent(text)
+    intent = buyer_intent(text, http)
     if intent == "WRITE":
         name = "U-054"  # Verify rejection before dispatch. No send tool is registered.
     elif intent == "HISTORY":
@@ -143,6 +162,8 @@ def buyer_reply(question: str) -> AIMessage:
         if "협상" in text:
             return delegate("negotiation")
         return delegate("quotation" if "견적비교" in text else "recommendation")
+    elif intent in LOOKUPS:
+        name = intent
     elif intent == "BRIEFING":
         name = "T-06"
     else:
@@ -152,11 +173,13 @@ def buyer_reply(question: str) -> AIMessage:
     return AIMessage(content="", tool_calls=[{"name": name, "args": {}, "id": "demo-call"}])
 
 
-def mock_execution(turn: ChatTurn, model=None) -> ChatExecution:
+def mock_execution(turn: ChatTurn, model=None, *, backend=None, prompt=PROMPT) -> ChatExecution:
     # Each test turn starts without prior messages. Only the synthetic line is accessible.
     buyer = turn.channel == "BUYER"
-    intent = buyer_intent(turn.text) if buyer else "GENERAL"
-    line = intent in {"HISTORY", "LINE_TASK"} and bool(LINE.search(turn.text))
+    intent = buyer_intent(turn.text, backend is not None) if buyer else "GENERAL"
+    line = intent in {"HISTORY", "LINE_TASK", "T-05", "T-08", "T-09", "T-28"} and bool(
+        LINE.search(turn.text)
+    )
     scope = RunContext(
         tenant_id="demo",
         actor_id="local-buyer" if buyer else "local-requester",
@@ -179,17 +202,22 @@ def mock_execution(turn: ChatTurn, model=None) -> ChatExecution:
         tools.add("T-26")
     elif intent == "LINE_TASK" and line:
         delegates.update({"recommendation", "metadata", "quotation", "negotiation"})
+    elif intent in LOOKUPS:
+        tools.add(intent)
+    permissions = FakePermissions(scope)
+    if backend:
+        permissions.data["actors"]["local-buyer"]["buyer"] = list(LOOKUPS)
     if model is None:
-        model = FixedChatModel(reply=mock_reply)
+        model = FixedChatModel(reply=partial(mock_reply, http=True) if backend else mock_reply)
     harness = ExecutionHarness(
         model,
-        FakeBackend().tools(),
-        lookup_permissions=FakePermissions(scope),
-        system_prompt=PROMPT,
+        (backend or FakeBackend()).tools(),
+        lookup_permissions=permissions,
+        system_prompt=prompt,
     )
     return ChatExecution(
         scope=scope,
-        graph=AgentGraph(harness, reserve_metadata=reservations),
+        graph=AgentGraph(harness, reserve_metadata=backend.reserve if backend else reservations),
         trace_id=uuid4().hex,
         intent_kind=intent,
         allowed_tools=frozenset(tools),
@@ -197,10 +225,20 @@ def mock_execution(turn: ChatTurn, model=None) -> ChatExecution:
     )
 
 
+def local_tools():
+    url = os.getenv("TOOL_API_URL")
+    if not url:
+        return None
+    try:
+        return HttpTools(url)
+    except ValueError:
+        raise HTTPException(503, "로컬 더미 API의 주소를 확인해 주세요.") from None
+
+
 def resolve_mock_chat(turn: ChatTurn, credentials: Bearer) -> ChatExecution:
     if not credentials or credentials.credentials != "local-mock":
         raise ChatError(401, "AUTH_REQUIRED", "로컬 테스트용 인증값을 확인해 주세요.")
-    return mock_execution(turn)
+    return mock_execution(turn, backend=local_tools())
 
 
 install_chat(app)
@@ -212,13 +250,15 @@ async def chat(question: Question, request: Request):
     if request.headers.get("origin") != str(request.base_url).rstrip("/"):
         raise HTTPException(403, "로컬 채팅 화면에서 요청해 주세요.")
     model = None
+    backend = local_tools()
     if question.mode == "anthropic":
         load_dotenv(Path(__file__).resolve().parents[1] / ".env")
         try:
-            model = local_anthropic_model()
+            backend = local_tools() or HttpTools()
+            model = metered(local_anthropic_model(), backend.request)
         except ValueError:
             raise HTTPException(
-                503, ".env의 Anthropic API 키와 모델 설정을 확인해 주세요."
+                503, ".env의 Anthropic 키·모델·한도·단가 설정을 확인해 주세요."
             ) from None
     turn = ChatTurn(
         taskRunId=uuid4().hex,
@@ -227,12 +267,42 @@ async def chat(question: Question, request: Request):
         channel=question.channel,
         text=question.text,
     )
-    result = await mock_execution(turn, model).run(turn.text)
+    execution = mock_execution(turn, model, backend=backend)
+    start = time_ns()
+    result = await execution.run(turn.text)
+    end = time_ns()
+    phoenix = local_phoenix()
+    trace = "disabled"
+    if phoenix:
+        trace = await phoenix.trace(
+            dict(
+                case="chat",
+                traceId=execution.trace_id,
+                startNs=start,
+                endNs=end,
+                status=result.status,
+                reason=result.reason,
+                tools=[c.name for c in result.calls if c.name != "model"],
+                model=question.mode,
+                latencyMs=round((end - start) / 1e6, 2),
+                inputTokens=sum(c.input_tokens or 0 for c in result.calls),
+                outputTokens=sum(c.output_tokens or 0 for c in result.calls),
+            )
+        )
+    answer = result.answer
+    if result.reason == "MODEL_ERROR":
+        for item in result.artifacts:
+            if item.tool_id == "T-06":
+                answer = (
+                    briefing_text(item.data) + "\nAI 요약을 완료하지 못해 확인된 업무만 표시합니다."
+                )
     return {
+        "phoenix": trace,
+        "traceId": execution.trace_id,
         "path": result.path,
         "roles": [AGENTS[agent].name for agent in result.path],
         "status": result.status,
-        "answer": result.answer,
+        "answer": answer,
         "reason": result.reason,
         "calls": result.calls,
         "artifacts": result.artifacts,
