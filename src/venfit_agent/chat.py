@@ -13,7 +13,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
 from .harness import RunContext, RunResult
-from .harness.permissions import PermissionDenied
+from .harness.permissions import PermissionDeniedError
 from .orchestration import AgentGraph
 from .roles import AgentId
 
@@ -89,7 +89,7 @@ async def chat(turn: ChatTurn, execution: Annotated[ChatExecution, Depends(resol
 
     try:
         visible = await execution.graph.harness.policy.visible(scope, execution.allowed_tools)
-    except PermissionDenied as exc:
+    except PermissionDeniedError as exc:
         if str(exc) == "POLICY_UNAVAILABLE":
             raise ChatError(503, "POLICY_UNAVAILABLE", "실행 권한을 확인할 수 없습니다.") from None
         raise ChatError(403, "FORBIDDEN", "이 요청을 실행할 권한이 없습니다.") from None

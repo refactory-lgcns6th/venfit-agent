@@ -5,7 +5,7 @@ from langchain.agents.middleware import AgentMiddleware, ModelRequest, ToolCallR
 from langchain.messages import AIMessage, ToolMessage
 from langchain.tools import BaseTool
 
-from .permissions import PermissionDenied, RunStoppedError, ToolPolicy
+from .permissions import PermissionDeniedError, RunStoppedError, ToolPolicy
 from .state import RunState, ToolArtifact
 
 MAX_TOOL_CALLS = 12
@@ -26,7 +26,7 @@ def validate_batch(state: RunState, message: AIMessage, tools: dict[str, BaseToo
     for call in message.tool_calls:
         name, args, call_id = call["name"], call["args"], call.get("id")
         if name not in tools:
-            raise PermissionDenied("TOOL_NOT_ALLOWED")
+            raise PermissionDeniedError("TOOL_NOT_ALLOWED")
         if not call_id or call_id in state.call_ids:
             raise RunStoppedError("VALIDATION_FAILED")
         schema = tools[name].tool_call_schema
@@ -59,7 +59,7 @@ class ExecutionMiddleware(AgentMiddleware):
                     state.allowed = await self.policy.visible(state.scope, state.allowed)
                 tools = {t.name: t for t in request.tools if t.name in state.allowed}
                 response = await handler(request.override(tools=list(tools.values())))
-        except PermissionDenied:
+        except PermissionDeniedError:
             state.record("model", "BLOCKED")
             raise
         except Exception:
@@ -87,10 +87,10 @@ class ExecutionMiddleware(AgentMiddleware):
         state: RunState = request.runtime.context
         name = request.tool_call["name"]
         if name not in state.allowed or request.tool is None or request.tool.return_direct:
-            raise PermissionDenied("TOOL_NOT_ALLOWED")
+            raise PermissionDeniedError("TOOL_NOT_ALLOWED")
         try:
             await self.policy.require(state.scope, {name})
-        except PermissionDenied:
+        except PermissionDeniedError:
             state.record(name, "BLOCKED")
             raise
         try:

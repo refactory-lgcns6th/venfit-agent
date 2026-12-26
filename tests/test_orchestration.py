@@ -259,11 +259,12 @@ def test_child_failure_is_terminal_and_hides_raw_error():
 def test_delegation_does_not_reset_repeated_tool_budget():
     calls = []
 
-    @tool("T-26")
-    def read(runtime: ToolRuntime[RunState]) -> str:
+    @tool("T-26", response_format="content_and_artifact")
+    def read(runtime: ToolRuntime[RunState]) -> tuple[str, str]:
         """업무 기록 조회."""
-        calls.append(runtime.context.scope.agent_id)
-        return "ok"
+        role = runtime.context.scope.agent_id
+        calls.append(role)
+        return "ok", role
 
     def reply(messages):
         if len(calls) == 2 and "구매 담당자 오케스트레이터" in messages[0].text:
@@ -278,3 +279,4 @@ def test_delegation_does_not_reset_repeated_tool_budget():
     )
     assert result.reason == "REPEATED_CALL"
     assert calls == ["buyer", "buyer", "quotation"]
+    assert [a.data for a in result.artifacts] == calls

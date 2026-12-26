@@ -6,8 +6,9 @@ from langchain.tools import BaseTool
 from langchain_core.language_models import BaseChatModel
 from pydantic.alias_generators import to_camel
 
+from ..roles import AgentId
 from .middleware import CallError, ExecutionMiddleware
-from .permissions import PermissionDenied, PermissionLookup, RunStoppedError, ToolPolicy
+from .permissions import PermissionDeniedError, PermissionLookup, RunStoppedError, ToolPolicy
 from .state import RunContext, RunResult, RunState
 
 SCOPE_FIELDS = set(RunContext.model_fields) | {to_camel(k) for k in RunContext.model_fields}
@@ -69,15 +70,7 @@ class ExecutionHarness:
                 context=state,
             )
         except (RunStoppedError, CallError) as exc:
-            status = "STOPPED" if isinstance(exc, RunStoppedError) else "FAILED"
-            return RunResult(
-                scope,
-                status,
-                tuple(state.calls),
-                () if isinstance(exc, PermissionDenied) else tuple(state.artifacts),
-                reason=str(exc),
-                path=(scope.agent_id,),
-            )
+            return await self.failure_result(state, exc, (scope.agent_id,))
         return RunResult(
             scope,
             "DONE",
@@ -85,4 +78,21 @@ class ExecutionHarness:
             tuple(state.artifacts),
             answer=output["messages"][-1].text,
             path=(scope.agent_id,),
+        )
+
+    async def failure_result(
+        self, state: RunState, error: RunStoppedError | CallError, path: tuple[AgentId, ...]
+    ) -> RunResult:
+        if state.artifacts and not isinstance(error, PermissionDeniedError):
+            try:
+                await self.policy.require_evidence(state, path)
+            except PermissionDeniedError as denied:
+                error = denied
+        return RunResult(
+            state.scope,
+            "STOPPED" if isinstance(error, RunStoppedError) else "FAILED",
+            tuple(state.calls),
+            () if isinstance(error, PermissionDeniedError) else tuple(state.artifacts),
+            reason=str(error),
+            path=path,
         )

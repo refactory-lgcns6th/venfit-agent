@@ -230,13 +230,16 @@ def test_target_change_between_batch_validation_and_dispatch_stops_read():
     assert not backend.calls and not result.artifacts
 
 
-def test_revocation_before_answer_hides_prior_evidence():
+@pytest.mark.parametrize("timeout", [False, True])
+def test_revocation_before_answer_hides_prior_evidence(timeout):
     scope = buyer()
     backend, permissions = FakeBackend(), FakePermissions(scope)
 
     def reply(messages):
         if isinstance(messages[-1], ToolMessage):
             permissions.data["running"] = False
+            if timeout:
+                raise TimeoutError("model unavailable")
         return briefing(messages)
 
     harness = ExecutionHarness(
@@ -245,6 +248,68 @@ def test_revocation_before_answer_hides_prior_evidence():
     result = asyncio.run(harness.run(scope, "브리핑", allowed_tools={"T-06"}))
     assert len(backend.calls) == 1 and result.reason == "PERMISSION_DENIED"
     assert result.answer is None and not result.artifacts
+
+
+@pytest.mark.parametrize("policy_available", [True, False])
+def test_model_error_preserves_evidence_only_with_confirmed_access(policy_available):
+    scope = buyer()
+    backend, permissions = FakeBackend(), FakePermissions(scope)
+    failed = False
+
+    def reply(messages):
+        nonlocal failed
+        if isinstance(messages[-1], ToolMessage):
+            failed = True
+            raise TimeoutError("model unavailable")
+        return briefing(messages)
+
+    async def lookup(context):
+        if failed and not policy_available:
+            raise TimeoutError("policy unavailable")
+        return await permissions(context)
+
+    harness = ExecutionHarness(
+        FixedChatModel(reply=reply), backend.tools(), lookup_permissions=lookup
+    )
+    result = asyncio.run(harness.run(scope, "브리핑", allowed_tools={"T-06"}))
+    assert len(backend.calls) == 1 and result.answer is None
+    if policy_available:
+        assert (result.status, result.reason) == ("FAILED", "MODEL_ERROR")
+        assert [a.tool_id for a in result.artifacts] == ["T-06"]
+    else:
+        assert (result.status, result.reason) == ("STOPPED", "POLICY_UNAVAILABLE")
+        assert not result.artifacts
+
+
+@pytest.mark.parametrize("revoked", [None, "T-06", "T-26"])
+def test_return_from_quotation_rechecks_the_buyers_used_tools(revoked):
+    scope = buyer()
+    backend, permissions = FakeBackend(), FakePermissions(scope)
+
+    def reply(messages):
+        if "구매 담당자" in messages[0].text:
+            if isinstance(messages[-1], ToolMessage):
+                return AIMessage(content='{"delegate_to":"quotation"}')
+            return ask("T-06")
+        if revoked:
+            permissions.data["actors"]["local-buyer"]["buyer"].remove(revoked)
+        return AIMessage(content="비교 완료")
+
+    graph = AgentGraph(
+        ExecutionHarness(
+            FixedChatModel(reply=reply), backend.tools(), lookup_permissions=permissions
+        )
+    )
+    result = asyncio.run(
+        graph.run(scope, "비교", allowed_tools={"T-06"}, allowed_delegates={"quotation"})
+    )
+    assert result.path == ("buyer", "quotation") and backend.calls == [("T-06", scope)]
+    if revoked == "T-06":
+        assert (result.status, result.reason) == ("STOPPED", "PERMISSION_DENIED")
+        assert result.answer is None and not result.artifacts
+    else:
+        assert result.status == "DONE" and result.answer == "비교 완료"
+        assert [a.tool_id for a in result.artifacts] == ["T-06"]
 
 
 @pytest.mark.parametrize("blocked_role", ["buyer", "recommendation", "metadata", "reservation"])
@@ -310,14 +375,19 @@ def test_child_losing_role_while_answering_cannot_return_data():
     assert result.reason == "PERMISSION_DENIED" and result.answer is None
 
 
-def test_reservation_cannot_pass_targets_to_a_revoked_agent():
+@pytest.mark.parametrize("revoked", ["metadata", "recommendation", "T-10"])
+def test_reservation_cannot_pass_targets_after_revocation(revoked):
     scope = buyer()
     permissions = FakePermissions(scope)
     reservations = FakeReservations()
 
     async def reserve(context):
         grant = await reservations(context)
-        del permissions.data["actors"]["local-buyer"]["metadata"]
+        roles = permissions.data["actors"]["local-buyer"]
+        if revoked == "T-10":
+            roles["recommendation"].remove("T-10")
+        else:
+            del roles[revoked]
         return grant
 
     def reply(messages):
@@ -332,4 +402,7 @@ def test_reservation_cannot_pass_targets_to_a_revoked_agent():
         reserve_metadata=reserve,
     )
     result = asyncio.run(graph.run(scope, "추천", allowed_delegates={"recommendation", "metadata"}))
-    assert result.reason == "PERMISSION_DENIED" and not result.artifacts
+    assert sum(reservations.counts.values()) == 1
+    assert result.path == ("buyer", "recommendation")
+    assert (result.status, result.reason) == ("STOPPED", "PERMISSION_DENIED")
+    assert result.answer is None and not result.artifacts

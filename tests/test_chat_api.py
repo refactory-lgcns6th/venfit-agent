@@ -144,6 +144,18 @@ def test_verified_scope_is_bound_to_the_turn(backend, monkeypatch):
     assert response.status_code == 403 and not backend.calls
 
 
+def test_r01_line_tool_without_a_line_is_not_advertised(backend, monkeypatch):
+    def without_line(turn: ChatTurn):
+        execution = local_chat.mock_execution(turn)
+        assert execution.scope.purchase_request_line_id is None
+        return replace(execution, allowed_tools=frozenset({"T-26"}))
+
+    monkeypatch.setitem(app.dependency_overrides, resolve_chat, without_line)
+    with TestClient(app) as client:
+        intent, _ = events(client.post(PATH, json=TURN | {"text": "일반 질문"}, headers=HEADERS))
+    assert not intent["toolInvocationAllowed"] and not backend.calls
+
+
 def test_r01_openapi_matches_service_and_input_errors():
     with TestClient(app) as client:
         schema = client.get("/openapi.json").json()

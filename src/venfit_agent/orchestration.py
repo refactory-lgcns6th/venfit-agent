@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from .harness import ExecutionHarness, RunContext, RunResult
 from .harness.middleware import MAX_TOOL_CALLS, CallError
-from .harness.permissions import PermissionDenied, RunStoppedError
+from .harness.permissions import PermissionDeniedError, RunStoppedError
 from .harness.state import RunState
 from .roles import AGENTS, AgentId
 
@@ -109,7 +109,7 @@ class AgentGraph:
             raise RunStoppedError("TOOL_CALL_LIMIT")
         try:
             await self.harness.policy.require(state.scope, {"T-10"})
-        except PermissionDenied:
+        except PermissionDeniedError:
             state.record("T-10", "BLOCKED")
             raise
         state.call_ids.add(uuid4().hex)
@@ -126,6 +126,16 @@ class AgentGraph:
             raise RunStoppedError("METADATA_SCOPE_MISMATCH")
         state.record("T-10", "OK")
         return grant.model_dump_json(include={"targets"})
+
+    async def _handoff(
+        self, state: RunState, path: tuple[AgentId, ...], target: AgentId, task: str
+    ) -> Command:
+        if target == "metadata":
+            # Check the recipient before spending a reservation, then recheck both sides.
+            await self.harness.policy.current(state.scope.model_copy(update={"agent_id": target}))
+            task = await self._metadata_task(state)
+        await self.harness.policy.require_evidence(state, (*path, target))
+        return Command(goto=target, update={"path": path, "text": task})
 
     async def _step(self, name: AgentId, turn: _Turn) -> Command:
         root = turn["root"]
@@ -161,28 +171,9 @@ class AgentGraph:
                 target = "recommendation"
                 task = json.dumps({"question": task, "evidence": result.answer}, ensure_ascii=False)
             if target:
-                receiver = scope.model_copy(update={"agent_id": target})
-                if target == "metadata":
-                    # Check the recipient before spending a reservation and again before delivery.
-                    await self.harness.policy.current(receiver)
-                    task = await self._metadata_task(state)
-                else:
-                    await self.harness.policy.current(scope)
-                await self.harness.policy.current(receiver)
-                return Command(goto=target, update={"path": path, "text": task})
+                return await self._handoff(state, path, target, task)
             if turn["path"]:
-                await self.harness.policy.current(scope)
-                if scope != root.scope:
-                    await self.harness.policy.current(root.scope)
+                await self.harness.policy.require_evidence(state, path)
         except (RunStoppedError, CallError) as exc:
-            status = "STOPPED" if isinstance(exc, RunStoppedError) else "FAILED"
-            failed = replace(
-                result,
-                status=status,
-                reason=str(exc),
-                answer=None,
-                calls=tuple(root.calls),
-                artifacts=() if isinstance(exc, PermissionDenied) else result.artifacts,
-            )
-            return Command(goto=END, update={"result": failed})
+            result = await self.harness.failure_result(root, exc, path)
         return Command(goto=END, update={"result": result})

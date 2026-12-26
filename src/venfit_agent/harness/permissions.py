@@ -4,8 +4,8 @@ from collections.abc import Awaitable, Callable, Collection
 
 from pydantic import BaseModel
 
-from ..roles import AGENTS
-from .state import RunContext
+from ..roles import AGENTS, AgentId
+from .state import RunContext, RunState
 
 LINE_TOOLS = frozenset({"T-07", "T-26", "T-27", "T-28"})
 
@@ -14,7 +14,7 @@ class RunStoppedError(Exception):
     """Policy rejection before dispatch."""
 
 
-class PermissionDenied(RunStoppedError):
+class PermissionDeniedError(RunStoppedError):
     """Do not return previously collected data after losing access."""
 
 
@@ -34,17 +34,17 @@ class ToolPolicy:
 
     async def current(self, scope: RunContext) -> frozenset[str]:
         if self.lookup is None or not scope.stage:
-            raise PermissionDenied("POLICY_UNAVAILABLE")
+            raise PermissionDeniedError("POLICY_UNAVAILABLE")
         try:
             grant = await self.lookup(scope)
         except Exception:
-            raise PermissionDenied("POLICY_UNAVAILABLE") from None
+            raise PermissionDeniedError("POLICY_UNAVAILABLE") from None
         if grant is None:
-            raise PermissionDenied("PERMISSION_DENIED")
+            raise PermissionDeniedError("PERMISSION_DENIED")
         if not isinstance(grant, ToolGrant):
-            raise PermissionDenied("POLICY_UNAVAILABLE")
+            raise PermissionDeniedError("POLICY_UNAVAILABLE")
         if not grant.running or grant.scope != scope:
-            raise PermissionDenied("PERMISSION_DENIED")
+            raise PermissionDeniedError("PERMISSION_DENIED")
         return grant.tools
 
     async def visible(self, scope: RunContext, requested: Collection[str]) -> frozenset[str]:
@@ -55,9 +55,18 @@ class ToolPolicy:
             return candidates
         allowed = candidates.intersection(await self.current(scope))
         if not allowed:
-            raise PermissionDenied("PERMISSION_DENIED")
+            raise PermissionDeniedError("PERMISSION_DENIED")
         return allowed
 
     async def require(self, scope: RunContext, names: Collection[str]) -> None:
         if not set(names).issubset(await self.current(scope)):
-            raise PermissionDenied("PERMISSION_DENIED")
+            raise PermissionDeniedError("PERMISSION_DENIED")
+
+    async def require_evidence(self, state: RunState, roles: Collection[AgentId]) -> None:
+        """Check each role once, including the tools it used before delegation."""
+        required: dict[AgentId, set[str]] = {role: set() for role in roles}
+        for call in state.calls:
+            if call.status == "OK" and call.name != "model":
+                required.setdefault(call.agent_id, set()).add(call.name)
+        for role, names in required.items():
+            await self.require(state.scope.model_copy(update={"agent_id": role}), names)
