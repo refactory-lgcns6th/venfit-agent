@@ -89,7 +89,7 @@ GitHub 작업에는 연결된 GitHub 플러그인을 우선 사용한다. 이슈
 3. **커밋** — 검사한 변경을 기능이나 수정 단위로 묶고 `태그 : 변경 내용`으로 작성한다. 커밋 태그는 변경 성격에 맞게 정한다. 커밋 메시지와 PR 본문에 자동 생성 서명을 넣지 않는다.
 4. **푸시** — 작업 브랜치에서 `git fetch origin`으로 원격 변경을 확인한다. 필요한 경우 `git merge origin/main`으로 최신 변경을 반영하고 검사를 다시 실행한다. 해당 작업 브랜치만 푸시한다.
 5. **PR** — 작업 브랜치에서 기본 브랜치 `main`으로 직접 PR을 보낸다. [팀 PR 양식](https://github.com/refactory-lgcns6th/.github/blob/main/.github/pull_request_template.md)에 따라 이슈와 같은 제목, `Closes #<이슈 번호>`, 변경 내용, 다른 서비스 영향, 테스트 결과와 리뷰 요청사항을 적는다. 본인을 담당자로 지정하고 리뷰를 요청한다.
-6. **병합** — 대상 브랜치와 변경 파일을 검토한다. [main 룰셋](https://github.com/refactory-lgcns6th/venfit-agent/rules/30289940)에 따라 최신 커밋의 [PR 자동 검사](docs/development-checks-and-evaluation.md#pr-자동-검사) 두 개가 모두 통과하고 리뷰어 1명 이상이 승인해야 한다. 리뷰 요청이나 일반 댓글은 승인으로 집계되지 않는다.
+6. **병합** — [코드 리뷰 기준](docs/code-review-criteria.md)으로 대상 브랜치와 변경 파일을 검토한다. [main 룰셋](https://github.com/refactory-lgcns6th/venfit-agent/rules/30289940)에 따라 최신 커밋의 [PR 자동 검사](docs/development-checks-and-evaluation.md#pr-자동-검사) 두 개가 모두 통과하고 리뷰어 1명 이상이 승인해야 한다. 리뷰 요청이나 일반 댓글은 승인으로 집계되지 않는다.
 
 ## 테스트와 완료 조건
 

@@ -38,7 +38,7 @@ python scripts/check.py
 `main`에 병합하려면 GitHub Actions에서 아래 두 검사를 모두 통과하고 리뷰어 1명 이상의 승인을 받아야 한다.
 
 - [agent-check](../.github/workflows/check.yml)는 PR을 열거나 다시 열 때, 새 커밋을 푸시할 때, 초안을 리뷰 가능 상태로 바꿀 때 Python 3.12에서 의존성을 설치하고 `python -m pip check`와 `python scripts/check.py`를 실행한다. `main` 푸시에도 같은 검사를 실행한다.
-- [pr-rules](../.github/workflows/pr-rules.yml)는 PR을 열거나 다시 열 때, 커밋을 푸시할 때, 제목이나 본문을 수정할 때 실행한다. 저장소를 체크아웃하지 않고 PR 정보만 읽는다.
+- [pr-rules](../.github/workflows/pr-rules.yml)는 PR을 열거나 다시 열 때, 커밋을 푸시할 때, 제목이나 본문을 수정할 때 실행한다. 저장소를 체크아웃하지 않고 PR 정보와 `Closes`로 연결된 이슈만 읽는다.
 
 제목이나 본문만 수정하면 `pr-rules`만 다시 실행한다. PR 대상을 다른 브랜치에서 `main`으로 바꾼 뒤 `agent-check` 결과가 없으면 PR을 닫았다가 다시 열어 두 검사를 실행한다.
 
@@ -46,7 +46,8 @@ python scripts/check.py
 
 1. 브랜치명은 `feat/12/buyer-chat`처럼 태그, 이슈 번호, 영문 소문자·숫자·하이픈으로 된 설명을 슬래시로 구분한다. 허용 태그는 `feat`, `fix`, `infra`, `docs`, `test`, `refactor`, `chore`, `style`이다.
 2. 제목은 `feat : [agent] 구매 담당자 채팅 구현`처럼 작성한다. 공통 검사는 영역 생략을 허용한다. 이 저장소에서는 [협업 순서](../AGENT.md#github-협업-순서)에 따라 `[agent]`를 붙이고 이슈 제목과 맞춘다.
-3. [팀 PR 양식](https://github.com/refactory-lgcns6th/.github/blob/main/.github/pull_request_template.md)의 제목 다섯 개를 그대로 두고 관련 이슈에 `Closes #12`처럼 실제 이슈 번호를 적는다. 이슈의 존재 여부와 브랜치 번호 일치는 작성자가 확인한다.
+3. [팀 PR 양식](https://github.com/refactory-lgcns6th/.github/blob/main/.github/pull_request_template.md)의 제목 다섯 개를 그대로 두고 관련 이슈에 `Closes #12`처럼 실제 이슈 번호를 적는다. 브랜치 번호와 이슈 번호가 같은지는 작성자가 확인한다.
+4. PR 본문과 연결된 이슈의 문장은 명사형(~함, ~음, 명사)으로 끝낸다. 이슈는 org 이슈 양식의 항목을 그대로 둔다. 이슈만 고쳤으면 `pr-rules`를 Re-run 한다.
 
 ## 제품 코드의 import 규칙
 
