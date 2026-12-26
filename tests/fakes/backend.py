@@ -36,7 +36,7 @@ class FakePermissions:
 async def grant_test_tools(scope: RunContext) -> ToolGrant:
     """Fixed permissions for isolated harness tests, never used by either app."""
     return ToolGrant(
-        scope=scope, running=True, tools=frozenset({"T-02", "T-06", "T-10", "T-23", "T-26"})
+        scope=scope, running=True, tools=frozenset({"T-02", "T-06", "T-10", "T-23", "T-26", "T-28"})
     )
 
 

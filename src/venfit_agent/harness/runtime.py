@@ -6,8 +6,8 @@ from langchain.tools import BaseTool
 from langchain_core.language_models import BaseChatModel
 from pydantic.alias_generators import to_camel
 
-from .middleware import CallFailure, ExecutionMiddleware
-from .permissions import PermissionDenied, PermissionLookup, StopRun, ToolPolicy
+from .middleware import CallError, ExecutionMiddleware
+from .permissions import PermissionDenied, PermissionLookup, RunStoppedError, ToolPolicy
 from .state import RunContext, RunResult, RunState
 
 SCOPE_FIELDS = set(RunContext.model_fields) | {to_camel(k) for k in RunContext.model_fields}
@@ -68,8 +68,8 @@ class ExecutionHarness:
                 config={"configurable": {"thread_id": scope.thread_id}},
                 context=state,
             )
-        except (StopRun, CallFailure) as exc:
-            status = "STOPPED" if isinstance(exc, StopRun) else "FAILED"
+        except (RunStoppedError, CallError) as exc:
+            status = "STOPPED" if isinstance(exc, RunStoppedError) else "FAILED"
             return RunResult(
                 scope,
                 status,

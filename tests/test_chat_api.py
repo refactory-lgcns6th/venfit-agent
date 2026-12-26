@@ -89,7 +89,10 @@ def test_r01_briefing_calls_one_tool_and_keeps_ids(backend, partial):
     assert "local-mock" not in response.text and "calls" not in response.text
 
 
-@pytest.mark.parametrize("patch", [{"channel": "REQUESTER"}, {"text": "PR이 무슨 뜻이야?"}])
+@pytest.mark.parametrize(
+    "patch",
+    [{"channel": "REQUESTER"}, {"text": "PR이 무슨 뜻이야?"}, {"text": "오늘이 무슨 요일이야?"}],
+)
 def test_requester_and_general_questions_never_read_buyer_data(backend, patch):
     with TestClient(app) as client:
         intent, answer = events(client.post(PATH, headers=HEADERS, json=TURN | patch))

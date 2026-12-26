@@ -10,11 +10,11 @@ from .state import RunContext
 LINE_TOOLS = frozenset({"T-07", "T-26", "T-27", "T-28"})
 
 
-class StopRun(Exception):
+class RunStoppedError(Exception):
     """Policy rejection before dispatch."""
 
 
-class PermissionDenied(StopRun):
+class PermissionDenied(RunStoppedError):
     """Do not return previously collected data after losing access."""
 
 

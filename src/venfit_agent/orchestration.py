@@ -12,8 +12,8 @@ from langgraph.types import Command
 from pydantic import BaseModel, Field, StringConstraints
 
 from .harness import ExecutionHarness, RunContext, RunResult
-from .harness.middleware import MAX_TOOL_CALLS, CallFailure
-from .harness.permissions import PermissionDenied, StopRun
+from .harness.middleware import MAX_TOOL_CALLS, CallError
+from .harness.permissions import PermissionDenied, RunStoppedError
 from .harness.state import RunState
 from .roles import AGENTS, AgentId
 
@@ -45,9 +45,9 @@ def _proposal(answer: str, options: frozenset[AgentId]) -> AgentId | None:
             return None
         target = _Proposal.model_validate(data).delegate_to
     except (ValueError, RecursionError):
-        raise StopRun("INVALID_DELEGATION") from None
+        raise RunStoppedError("INVALID_DELEGATION") from None
     if target not in options:
-        raise StopRun("DELEGATION_NOT_ALLOWED")
+        raise RunStoppedError("DELEGATION_NOT_ALLOWED")
     return target
 
 
@@ -104,9 +104,9 @@ class AgentGraph:
 
     async def _metadata_task(self, state: RunState) -> str:
         if self.reserve_metadata is None or state.scope.agent_id != "recommendation":
-            raise StopRun("DELEGATION_NOT_ALLOWED")
+            raise RunStoppedError("DELEGATION_NOT_ALLOWED")
         if len(state.call_ids) >= MAX_TOOL_CALLS:
-            raise StopRun("TOOL_CALL_LIMIT")
+            raise RunStoppedError("TOOL_CALL_LIMIT")
         try:
             await self.harness.policy.require(state.scope, {"T-10"})
         except PermissionDenied:
@@ -117,13 +117,13 @@ class AgentGraph:
             grant = await self.reserve_metadata(state.scope)
         except Exception:
             state.record("T-10", "ERROR")
-            raise CallFailure("TOOL_ERROR") from None
+            raise CallError("TOOL_ERROR") from None
         if grant is None:
             state.record("T-10", "BLOCKED")
-            raise StopRun("METADATA_NOT_RESERVED")
+            raise RunStoppedError("METADATA_NOT_RESERVED")
         if not isinstance(grant, MetadataGrant) or grant.scope != state.scope:
             state.record("T-10", "BLOCKED")
-            raise StopRun("METADATA_SCOPE_MISMATCH")
+            raise RunStoppedError("METADATA_SCOPE_MISMATCH")
         state.record("T-10", "OK")
         return grant.model_dump_json(include={"targets"})
 
@@ -174,8 +174,8 @@ class AgentGraph:
                 await self.harness.policy.current(scope)
                 if scope != root.scope:
                     await self.harness.policy.current(root.scope)
-        except (StopRun, CallFailure) as exc:
-            status = "STOPPED" if isinstance(exc, StopRun) else "FAILED"
+        except (RunStoppedError, CallError) as exc:
+            status = "STOPPED" if isinstance(exc, RunStoppedError) else "FAILED"
             failed = replace(
                 result,
                 status=status,
