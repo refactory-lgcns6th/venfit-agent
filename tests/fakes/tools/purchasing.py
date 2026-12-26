@@ -206,7 +206,7 @@ def draft(ctx: Context, pr_id: PrId, body: Draft, if_match: Annotated[str, Heade
     pr = ctx.require("pr", pr_id)
     version = pr["versionNo"]
     if version != body.version_no or if_match not in (str(version), f'"{version}"'):
-        fail(409, "VERSION_CONFLICT")
+        fail(409, "VERSION_MISMATCH")
     numbers = {ctx.require("line", key)["lineNo"]: key for key in pr["lines"]}
     if len({line.line_no for line in body.lines}) != len(body.lines):
         fail(422, "VALIDATION_FAILED")
@@ -226,7 +226,7 @@ def draft(ctx: Context, pr_id: PrId, body: Draft, if_match: Annotated[str, Heade
         if any(
             changes.get(k, original[k]) != original[k] for k in original.get("confirmedFields", [])
         ):
-            fail(409, "VERSION_CONFLICT")
+            fail(409, "VERSION_MISMATCH")
         ctx.put("line", key, original | changes)
     pr["versionNo"] += 1
     ctx.put("pr", pr_id, pr)

@@ -85,7 +85,7 @@ class Session:
         if tool != "T-34" and self.get("finished", self.run):
             fail(403, "ACTION_NOT_ALLOWED")
         if self.scenario == "unavailable":
-            fail(503, "SERVICE_UNAVAILABLE")
+            fail(503, "POLICY_UNAVAILABLE")
 
 
 def session(request: Request):

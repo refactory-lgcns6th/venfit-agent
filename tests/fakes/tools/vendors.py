@@ -200,7 +200,7 @@ def collect(ctx: Context, body: Collection, idempotency_key: Annotated[UUID, Hea
             code.lower().replace("_", "") in {"bizstatus", "businessstatus"}
             for code in target.meta_codes
         ):
-            fail(422, "INVALID_REQUEST")
+            fail(422, "VALIDATION_FAILED")
         ctx.put("vendor_grant", run_id + "/" + target.vendor_id, target.meta_codes)
     ctx.put(
         "evaluation",
@@ -285,7 +285,7 @@ def observe(ctx: Context, vendor_id: Vendor, body: Observation):
         result["evidenceId"] = str(uuid4())
         data["evidenceRefs"] = [result["evidenceId"]]
     elif not body.unresolved_reason:
-        fail(422, "INVALID_REQUEST")
+        fail(422, "VALIDATION_FAILED")
     data.update(vendorId=vendor_id, metaVersion=1, collectionOrigin="CUSTOMER")
     ctx.put("observation", result["vendorMetaId"], data)
     return result
@@ -406,13 +406,13 @@ def save(
         body.business_reg_no not in (None, vendor["businessRegNo"])
         or body.biz_status != vendor["bizStatus"]
     ):
-        fail(422, "INVALID_REQUEST")
+        fail(422, "VALIDATION_FAILED")
     if body.item_match.matched_spec_count > body.item_match.total_spec_count:
-        fail(422, "INVALID_REQUEST")
+        fail(422, "VALIDATION_FAILED")
     check_evidence(ctx, vendor_id, body)
     reason = exclusion(vendor, ctx.require("line", ctx.line), body)
     if body.status == "RECOMMENDABLE" and (reason or not body.rank):
-        fail(422, "INVALID_REQUEST")
+        fail(422, "VALIDATION_FAILED")
     key = eval_run_id + "/" + vendor_id
     # Same-vendor replacement is not yet agreed with the backend. Keep the first snapshot.
     if ctx.get("candidate", key) or (

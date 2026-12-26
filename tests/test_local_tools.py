@@ -147,7 +147,10 @@ def test_intake_persists_and_reset_only_demo(tmp_path):
         payload = {"versionNo": 1, "lines": [line]}
         r = c.put(PR + "/draft", json=payload, headers=h)
         assert r.json()["data"]["versionNo"] == 2
-        assert c.put(PR + "/draft", json=payload, headers=h).status_code == 409
+        conflict = c.put(PR + "/draft", json=payload, headers=h)
+        assert (
+            conflict.status_code == 409 and conflict.json()["error"]["code"] == "VERSION_MISMATCH"
+        )
 
     def check(date, reset=False):
         with TestClient(create_app(path, reset=reset)) as c:
