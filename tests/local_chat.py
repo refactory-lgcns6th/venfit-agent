@@ -19,7 +19,7 @@ from venfit_agent.harness.model import local_anthropic_model
 from venfit_agent.orchestration import AgentGraph
 from venfit_agent.roles import AGENTS
 
-from .fakes.backend import FakeBackend, FakeReservations
+from .fakes.backend import FakeBackend, FakePermissions, FakeReservations
 from .fakes.chat import FixedChatModel
 
 app = FastAPI(openapi_url=None)
@@ -161,6 +161,7 @@ def mock_execution(turn: ChatTurn, model=None) -> ChatExecution:
         tenant_id="demo",
         actor_id="local-buyer" if buyer else "local-requester",
         agent_id="buyer" if buyer else "requester",
+        stage="DEMO",
         channel=turn.channel,
         task_run_id=turn.task_run_id,
         conversation_id=turn.conversation_id,
@@ -180,7 +181,12 @@ def mock_execution(turn: ChatTurn, model=None) -> ChatExecution:
         delegates.update({"recommendation", "metadata", "quotation", "negotiation"})
     if model is None:
         model = FixedChatModel(reply=mock_reply)
-    harness = ExecutionHarness(model, FakeBackend().tools(), system_prompt=PROMPT)
+    harness = ExecutionHarness(
+        model,
+        FakeBackend().tools(),
+        lookup_permissions=FakePermissions(scope),
+        system_prompt=PROMPT,
+    )
     return ChatExecution(
         scope=scope,
         graph=AgentGraph(harness, reserve_metadata=reservations),

@@ -12,7 +12,8 @@ from langgraph.types import Command
 from pydantic import BaseModel, Field, StringConstraints
 
 from .harness import ExecutionHarness, RunContext, RunResult
-from .harness.middleware import MAX_TOOL_CALLS, CallError, RunStoppedError
+from .harness.middleware import MAX_TOOL_CALLS, CallError
+from .harness.permissions import PermissionDeniedError, RunStoppedError
 from .harness.state import RunState
 from .roles import AGENTS, AgentId
 
@@ -102,10 +103,15 @@ class AgentGraph:
         return output["result"]
 
     async def _metadata_task(self, state: RunState) -> str:
-        if self.reserve_metadata is None:
+        if self.reserve_metadata is None or state.scope.agent_id != "recommendation":
             raise RunStoppedError("DELEGATION_NOT_ALLOWED")
         if len(state.call_ids) >= MAX_TOOL_CALLS:
             raise RunStoppedError("TOOL_CALL_LIMIT")
+        try:
+            await self.harness.policy.require(state, {"T-10"})
+        except PermissionDeniedError:
+            state.record("T-10", "BLOCKED")
+            raise
         state.call_ids.add(uuid4().hex)
         try:
             grant = await self.reserve_metadata(state.scope)
@@ -120,6 +126,14 @@ class AgentGraph:
             raise RunStoppedError("METADATA_SCOPE_MISMATCH")
         state.record("T-10", "OK")
         return grant.model_dump_json(include={"targets"})
+
+    async def _handoff(self, state: RunState, target: AgentId, task: str) -> Command:
+        if target == "metadata":
+            # Check the recipient before spending a reservation, then recheck both sides.
+            await self.harness.policy.current(state.scope.model_copy(update={"agent_id": target}))
+            task = await self._metadata_task(state)
+        await self.harness.policy.require(state, target=target)
+        return Command(goto=target, update={"path": state.path, "text": task})
 
     async def _step(self, name: AgentId, turn: _Turn) -> Command:
         root = turn["root"]
@@ -142,28 +156,22 @@ class AgentGraph:
             prompt += "\n다른 에이전트에 위임하지 않는다."
 
         scope = RunContext.model_validate({**root.scope.model_dump(), "agent_id": name})
-        state = replace(root, scope=scope)
+        state = replace(root, scope=scope, path=path)
         step = await self.harness.run_agent(state, turn["text"], instructions=prompt)
-        result = replace(step, scope=root.scope, path=path)
+        result = replace(step, scope=root.scope)
         if result.status != "DONE" or not result.answer:
             return Command(goto=END, update={"result": result})
         try:
             target = _proposal(result.answer, options)
+            task = turn["question"]
+            if name == "metadata":
+                # Evidence returns to the recommender through the same permission checks.
+                target = "recommendation"
+                task = json.dumps({"question": task, "evidence": result.answer}, ensure_ascii=False)
             if target:
-                task = (
-                    await self._metadata_task(state) if target == "metadata" else turn["question"]
-                )
-                return Command(goto=target, update={"path": path, "text": task})
+                return await self._handoff(state, target, task)
+            if turn["path"]:
+                await self.harness.policy.require(state)
         except (RunStoppedError, CallError) as exc:
-            status = "STOPPED" if isinstance(exc, RunStoppedError) else "FAILED"
-            failed = replace(
-                result, status=status, reason=str(exc), answer=None, calls=tuple(root.calls)
-            )
-            return Command(goto=END, update={"result": failed})
-        if name == "metadata":
-            # Return evidence to the recommender, never directly to the user.
-            task = json.dumps(
-                {"question": turn["question"], "evidence": result.answer}, ensure_ascii=False
-            )
-            return Command(goto="recommendation", update={"path": path, "text": task})
+            result = await self.harness.failure_result(replace(root, path=path), exc)
         return Command(goto=END, update={"result": result})

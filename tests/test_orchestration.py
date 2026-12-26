@@ -11,7 +11,7 @@ from venfit_agent.harness.state import AgentId, RunState
 from venfit_agent.orchestration import AgentGraph, MetadataGrant
 from venfit_agent.roles import AGENTS
 
-from .fakes.backend import FakeReservations
+from .fakes.backend import FakeBackend, FakeReservations, grant_test_tools
 from .fakes.chat import FixedChatModel
 
 
@@ -22,6 +22,7 @@ def context(agent="buyer", line="line-10", *, tenant="demo"):
         actor_id="employee",
         task_run_id=f"run-{line}",
         agent_id=agent,
+        stage="DEMO",
         channel=channel,
         conversation_id=f"chat-{line}" if channel else None,
         turn_id="turn-1" if channel else None,
@@ -36,7 +37,8 @@ def delegate(name, **extra):
 
 def graph(reply, tools=(), reserve=None):
     return AgentGraph(
-        ExecutionHarness(FixedChatModel(reply=reply), tools), reserve_metadata=reserve
+        ExecutionHarness(FixedChatModel(reply=reply), tools, lookup_permissions=grant_test_tools),
+        reserve_metadata=reserve,
     )
 
 
@@ -254,14 +256,57 @@ def test_child_failure_is_terminal_and_hides_raw_error():
     assert "private" not in repr(result)
 
 
+@pytest.mark.parametrize(
+    ("access", "reason"),
+    [("valid", "MODEL_ERROR"), ("revoked", "PERMISSION_DENIED"), ("unknown", "POLICY_UNAVAILABLE")],
+)
+def test_child_timeout_rechecks_caller_even_without_a_parent_tool_call(access, reason):
+    backend = FakeBackend()
+    failed = False
+
+    async def lookup(scope):
+        if failed and scope.agent_id == "buyer":
+            if access == "unknown":
+                raise TimeoutError("policy unavailable")
+            if access == "revoked":
+                return None
+        return await grant_test_tools(scope)
+
+    def reply(messages):
+        nonlocal failed
+        if "구매 담당자" in messages[0].text:
+            return delegate("quotation")
+        if isinstance(messages[-1], ToolMessage):
+            failed = True
+            raise TimeoutError("model unavailable")
+        return AIMessage(content="", tool_calls=[{"name": "T-26", "args": {}, "id": "read"}])
+
+    runtime = AgentGraph(
+        ExecutionHarness(FixedChatModel(reply=reply), backend.tools(), lookup_permissions=lookup)
+    )
+    result = asyncio.run(
+        runtime.run(context(), "비교", allowed_tools={"T-26"}, allowed_delegates={"quotation"})
+    )
+    assert result.path == ("buyer", "quotation") and result.scope == context()
+    assert [(tool_id, scope.agent_id) for tool_id, scope in backend.calls] == [
+        ("T-26", "quotation")
+    ]
+    assert result.answer is None and result.reason == reason
+    if access == "valid":
+        assert result.status == "FAILED" and len(result.artifacts) == 1
+    else:
+        assert result.status == "STOPPED" and not result.artifacts
+
+
 def test_delegation_does_not_reset_repeated_tool_budget():
     calls = []
 
-    @tool("T-26")
-    def read(runtime: ToolRuntime[RunState]) -> str:
+    @tool("T-26", response_format="content_and_artifact")
+    def read(runtime: ToolRuntime[RunState]) -> tuple[str, str]:
         """업무 기록 조회."""
-        calls.append(runtime.context.scope.agent_id)
-        return "ok"
+        role = runtime.context.scope.agent_id
+        calls.append(role)
+        return "ok", role
 
     def reply(messages):
         if len(calls) == 2 and "구매 담당자 오케스트레이터" in messages[0].text:
@@ -276,3 +321,4 @@ def test_delegation_does_not_reset_repeated_tool_budget():
     )
     assert result.reason == "REPEATED_CALL"
     assert calls == ["buyer", "buyer", "quotation"]
+    assert [a.data for a in result.artifacts] == calls

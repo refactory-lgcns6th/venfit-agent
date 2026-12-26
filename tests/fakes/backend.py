@@ -5,10 +5,39 @@ from pathlib import Path
 
 from langchain.tools import ToolRuntime, tool
 
+from venfit_agent.harness import ToolGrant
 from venfit_agent.harness.state import RunContext, RunState
 from venfit_agent.orchestration import MetadataGrant
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
+
+
+class FakePermissions:
+    """One server-created demo run. Mutating this snapshot simulates a policy change."""
+
+    def __init__(self, run: RunContext):
+        self.run = run
+        self.data = json.loads((FIXTURES / "tool_permissions.json").read_text(encoding="utf-8"))
+
+    async def __call__(self, scope: RunContext) -> ToolGrant | None:
+        run, data = self.run, self.data
+        tools = data["actors"].get(run.actor_id, {}).get(scope.agent_id)
+        if run.tenant_id != data["tenant_id"] or tools is None:
+            return None
+        if run.purchase_request_id != data["lines"].get(run.purchase_request_line_id):
+            return None
+        return ToolGrant(
+            scope=run.model_copy(update={"agent_id": scope.agent_id, "stage": data["stage"]}),
+            running=data["running"],
+            tools=frozenset(tools),
+        )
+
+
+async def grant_test_tools(scope: RunContext) -> ToolGrant:
+    """Fixed permissions for isolated harness tests, never used by either app."""
+    return ToolGrant(
+        scope=scope, running=True, tools=frozenset({"T-02", "T-06", "T-10", "T-23", "T-26", "T-28"})
+    )
 
 
 class FakeReservations:
