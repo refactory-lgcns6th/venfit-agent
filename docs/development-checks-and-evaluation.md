@@ -37,7 +37,7 @@ python scripts/check.py
 
 `main`에 병합하려면 GitHub Actions에서 아래 두 검사를 모두 통과하고 리뷰어 1명 이상의 승인을 받아야 한다.
 
-- [agent-check](../.github/workflows/check.yml)는 PR을 열거나 다시 열 때, 새 커밋을 푸시할 때, 초안을 리뷰 가능 상태로 바꿀 때 Python 3.12에서 의존성을 설치하고 `python -m pip check`와 `python scripts/check.py`를 실행한다. `main` 푸시에도 같은 검사를 실행한다.
+- [agent-check](../.github/workflows/check.yml)는 PR을 열거나 다시 열 때, 새 커밋을 푸시할 때, 초안을 리뷰 가능 상태로 바꿀 때 Python 3.13에서 의존성을 설치하고 `python -m pip check`와 `python scripts/check.py`를 실행한다. `main` 푸시에도 같은 검사를 실행한다.
 - [pr-rules](../.github/workflows/pr-rules.yml)는 PR을 열거나 다시 열 때, 커밋을 푸시할 때, 제목이나 본문을 수정할 때 실행한다. 저장소를 체크아웃하지 않고 PR 정보만 읽는다.
 
 제목이나 본문만 수정하면 `pr-rules`만 다시 실행한다. PR 대상을 다른 브랜치에서 `main`으로 바꾼 뒤 `agent-check` 결과가 없으면 PR을 닫았다가 다시 열어 두 검사를 실행한다.

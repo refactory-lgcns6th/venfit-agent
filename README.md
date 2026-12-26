@@ -8,10 +8,10 @@
 
 ## 로컬 환경 준비
 
-Git과 Python 3.12 이상을 준비하고 이 저장소 루트에서 실행합니다. CI 기준은 Python 3.12입니다.
+Git과 Python 3.13을 준비하고 이 저장소 루트에서 실행합니다. CI도 Python 3.13을 사용합니다.
 
 ```sh
-python3 -m venv .venv
+python3.13 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements-dev.txt
 python -m pip check
@@ -21,7 +21,7 @@ python scripts/check.py
 Windows PowerShell에서는 첫 두 줄을 다음 명령으로 바꿉니다.
 
 ```powershell
-py -3.12 -m venv .venv
+py -3.13 -m venv .venv
 .venv\Scripts\Activate.ps1
 ```
 
