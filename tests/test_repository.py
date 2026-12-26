@@ -46,7 +46,7 @@ def test_documentation():
     instructions = {
         p.name for p in docs if p.parent == Path(".") and p.stem.lower() in {"agent", "agents"}
     }
-    assert instructions == {"AGENT.md"}
+    assert instructions == {"AGENTS.md"}
     errors = []
     for doc in sorted(docs):
         content = (ROOT / doc).read_text(encoding="utf-8")

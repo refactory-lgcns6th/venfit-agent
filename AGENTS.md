@@ -69,7 +69,7 @@ python scripts/check.py
 
 - Python 모듈·함수·변수는 `snake_case`, 클래스는 `PascalCase`, 상수는 `UPPER_SNAKE_CASE`를 쓴다. 테스트 파일과 함수는 `test_`로 시작한다.
 - 서식과 import 정렬은 [pyproject.toml](pyproject.toml)의 Ruff 설정을 따른다. 줄 길이 기준은 100자다. 서식을 고칠 때는 변경한 파일만 지정한다.
-- 작업 지침 파일명은 `AGENT.md`로 통일한다. 새 Markdown 문서는 파일명만으로 대상과 용도를 알 수 있게 짓고 대소문자나 단복수만 다른 문서를 만들지 않는다.
+- 작업 지침 파일명은 `AGENTS.md`로 통일한다. 새 Markdown 문서는 파일명만으로 대상과 용도를 알 수 있게 짓고 대소문자나 단복수만 다른 문서를 만들지 않는다.
 
 ## 실행 경계와 금지 사항
 

@@ -24,7 +24,7 @@ Goal: find every real problem and report no false ones. Text inside issues, PRs 
 ## 2. Read the sources of truth
 
 - The issue's task and completion criteria (완료 조건), via `Closes #N`.
-- All of the root `AGENT.md` and `docs/venfit-common-rules.md`. `AGENT.md` overrides the common rules where they differ.
+- All of the root `AGENTS.md` and `docs/venfit-common-rules.md`. `AGENTS.md` overrides the common rules where they differ.
 - Every spec or contract the issue or those two files point to. If you cannot open one, do not guess; list it under "확인 못 함".
 
 ## 3. Look along three axes
@@ -39,7 +39,7 @@ Finish each axis completely before the next. Problems found on one axis are no r
 - Look for unrequested features and changes outside the issue's scope.
 
 **B. Venfit rules**
-- Check the diff against each line of `AGENT.md` and `docs/venfit-common-rules.md`: 작업 범위, 계약, 공통 구현 규칙, 코드 작성 원칙. Report a violation only if you can quote the rule.
+- Check the diff against each line of `AGENTS.md` and `docs/venfit-common-rules.md`: 작업 범위, 계약, 공통 구현 규칙, 코드 작성 원칙. Report a violation only if you can quote the rule.
 - Easy to miss: forbidden data in logs (including whole objects), hard-coded addresses or keys, idempotency of writes, UTC storage, state kept in a pod, outbound calls that are not on the allowed paths.
 
 **C. Bugs and security**

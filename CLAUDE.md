@@ -1,2 +1,2 @@
-@AGENT.md
+@AGENTS.md
 @docs/venfit-common-rules.md
