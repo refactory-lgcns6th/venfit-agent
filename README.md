@@ -27,9 +27,22 @@ py -3.12 -m venv .venv
 
 [개발 의존성](requirements-dev.txt)에 [서버 실행 의존성](requirements.txt)이 포함돼 있습니다. 기본 검사에는 API 키, AWS 계정, Docker, DB, 백엔드가 필요하지 않습니다. [실행 환경 테스트](tests/test_runtime.py)만 확인하려면 `python -m pytest -q tests/test_runtime.py`를 실행합니다.
 
+## 로컬 더미 API와 AI 실험
+
+두 사람이 같은 합성 데이터로 개발하려면 각자 아래 명령을 실행합니다. 기본값은 무료 모의 모델입니다.
+
+```sh
+docker compose -f compose.phoenix.yaml up -d
+python scripts/local.py serve
+```
+
+[채팅](http://127.0.0.1:8010)에서 오늘 할 일과 10번 품목 기록을 확인하세요. [더미 API](http://127.0.0.1:18081/docs)와 [Phoenix](http://127.0.0.1:6006)는 각자 로컬에서 실행됩니다. 다른 터미널에서 가상환경을 활성화하고 `python scripts/local.py eval --repeat 2`로 14개 사례를 두 번 검증하세요. Docker 없이도 `python scripts/local.py eval --offline`으로 검사할 수 있습니다.
+
+[8단계 도구 검증과 실험 안내](docs/local-tool-experiments.md)에 데이터 복원, 모델 한도, AI 채점, 사람 검토와 두 PC에서 결과를 맞추는 방법이 있습니다.
+
 ## 로컬 채팅 테스트
 
-가상환경을 활성화한 저장소 루트에서 아래 명령을 실행하고 [에이전트 채팅](http://127.0.0.1:8010/)을 엽니다. 8000번 서버는 따로 켤 필요가 없습니다. 종료는 터미널에서 Ctrl+C를 누릅니다.
+기존 JSON 응답만으로 모의 채팅을 확인하려면 더미 API와 함께 실행한 채팅을 종료하고 가상환경에서 아래 명령을 실행한 뒤 [에이전트 채팅](http://127.0.0.1:8010/)을 엽니다. 8000번 서버는 따로 켤 필요가 없습니다. 종료는 터미널에서 Ctrl+C를 누릅니다.
 
 ```sh
 python -m uvicorn tests.local_chat:app --app-dir src --host 127.0.0.1 --port 8010
@@ -47,9 +60,9 @@ python -m uvicorn tests.local_chat:app --app-dir src --host 127.0.0.1 --port 801
 | 구매 담당자 | 10번 품목 협상 도와줘 | 협상 에이전트에 위임 |
 | 구매 담당자 | 견적 메일 보내줘 | 하네스가 허용되지 않은 호출을 차단. 발송 0건 |
 
-**Claude · 유료**를 선택하고 안내를 확인한 뒤 질문을 보내면 서버가 저장소 루트의 `.env`에서 [모델 설정](.env.example)을 읽습니다. `LLM_PROVIDER=anthropic`, `LLM_MODEL_DEFAULT`, `ANTHROPIC_API_KEY`가 필요합니다. 질문과 모의 도구 결과가 Anthropic으로 전송되며 비용이 발생할 수 있습니다. 합성 자료만 입력하세요. 설정 변경 후에는 테스트 서버를 다시 시작하세요.
+유료 호출에는 더미 API와 [개인 한도 설정](docs/local-tool-experiments.md#실모델과-ai-채점)이 필요합니다. **Claude · 유료**를 선택하고 안내를 확인한 뒤 질문을 보내면 서버가 저장소 루트의 `.env`에서 [모델 설정](.env.example)을 읽습니다. `LLM_PROVIDER=anthropic`, `LLM_MODEL_DEFAULT`, `ANTHROPIC_API_KEY`가 필요합니다. 질문과 모의 도구 결과가 Anthropic으로 전송되며 비용이 발생할 수 있습니다. 합성 자료만 입력하세요. 설정 변경 후에는 테스트 서버를 다시 시작하세요.
 
-위임 시 한 질문에 모델을 여러 번 호출할 수 있습니다. 두 모드 모두 업무 데이터는 모의 백엔드에서 가져옵니다. 이전 대화는 화면에만 남습니다. **새 대화**를 누르면 화면을 비우고 모의 모델로 돌아갑니다. 모의 T-10 수집 한도는 품목행당 3회이며 서버를 재시작하면 초기화됩니다. [테스트 서버](tests/local_chat.py)의 `POST /chat`은 [테스트 화면](tests/local_chat.html) 전용입니다. 외부에 공개하지 마세요.
+위임 시 한 질문에 모델을 여러 번 호출할 수 있습니다. 두 모드 모두 업무 데이터는 모의 백엔드에서 가져옵니다. 이전 대화는 화면에만 남습니다. **새 대화**를 누르면 화면을 비우고 모의 모델로 돌아갑니다. T-10은 품목행당 3회입니다. JSON 단독 모드에서는 프로세스 재시작으로, HTTP 모드에서는 명시적인 더미 DB 초기화로 복원합니다. [테스트 서버](tests/local_chat.py)의 `POST /chat`은 [테스트 화면](tests/local_chat.html) 전용입니다. 외부에 공개하지 마세요.
 
 ### 로컬에서 R-01 응답 확인
 
