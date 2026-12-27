@@ -168,6 +168,26 @@ def test_budget_exhaustion_blocks_tool_dispatch(tmp_path):
     assert result.reason == "USAGE_LIMIT_REACHED" and not result.artifacts
 
 
+@pytest.mark.parametrize(
+    ("code", "reason"),
+    [
+        ("USAGE_LIMIT_REACHED", "USAGE_LIMIT_REACHED"),
+        ("METADATA_LIMIT_REACHED", "METADATA_NOT_RESERVED"),
+        ("OTHER", "TOOL_ERROR"),
+    ],
+)
+def test_metadata_reservation_distinguishes_429_codes(tmp_path, code, reason):
+    app = httpx.ASGITransport(app=create_app(tmp_path / "demo.sqlite"))
+
+    async def reject_collect(request):
+        if request.url.path.endswith("/metadata/collect"):
+            return httpx.Response(429, json={"error": {"code": code, "traceId": "t"}})
+        return await app.handle_async_request(request)
+
+    backend = HttpTools(transport=httpx.MockTransport(reject_collect))
+    assert ask(backend, "10번 품목 추천해줘").reason == reason
+
+
 def test_offline_fixture_stays_offline_with_product_env(monkeypatch):
     monkeypatch.setenv("TOOL_API_URL", "http://backend:8081/tools/v1")
     assert ask(None, "오늘 할 일").status == "DONE"
