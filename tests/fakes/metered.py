@@ -59,7 +59,7 @@ class Metered(BaseChatModel):
         return "local-metered"
 
     def bind_tools(self, tools, *, tool_choice=None, **kwargs):
-        return self.bind(tools=tools, tool_choice=tool_choice)
+        return self.bind(tools=tools, tool_choice=tool_choice, **kwargs)
 
     def _generate(self, *args, **kwargs):
         raise RuntimeError("Use the async execution harness.")
@@ -90,13 +90,27 @@ class Metered(BaseChatModel):
             ).lastrowid
 
     async def _agenerate(
-        self, messages, stop=None, run_manager=None, tools=(), tool_choice=None, **kwargs
+        self,
+        messages,
+        stop=None,
+        run_manager=None,
+        tools=(),
+        tool_choice=None,
+        response_format=None,
+        **kwargs,
     ):
-        model = self.delegate.bind_tools(tools, tool_choice=tool_choice) if tools else self.delegate
+        model = self.delegate
+        if response_format:
+            model = model.bind_tools(
+                tools, tool_choice=tool_choice, response_format=response_format
+            )
+        elif tools:
+            model = model.bind_tools(tools, tool_choice=tool_choice)
         # Reserve UTF-8 bytes plus formatting overhead for synthetic text and tool schemas.
         inputs = sum(len(m.model_dump_json().encode()) for m in messages) + 1024
         if tools:
             inputs += len(str(model.kwargs["tools"]).encode())
+        inputs += len(str(response_format or "").encode())
         estimate = self.cost(inputs, OUTPUT_LIMIT)
         total = inputs + OUTPUT_LIMIT
         remaining = (await self.request("GET", RUN + "/budget"))["remaining"]

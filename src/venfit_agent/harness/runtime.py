@@ -2,8 +2,10 @@ from collections.abc import Collection, Sequence
 from dataclasses import replace
 
 from langchain.agents import create_agent
+from langchain.agents.structured_output import ProviderStrategy
 from langchain.tools import BaseTool
 from langchain_core.language_models import BaseChatModel
+from pydantic import BaseModel
 from pydantic.alias_generators import to_camel
 
 from .middleware import CallError, ExecutionMiddleware
@@ -23,6 +25,7 @@ class ExecutionHarness:
         *,
         lookup_permissions: PermissionLookup | None = None,
         system_prompt: str | None = None,
+        response_format: type[BaseModel] | None = None,
     ):
         if not isinstance(model, BaseChatModel):
             raise TypeError("초기화한 채팅 모델을 전달해야 합니다.")
@@ -44,6 +47,7 @@ class ExecutionHarness:
             tools=tools,
             middleware=[ExecutionMiddleware(self.policy)],
             context_schema=RunState,
+            response_format=response_format and ProviderStrategy(response_format),
         )
 
     async def run(
