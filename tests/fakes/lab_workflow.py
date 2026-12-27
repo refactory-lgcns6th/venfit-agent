@@ -5,7 +5,7 @@ from datetime import date
 from uuid import uuid4
 
 from .lab_store import now
-from .lab_turn import LINE_REF, message
+from .lab_turn import LINE_REF, message, other_item
 from .tools.seed import fixture
 
 
@@ -74,16 +74,27 @@ def _item(s, text):
     request = s["purchase"]
     items = data["items"]
     matches = [item for item in items if item[0] in text]
-    qty = re.search(r"(?<![\d.])([1-9]\d{0,6})\s*(?:개|ea)", text, re.I)
     due = re.search(r"\d{4}-\d{2}-\d{2}", text)
     if due:
         date.fromisoformat(due[0])
-    if request.get("editing") and not (matches or qty or due):
+        text = text.replace(due[0], "")
+    quantities = re.findall(r"([+−-]?\s*[.,]?\d[\d.,]*(?:\s+[\d.,]+)*)\s*(?:개|ea)", text, re.I)
+    if request.get("editing") and not (matches or quantities or due):
         raise ValueError("수정할 내용을 확인해 주세요.")
     if matches or "item" not in request:
         name, _, spec = max(matches, key=lambda item: len(item[0]), default=items[0])
         request.update(item=name, spec=spec)
-    request["qty"] = int(qty[1]) if qty else request.get("qty", 10)
+    if quantities:
+        qty = quantities[0].strip()
+        digits = qty.replace(",", "")
+        if (
+            len(quantities) != 1
+            or not re.fullmatch(r"[1-9]\d{0,6}|[1-9]\d{0,2}(?:,\d{3}){1,2}", qty)
+            or len(digits) > 7
+        ):
+            raise ValueError("수량을 확인해 주세요.")
+        request["qty"] = int(digits)
+    request.setdefault("qty", 10)
     request["due"] = due[0] if due else request.get("due", data["requestedDeliveryDate"])
     s["title"] = f"샘플 · {request['item']} {request['qty']}개"
     return data
@@ -95,7 +106,9 @@ def _request(s, text):
         _item(s, text)
     except ValueError:
         p["editing"] = True
-        return _say(s, "품목명, 수량 또는 올바른 날짜(YYYY-MM-DD)를 입력해 주세요.")
+        return _say(
+            s, "품목명, 1~9,999,999 사이의 정수 수량 또는 올바른 날짜(YYYY-MM-DD)를 입력해 주세요."
+        )
     p["editing"] = False
     _stage(s, 1)
     card = _card(
@@ -179,7 +192,9 @@ def respond(session: dict, text: str):
         return _say(s, "등록하려면 구매요청 확인 카드에서 모의 ERP 등록을 눌러 주세요.")
 
     _check(s, "buyer")
-    if any((a or b) != "10" for a, b in LINE_REF.findall(text)):
+    if other_item(text.replace(" ", "")) or any(
+        (a or b) != "10" for a, b in LINE_REF.findall(text)
+    ):
         return _say(s, "이 샘플은 10번 품목만 지원해요. 품목행을 확인해 주세요.")
     rows = _cards(s, "vendors")[-1]["rows"]
     matches = [
@@ -301,15 +316,20 @@ def _require_text(value):
     return value
 
 
+def _check_recipient(mail):
+    if mail["to"] != f"{mail['code']}@example.test":
+        raise ValueError("선택한 업체의 모의 주소로만 발송하고 회신을 받을 수 있어요.")
+
+
 def _mail(s, card, action, payload):
     version = card["version"]
     if type(payload.get("version")) is not int or payload["version"] != version:
         raise ValueError("최신 메일 버전을 다시 확인해 주세요.")
     vendor = card["vendor"]
     if action == "edit":
-        fields = {k: _require_text(payload.get(k, card[k])) for k in ("to", "subject", "body")}
-        if not re.fullmatch(r"[^@\s,]+@[^@\s,]+", fields["to"]):
-            raise ValueError("수신자 주소를 확인해 주세요.")
+        if payload.keys() - {"version", "subject", "body"}:
+            raise ValueError("받는 사람을 변경하려면 업체를 다시 선택해 주세요.")
+        fields = {k: _require_text(payload.get(k, card[k])) for k in ("subject", "body")}
         if card["status"] == "sent":
             _invalidate(s, card, version + 1)
         elif card.get("previousApproval"):
@@ -333,6 +353,7 @@ def _mail(s, card, action, payload):
         _work(s, "draft_cancelled", f"{vendor} 발송 취소", card)
         _say(s, f"{vendor} 메일을 취소했어요.", role="event")
     else:
+        _check_recipient(card)
         card["status"] = "sent"
         _done(s, card, action, "승인함")
         target = {
@@ -376,6 +397,7 @@ def reply(session: dict, target_id: str, subject: str, body: str):
     target = next((t for t in s["targets"] if t["id"] == target_id), None)
     if not target or "reply" in target:
         raise ValueError("회신을 기다리는 발송 건을 선택해 주세요.")
+    _check_recipient(target)
     target["reply"] = dict(subject=_require_text(subject), body=_require_text(body), at=now())
     card = next(c for c in _cards(s, "mail") if c["id"] == target["cardId"])
     card["actions"] = []

@@ -7,7 +7,7 @@ import pytest
 from .fakes.lab_workflow import act, reply, respond, start
 
 
-def sample(role="buyer"):
+def sample(role="buyer", text=None):
     session = {
         "id": "lab",
         "user": {"role": role, "name": "테스트"},
@@ -15,7 +15,7 @@ def sample(role="buyer"):
         "messages": [],
         "work": [],
     }
-    start(session, "볼트 10개 구매 요청" if role == "requester" else "10번 업체 추천")
+    start(session, text or ("볼트 10개 구매 요청" if role == "requester" else "10번 업체 추천"))
     return session
 
 
@@ -40,6 +40,31 @@ def drafts():
     codes = [row["code"] for row in vendors["rows"]]
     click(s, vendors, "rfq", selected=codes)
     return s, cards(s, "mail")
+
+
+def test_only_the_address_of_the_selected_vendor_can_be_approved():
+    s, (first, second) = drafts()
+    refused(s, click, first, "edit", version=1, to=second["to"])
+    click(s, first, "approve", version=1)
+    refused(s, click, first, "edit", version=1, to="other@example.test")
+    assert s["targets"][0]["to"] == first["to"]
+    # Reject mismatched addresses restored from earlier versions of the lab.
+    s["targets"][0]["to"] = second["to"]
+    refused(s, reply, s["targets"][0]["id"], "제목", "본문")
+    second["to"] = first["to"]
+    refused(s, click, second, "approve", version=1)
+
+
+@pytest.mark.parametrize(
+    "value", ["0", "-20", ".5", "0.5", "1,50", "10000000", "1 500", "20개 또는 30"]
+)
+def test_invalid_quantity_asks_for_correction_without_creating_a_card(value):
+    s = sample("requester", f"볼트 {value}개 구매 요청")
+    assert not cards(s, "erp_item")
+    respond(s, "1,500개")
+    assert s["purchase"]["item"] == "볼트"
+    assert s["purchase"]["qty"] == 1500
+    assert len(cards(s, "erp_item")) == 1
 
 
 def test_requester_must_confirm_latest_request_or_cancel():

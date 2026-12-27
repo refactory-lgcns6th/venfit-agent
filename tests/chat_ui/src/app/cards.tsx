@@ -84,7 +84,7 @@ function Vendors({ card: c, busy, panel, onAct, onPanel }: Props & { card: Extra
 }
 
 function Mail({ card: c, busy, held, panel, onAct, onPanel }: Props & { card: Extract<CardData, { type: 'mail' }> }) {
-  const [draft, setDraft] = useState<{ to: string; subject: string; body: string } | null>(null)
+  const [draft, setDraft] = useState<{ subject: string; body: string } | null>(null)
   const shown = panel?.cardId === c.id
   const summary = c.body.split('\n').find((l) => l.trim()) ?? ''
   const state = { approved: '승인함', sent: '보냄', rejected: '거절함', cancelled: '취소됨', draft: '' }[c.status]
@@ -95,7 +95,7 @@ function Mail({ card: c, busy, held, panel, onAct, onPanel }: Props & { card: Ex
       <Card title={`${c.vendor} · 메일 고치기`} meta={`v${c.version} · 저장 전`}>
         <form onSubmit={(e) => { e.preventDefault(); onAct(c.id, 'edit', { ...draft, version: c.version }) }}>
           <div className="card-body stack">
-            <div className="field"><label htmlFor={`${id}-to`}>받는 사람</label><input id={`${id}-to`} type="email" required value={draft.to} onChange={set('to')} /></div>
+            <div className="field"><label htmlFor={`${id}-to`}>받는 사람</label><input id={`${id}-to`} type="email" readOnly value={c.to} /></div>
             <div className="field"><label htmlFor={`${id}-subject`}>제목</label><input id={`${id}-subject`} type="text" required value={draft.subject} onChange={set('subject')} /></div>
             <div className="field"><label htmlFor={`${id}-body`}>본문</label><textarea id={`${id}-body`} rows={12} required value={draft.body} onChange={set('body')} /></div>
           </div>
@@ -126,10 +126,10 @@ function Mail({ card: c, busy, held, panel, onAct, onPanel }: Props & { card: Ex
         stamp={stamp}
         blocked={(a) => !!held && a.id === 'approve'}
         note={held ? '보류 중이라 보낼 수 없어요.' : undefined}
-        onPress={(a: CardAction) => (a.id === 'edit' ? setDraft({ to: c.to, subject: c.subject, body: c.body }) : onAct(c.id, a.id, { version: c.version }))}
+        onPress={(a: CardAction) => (a.id === 'edit' ? setDraft({ subject: c.subject, body: c.body }) : onAct(c.id, a.id, { version: c.version }))}
       />
       {c.status === 'sent' && c.actions.some((action) => action.id === 'edit') && <div className="card-foot">
-        <button type="button" className="btn btn-sec" disabled={busy} onClick={() => setDraft({ to: c.to, subject: c.subject, body: c.body })}>새 버전 작성</button>
+        <button type="button" className="btn btn-sec" disabled={busy} onClick={() => setDraft({ subject: c.subject, body: c.body })}>새 버전 작성</button>
       </div>}
     </Card>
   )
