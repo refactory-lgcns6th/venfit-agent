@@ -57,6 +57,7 @@ class _Turn(TypedDict):
     question: str
     text: str
     allowed: frozenset[AgentId]
+    handoff: AgentId | None
     path: tuple[AgentId, ...]
     result: NotRequired[RunResult]
 
@@ -86,7 +87,9 @@ class AgentGraph:
         *,
         allowed_tools: Collection[str] = (),
         allowed_delegates: Collection[AgentId] = (),
+        handoff: AgentId | None = None,
     ) -> RunResult:
+        """Set handoff when code has already chosen the next agent. The first model is skipped."""
         if scope.agent_id == "metadata":
             return RunResult(scope, "STOPPED", (), (), reason="DELEGATION_REQUIRED")
         if scope.agent_id in LINE_AGENTS and not scope.purchase_request_line_id:
@@ -95,7 +98,8 @@ class AgentGraph:
             root=RunState(scope, frozenset(allowed_tools)),
             question=text,
             text=text,
-            allowed=frozenset(allowed_delegates),
+            allowed=frozenset(allowed_delegates) | ({handoff} if handoff else set()),
+            handoff=handoff,
             path=(),
         )
         output = await self.graph.ainvoke(
@@ -162,7 +166,12 @@ class AgentGraph:
 
         scope = RunContext.model_validate({**root.scope.model_dump(), "agent_id": name})
         state = replace(root, scope=scope, path=path)
-        step = await self.harness.run_agent(state, turn["text"], instructions=prompt)
+        if turn["handoff"] and not turn["path"]:
+            # Same form as a model proposal, so the role and permission checks below still apply.
+            answer = json.dumps({"delegate_to": turn["handoff"]})
+            step = RunResult(scope, "DONE", (), (), answer=answer, path=path)
+        else:
+            step = await self.harness.run_agent(state, turn["text"], instructions=prompt)
         result = replace(step, scope=root.scope)
         if result.status != "DONE" or not result.answer:
             return Command(goto=END, update={"result": result})
