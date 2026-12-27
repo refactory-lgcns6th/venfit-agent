@@ -71,8 +71,14 @@ class HttpTools:
         if any(Decimal(str(left[k])) <= 0 for k in ("calls", "tokens", "timeSec", "costUsd")):
             raise RunStoppedError("USAGE_LIMIT_REACHED")
 
-    def lookup(self, name):
+    def lookup(self, name, vendor_id=None):
         path, params, description = LOOKUPS[name]
+        # Use only IDs from the displayed local ranking. Never interpolate user text.
+        if vendor_id == "vendor-2":
+            if name == "T-09":
+                path, description = "/vendors/vendor-2/meta", "두 번째 합성 업체의 인증 근거"
+            elif name == "T-08":
+                path = "/erp/suppliers/0000000002/transactions"
 
         @tool(name, description=description, response_format="content_and_artifact")
         async def fetch(runtime: ToolRuntime[RunState]) -> tuple[str, dict | list]:
@@ -94,8 +100,10 @@ class HttpTools:
 
         return fetch
 
-    def tools(self):
-        return [self.lookup(name) for name in LOOKUPS]
+    def tools(self, vendor_id=None):
+        if vendor_id not in {None, "vendor-1", "vendor-2"}:
+            raise ValueError("조회 가능한 합성 업체를 선택하세요.")
+        return [self.lookup(name, vendor_id) for name in LOOKUPS]
 
     async def reserve(self, scope):
         if scope.agent_id != "recommendation" or scope.purchase_request_line_id != "line-10":

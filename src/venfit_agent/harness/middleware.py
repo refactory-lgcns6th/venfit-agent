@@ -8,6 +8,7 @@ from langchain.messages import AIMessage, ToolMessage
 from langchain.tools import BaseTool
 
 from .permissions import PermissionDeniedError, RunStoppedError, ToolPolicy
+from .progress import start_call
 from .state import RunState, ToolArtifact
 
 logger = logging.getLogger(__name__)
@@ -54,6 +55,7 @@ class ExecutionMiddleware(AgentMiddleware):
 
     async def awrap_model_call(self, request: ModelRequest, handler):
         state: RunState = request.runtime.context
+        record = start_call(state, "model", model=request.model)
         try:
             async with self._model_slots:
                 after_tool = isinstance(request.messages[-1], ToolMessage)
@@ -65,11 +67,11 @@ class ExecutionMiddleware(AgentMiddleware):
                 tools = {t.name: t for t in request.tools if t.name in state.allowed}
                 response = await handler(request.override(tools=list(tools.values())))
         except RunStoppedError:
-            state.record("model", "BLOCKED")
+            record("BLOCKED")
             raise
         except StructuredOutputValidationError as exc:
             usage = exc.ai_message.usage_metadata or {}
-            state.record("model", "BLOCKED", usage.get("input_tokens"), usage.get("output_tokens"))
+            record("BLOCKED", usage.get("input_tokens"), usage.get("output_tokens"))
             raise RunStoppedError("VALIDATION_FAILED") from None
         except Exception as exc:
             # The message may contain prompts or credentials, so keep only the type.
@@ -83,12 +85,12 @@ class ExecutionMiddleware(AgentMiddleware):
                     "agent_id": scope.agent_id,
                 },
             )
-            state.record("model", "ERROR")
+            record("ERROR")
             raise CallError("MODEL_ERROR") from None
 
         message = response.result[-1] if response.result else None
         if not isinstance(message, AIMessage):
-            state.record("model", "BLOCKED")
+            record("BLOCKED")
             raise RunStoppedError("VALIDATION_FAILED")
         usage = message.usage_metadata or {}
         tokens = (usage.get("input_tokens"), usage.get("output_tokens"))
@@ -98,9 +100,9 @@ class ExecutionMiddleware(AgentMiddleware):
                 await self.policy.require(state, state.allowed)
             validate_batch(state, message, tools)
         except RunStoppedError:
-            state.record("model", "BLOCKED", *tokens)
+            record("BLOCKED", *tokens)
             raise
-        state.record("model", "OK", *tokens)
+        record("OK", *tokens)
         return response
 
     async def awrap_tool_call(self, request: ToolCallRequest, handler):
@@ -108,23 +110,24 @@ class ExecutionMiddleware(AgentMiddleware):
         name = request.tool_call["name"]
         if name not in state.allowed or request.tool is None or request.tool.return_direct:
             raise PermissionDeniedError("TOOL_NOT_ALLOWED")
+        record = start_call(state, name)
         try:
             await self.policy.require(state, {name})
         except PermissionDeniedError:
-            state.record(name, "BLOCKED")
+            record("BLOCKED")
             raise
         try:
             result = await handler(request)
         except RunStoppedError:
-            state.record(name, "BLOCKED")
+            record("BLOCKED")
             raise
         except Exception:
-            state.record(name, "ERROR")
+            record("ERROR")
             raise CallError("TOOL_ERROR") from None
         if not isinstance(result, ToolMessage) or result.status == "error":
-            state.record(name, "ERROR")
+            record("ERROR")
             raise CallError("TOOL_ERROR")
-        state.record(name, "OK")
+        record("OK")
         if result.artifact is not None:
             state.artifacts.append(ToolArtifact(name, result.artifact))
         return result

@@ -41,6 +41,9 @@ def check_grant(ctx, vendor_id, codes=None):
             fail(404, "NOT_FOUND")
 
 
+INITIAL_RANKING = ("vendor-1", "vendor-2")
+
+
 def seed(ctx):
     for vendor in ctx.all("vendor"):
         key = vendor["vendorId"]
@@ -69,31 +72,32 @@ def seed(ctx):
             ),
         )
     run_id = demo_id("eval/demo")
-    vendor = ctx.require("vendor", "vendor-1")
     ctx.put(
         "evaluation", run_id, {"line": ctx.line, "taskRunId": ctx.run, "trigger": "PR_REGISTERED"}
     )
     ctx.put("latest", "line-10", run_id)
-    ctx.put(
-        "candidate",
-        run_id + "/vendor-1",
-        dict(
-            evalCandidateId=demo_id("candidate/demo"),
-            evalRunId=run_id,
-            vendorId="vendor-1",
-            vendorName=vendor["vendorName"],
-            isExistingSupplier=True,
-            erpTradingStatus="TRADABLE",
-            status="RECOMMENDABLE",
-            rank=1,
-            reason="밸브 취급과 품질 인증을 확인했습니다.",
-            specMatch="VERIFIED",
-            shownRound=1,
-            matchedSpecCount=1,
-            totalSpecCount=1,
-            judgments=[],
-        ),
-    )
+    for rank, key in enumerate(INITIAL_RANKING, 1):
+        vendor = ctx.require("vendor", key)
+        ctx.put(
+            "candidate",
+            run_id + "/" + key,
+            dict(
+                evalCandidateId=demo_id("candidate/demo/" + key),
+                evalRunId=run_id,
+                vendorId=key,
+                vendorName=vendor["vendorName"],
+                isExistingSupplier=True,
+                erpTradingStatus="TRADABLE",
+                status="RECOMMENDABLE",
+                rank=rank,
+                reason="밸브 취급과 품질 인증을 확인했습니다.",
+                specMatch="VERIFIED",
+                shownRound=1,
+                matchedSpecCount=1,
+                totalSpecCount=1,
+                judgments=[],
+            ),
+        )
 
 
 class Resolve(Body):

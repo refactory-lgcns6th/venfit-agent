@@ -1,0 +1,40 @@
+/* 마스코트: 모드별 색 세트(기본 남색 · 라이트 하늘색 · 다크 흰 유리)와 상태 8가지 */
+:root {
+  --m-idle: url(/brand/mascot/default/idle.svg);
+  --m-typing: url(/brand/mascot/default/typing.svg);
+  --m-thinking: url(/brand/mascot/default/thinking.svg);
+  --m-working: url(/brand/mascot/default/working.svg);
+  --m-awaiting-approval: url(/brand/mascot/default/awaiting-approval.svg);
+  --m-completed: url(/brand/mascot/default/completed.svg);
+  --m-needs-review: url(/brand/mascot/default/needs-review.svg);
+  --m-error: url(/brand/mascot/default/error.svg);
+}
+:root[data-theme~="light"] {
+  --m-idle: url(/brand/mascot/light/idle.svg);
+  --m-typing: url(/brand/mascot/light/typing.svg);
+  --m-thinking: url(/brand/mascot/light/thinking.svg);
+  --m-working: url(/brand/mascot/light/working.svg);
+  --m-awaiting-approval: url(/brand/mascot/light/awaiting-approval.svg);
+  --m-completed: url(/brand/mascot/light/completed.svg);
+  --m-needs-review: url(/brand/mascot/light/needs-review.svg);
+  --m-error: url(/brand/mascot/light/error.svg);
+}
+:root[data-theme~="dark"] {
+  --m-idle: url(/brand/mascot/dark/idle.svg);
+  --m-typing: url(/brand/mascot/dark/typing.svg);
+  --m-thinking: url(/brand/mascot/dark/thinking.svg);
+  --m-working: url(/brand/mascot/dark/working.svg);
+  --m-awaiting-approval: url(/brand/mascot/dark/awaiting-approval.svg);
+  --m-completed: url(/brand/mascot/dark/completed.svg);
+  --m-needs-review: url(/brand/mascot/dark/needs-review.svg);
+  --m-error: url(/brand/mascot/dark/error.svg);
+}
+.ai-mark { background: var(--m-idle) center / contain no-repeat; }
+.ai-mark[data-m="typing"] { background-image: var(--m-typing); }
+.ai-mark[data-m="thinking"] { background-image: var(--m-thinking); }
+.ai-mark[data-m="working"] { background-image: var(--m-working); }
+.ai-mark[data-m="awaiting-approval"] { background-image: var(--m-awaiting-approval); }
+.ai-mark[data-m="completed"] { background-image: var(--m-completed); }
+.ai-mark[data-m="needs-review"] { background-image: var(--m-needs-review); }
+.ai-mark[data-m="error"] { background-image: var(--m-error); }
+.msg-ai.working .ai-mark { background-image: var(--m-working); }

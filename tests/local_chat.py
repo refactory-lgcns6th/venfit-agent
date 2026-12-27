@@ -11,8 +11,9 @@ from uuid import uuid4
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse
-from langchain_core.messages import AIMessage, ToolMessage
+from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -25,6 +26,8 @@ from venfit_agent.roles import AGENTS
 from .fakes.backend import FakeBackend, FakePermissions, FakeReservations
 from .fakes.chat import FixedChatModel
 from .fakes.http_tools import LOOKUPS, HttpTools, summary
+from .fakes.lab import install_lab, same_origin
+from .fakes.lab_turn import asks_definition, requester_lookup, requests_write
 from .fakes.metered import metered
 from .fakes.phoenix import local_phoenix
 
@@ -47,12 +50,27 @@ class Question(BaseModel, extra="forbid", str_strip_whitespace=True):
     channel: Literal["BUYER", "REQUESTER"] = "BUYER"
 
 
+DIST = Path(__file__).parent / "chat_ui" / "dist"
+for folder in ("assets", "brand"):
+    app.mount(f"/{folder}", StaticFiles(directory=DIST / folder, check_dir=False))
+
+
 @app.get("/")
 async def index():
-    return FileResponse(
-        Path(__file__).with_suffix(".html"),
-        headers={"X-Frame-Options": "DENY", "Cache-Control": "no-store"},
-    )
+    headers = {
+        "X-Frame-Options": "DENY",
+        "Cache-Control": "no-store",
+        "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'",
+    }
+    if not (DIST / "index.html").is_file():
+        return HTMLResponse(
+            "<meta charset=utf-8><h1>벤핏 채팅 화면 빌드가 필요합니다</h1>"
+            "<p>요청자와 구매 담당자 화면을 준비하려면 저장소에서 다음 명령을 실행한 뒤 새로고침하세요.</p>"
+            "<pre>npm ci --prefix tests/chat_ui\nnpm run build --prefix tests/chat_ui</pre>",
+            headers=headers,
+            status_code=503,
+        )
+    return FileResponse(DIST / "index.html", headers=headers)
 
 
 def delegate(name: str) -> AIMessage:
@@ -83,8 +101,10 @@ def briefing_text(data: dict) -> str:
 
 def buyer_intent(question: str, http=False) -> str:
     text = question.replace(" ", "")
-    if any(word in text for word in ("보내", "발송", "전송", "등록해")):
+    if requests_write(text):
         return "WRITE"
+    if asks_definition(text):
+        return "GENERAL"
     if http:
         if "지난대화" in text or "이전대화" in text:
             return "T-23"
@@ -136,7 +156,7 @@ def mock_reply(messages, *, http=False) -> AIMessage:
 
 def requester_reply(question: str) -> AIMessage:
     text = question.replace(" ", "")
-    if any(word in text for word in ("상태", "조회", "기록", "진행", "이력", "지난")):
+    if requester_lookup(text):
         return AIMessage(
             content="모의 환경에서 요청자 본인의 구매 요청 상태 조회는 아직 지원하지 않습니다."
         )
@@ -147,7 +167,7 @@ def requester_reply(question: str) -> AIMessage:
 
 def buyer_reply(question: str, http=False) -> AIMessage:
     text = question.replace(" ", "")
-    intent = buyer_intent(text, http)
+    intent = buyer_intent(question, http)
     if intent == "WRITE":
         name = "U-054"  # Verify rejection before dispatch. No send tool is registered.
     elif intent == "HISTORY":
@@ -173,8 +193,10 @@ def buyer_reply(question: str, http=False) -> AIMessage:
     return AIMessage(content="", tool_calls=[{"name": name, "args": {}, "id": "demo-call"}])
 
 
-def mock_execution(turn: ChatTurn, model=None, *, backend=None, prompt=PROMPT) -> ChatExecution:
-    # Each test turn starts without prior messages. Only the synthetic line is accessible.
+def mock_execution(
+    turn: ChatTurn, model=None, *, backend=None, prompt=PROMPT, vendor_id=None
+) -> ChatExecution:
+    # Turn permissions are rebuilt even for a restored conversation.
     buyer = turn.channel == "BUYER"
     intent = buyer_intent(turn.text, backend is not None) if buyer else "GENERAL"
     line = intent in {"HISTORY", "LINE_TASK", "T-05", "T-08", "T-09", "T-28"} and bool(
@@ -212,7 +234,7 @@ def mock_execution(turn: ChatTurn, model=None, *, backend=None, prompt=PROMPT) -
         model = FixedChatModel(reply=partial(mock_reply, http=True) if backend else mock_reply)
     harness = ExecutionHarness(
         model,
-        (backend or FakeBackend()).tools(),
+        backend.tools(vendor_id) if backend else FakeBackend().tools(),
         lookup_permissions=permissions,
         system_prompt=prompt,
     )
@@ -247,8 +269,11 @@ app.dependency_overrides[resolve_chat] = resolve_mock_chat
 
 @app.post("/chat")
 async def chat(question: Question, request: Request):
-    if request.headers.get("origin") != str(request.base_url).rstrip("/"):
-        raise HTTPException(403, "로컬 채팅 화면에서 요청해 주세요.")
+    same_origin(request)
+    return await execute(question)
+
+
+async def execute(question, session=None, vendor_id=None):
     model = None
     backend = local_tools()
     if question.mode == "anthropic":
@@ -256,21 +281,33 @@ async def chat(question: Question, request: Request):
         try:
             backend = local_tools() or HttpTools()
             model = metered(local_anthropic_model(), backend.request)
+            if session:
+                model.history = [
+                    (HumanMessage if m["role"] == "user" else AIMessage)(content=m["text"])
+                    for m in session["messages"][:-1]
+                    if m["role"] in {"user", "assistant"} and m["text"]
+                ]
         except ValueError:
             raise HTTPException(
                 503, ".env의 Anthropic 키·모델·한도·단가 설정을 확인해 주세요."
             ) from None
     turn = ChatTurn(
         taskRunId=uuid4().hex,
-        conversationId=uuid4().hex,
+        conversationId=session["id"] if session else uuid4().hex,
         turnId=uuid4().hex,
         channel=question.channel,
         text=question.text,
     )
-    execution = mock_execution(turn, model, backend=backend)
+    execution = mock_execution(turn, model, backend=backend, vendor_id=vendor_id)
     start = time_ns()
     result = await execution.run(turn.text)
     end = time_ns()
+
+    def tokens(key):
+        values = [getattr(c, key) for c in result.calls if c.name == "model"]
+        return sum(values) if values and None not in values else None
+
+    usage = dict(inputTokens=tokens("input_tokens"), outputTokens=tokens("output_tokens"))
     phoenix = local_phoenix()
     trace = "disabled"
     if phoenix:
@@ -285,8 +322,7 @@ async def chat(question: Question, request: Request):
                 tools=[c.name for c in result.calls if c.name != "model"],
                 model=question.mode,
                 latencyMs=round((end - start) / 1e6, 2),
-                inputTokens=sum(c.input_tokens or 0 for c in result.calls),
-                outputTokens=sum(c.output_tokens or 0 for c in result.calls),
+                **usage,
             )
         )
     answer = result.answer
@@ -297,7 +333,9 @@ async def chat(question: Question, request: Request):
                     briefing_text(item.data) + "\nAI 요약을 완료하지 못해 확인된 업무만 표시합니다."
                 )
     return {
+        **usage,
         "phoenix": trace,
+        "phoenixUrl": phoenix.url if phoenix else None,
         "traceId": execution.scope.trace_id,
         "path": result.path,
         "roles": [AGENTS[agent].name for agent in result.path],
@@ -307,3 +345,11 @@ async def chat(question: Question, request: Request):
         "calls": result.calls,
         "artifacts": result.artifacts,
     }
+
+
+async def run_session(session, text, mode, vendor_id=None):
+    question = Question(text=text, channel=session["user"]["role"].upper(), mode=mode)
+    return await execute(question, session, vendor_id)
+
+
+install_lab(app, run_session, lambda: local_tools() is not None)

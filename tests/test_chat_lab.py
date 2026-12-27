@@ -1,0 +1,467 @@
+"""Only synthetic accounts on the loopback app, isolated databases per test."""
+
+import asyncio
+import json
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessage
+
+from venfit_agent.main import app as product
+
+from . import local_chat
+from .fakes import lab, lab_store, metered
+from .fakes.chat import FixedChatModel
+from .fakes.http_tools import HttpTools
+from .fakes.tools.server import create_app
+
+URL = "http://127.0.0.1:8010"
+BUYER = {"X-Venfit-User": "P10031"}
+REQUESTER = {"X-Venfit-User": "M12345"}
+SESSIONS = "/api/sessions"
+
+
+@pytest.fixture
+def api(tmp_path, monkeypatch):
+    monkeypatch.setenv("VENFIT_CHAT_DB", str(tmp_path / "chat.sqlite"))
+    monkeypatch.delenv("VENFIT_LOCAL_PHOENIX", raising=False)
+    monkeypatch.setattr(local_chat, "load_dotenv", lambda *_: pytest.fail("paid"))
+    backend = HttpTools(transport=httpx.ASGITransport(app=create_app(tmp_path / "demo.sqlite")))
+    monkeypatch.setattr(local_chat, "local_tools", lambda: backend)
+    with TestClient(local_chat.app, base_url=URL, headers={"Origin": URL, **BUYER}) as client:
+        yield client
+
+
+def new(api):
+    return SESSIONS + "/" + api.post(SESSIONS).json()["id"]
+
+
+def post(api, path, **body):
+    url, _ = path.rsplit("/", 1)
+    return api.post(path, json={"revision": api.get(url).json()["revision"], **body})
+
+
+def ask(api, url, text):
+    response = post(api, url + "/messages", text=text)
+    assert response.status_code == 200
+    events = [json.loads(line) for line in response.iter_lines()]
+    assert events[-1] == {"type": "done"}
+    assert not any(e["type"] == "error" for e in events)
+    return events
+
+
+def test_local_only_and_account_isolation(api):
+    assert TestClient(product).get("/api/users").status_code == 404
+    assert api.get("/api/users").json()[0]["role"] == "requester"
+    assert api.post(SESSIONS, headers={"Origin": "https://elsewhere.test"}).status_code == 403
+    assert api.get(SESSIONS, headers={"X-Venfit-User": "unknown"}).status_code == 401
+    url = new(api)
+    assert api.get(url, headers=REQUESTER).status_code == 404
+    assert api.get(SESSIONS, headers=REQUESTER).json() == []
+    assert (
+        api.post(
+            url + "/messages", headers=REQUESTER, json={"revision": 0, "text": "안녕하세요"}
+        ).status_code
+        == 404
+    )
+    assert post(api, url + "/messages", text="질문", mode="anthropic").status_code == 400
+    assert post(api, url + "/reset").status_code == 409
+    assert post(api, url + "/sample").status_code == 409
+
+
+def test_live_briefing_and_trace(api):
+    url = new(api)
+    events = ask(api, url, "오늘 할 일 보여줘")
+    progress = [e for e in events if e["type"] == "progress" and e["kind"] == "tool"]
+    assert [(e["name"], e["state"]) for e in progress] == [("T-06", "start"), ("T-06", "end")]
+    assert all("회신" not in str(e) for e in progress)
+    msg = api.get(url).json()["messages"][-1]
+    assert msg["lab"]["partial"] and msg["lab"]["inputTokens"] is None
+    assert "회신 1건" in msg["text"] and "승인" in msg["text"]
+    assert msg["lab"]["phoenix"] == "disabled"
+    assert events.index(progress[0]) < events.index({"type": "message", "message": msg})
+    assert not any(e.get("kind") == "tool" for e in ask(api, url, "안녕하세요"))
+
+
+def test_partial_briefing_stays_visible_when_the_summary_fails(api, monkeypatch):
+    original = local_chat.mock_reply
+
+    def fail_summary(messages, **kwargs):
+        if isinstance(messages[-1], local_chat.ToolMessage):
+            raise TimeoutError
+        return original(messages, **kwargs)
+
+    monkeypatch.setattr(local_chat, "mock_reply", fail_summary)
+    url = new(api)
+    ask(api, url, "오늘 할 일 보여줘")
+    msg = api.get(url).json()["messages"][-1]
+    assert msg["lab"]["reason"] == "MODEL_ERROR" and msg["lab"]["partial"]
+    assert "회신 1건" in msg["text"] and "승인" in msg["text"]
+
+
+def test_reference_survives_reopen_and_uses_original_order(api):
+    url = new(api)
+    ask(api, url, "10번 품목 기록 보여줘")
+    assert "밸브" in api.get(url).json()["messages"][-1]["text"]
+    ask(api, url, "그 품목의 업체 추천해줘")
+    session = api.get(url).json()
+    card = session["messages"][-1]["cards"][0]
+    second = card["rows"][1]["name"]
+    assert card["rows"][1]["code"] == "vendor-2"
+    other = new(api)
+    ask(api, other, "그중 두 번째 업체는 어때?")
+    assert second not in api.get(other).text
+    assert api.get(url).json() == session
+    ask(api, url, "그중 두 번째 업체는 어때?")
+    msg = api.get(url).json()["messages"][-1]
+    assert second in msg["text"] and card["rows"][0]["name"] not in msg["text"]
+    assert msg["lab"]["calls"][1]["name"] == "T-28"
+    ask(api, url, "그 업체는 어때?")
+    assert second in api.get(url).json()["messages"][-1]["text"]
+    paths = []
+    request = local_chat.local_tools().request
+
+    async def spy(method, path, **kwargs):
+        paths.append(path)
+        return await request(method, path, **kwargs)
+
+    local_chat.local_tools().request = spy
+    ask(api, url, "그 업체의 인증은?")
+    assert "/vendors/vendor-2/meta" in paths
+    assert second in api.get(url).json()["messages"][-1]["text"]
+    ask(api, url, "20번 품목 기록은?")
+    assert "밸브" not in api.get(url).json()["messages"][-1]["text"]
+
+
+def test_named_and_implicit_vendor_followups_use_the_selected_supplier(api, monkeypatch):
+    url = new(api)
+    ask(api, url, "10번 품목 저장된 추천")
+    ask(api, url, "그중 두 번째 업체는 어때?")
+    backend = local_chat.local_tools()
+    paths = []
+    request = backend.request
+
+    async def spy(method, path, **kwargs):
+        paths.append(path)
+        return await request(method, path, **kwargs)
+
+    monkeypatch.setattr(backend, "request", spy)
+    for query, expected in (
+        ("거래 실적은?", "/erp/suppliers/0000000002/transactions"),
+        ("가온정밀의 인증은?", "/vendors/vendor-1/meta"),
+        ("나래기공 거래 실적은?", "/erp/suppliers/0000000002/transactions"),
+        ("나래기공 업체 인증은?", "/vendors/vendor-2/meta"),
+        ("나래기공 견적 검토용 거래 실적은?", "/erp/suppliers/0000000002/transactions"),
+        ("나래기공 견적 확인 전에 업체 인증은?", "/vendors/vendor-2/meta"),
+        ("나래기공 인증이 뭐야?", "/vendors/vendor-2/meta"),
+        ("그 업체 인증이 뭐야?", "/vendors/vendor-2/meta"),
+        ("나래기공의 거래 실적이 무엇인가요?", "/erp/suppliers/0000000002/transactions"),
+    ):
+        paths.clear()
+        ask(api, url, query)
+        assert paths[-1:] == [expected]
+
+
+def test_definition_or_unresolved_vendor_does_not_reuse_the_last_vendor(api):
+    url = new(api)
+    ask(api, url, "10번 품목 저장된 추천")
+    ask(api, url, "그중 두 번째 업체는 어때?")
+    for question in (
+        "ISO 인증이 뭐야?",
+        "인증이 무슨 뜻이야?",
+        "거래 실적이란 무엇인가요?",
+        "다른 업체의 거래 실적은?",
+    ):
+        events = ask(api, url, question)
+        assert not any(e.get("kind") == "tool" for e in events), question
+    assert api.get(url).json()["messages"][-1]["mascot"] == "needs-review"
+
+
+@pytest.mark.parametrize(
+    ("question", "tool"),
+    [("PR-0001 10번 품목 상태", "T-05"), ("ITEM-001 10행 기록", "T-26")],
+)
+def test_item_or_pr_code_and_line_number_remain_separate(api, question, tool):
+    events = ask(api, new(api), question)
+    assert [e["name"] for e in events if e.get("kind") == "tool" and e["state"] == "end"] == [tool]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "첫 번째 업체 나래기공 인증",
+        "가온정밀과 나래기공 거래 실적",
+        "다온이엔지 거래 실적",
+        "볼트 기록",
+        "PR-0002 상태는?",
+        "PR-0002 추천해줘",
+        "ITEM-002의 거래 실적은?",
+        "PR-0001과 PR-0002 비교",
+        "line-20의 상태는?",
+    ],
+)
+def test_conflicting_or_out_of_scope_followups_do_not_query_the_default(api, query):
+    url = new(api)
+    ask(api, url, "10번 품목 저장된 추천")
+    assert not any(e.get("kind") == "tool" for e in ask(api, url, query))
+    assert api.get(url).json()["messages"][-1]["mascot"] == "needs-review"
+
+
+@pytest.mark.parametrize(
+    ("text", "name"),
+    [
+        ("10번 품목의 견적 요청 기록 보여줘", "T-26"),
+        ("10번 품목 견적 요청 상태 보여줘", "T-05"),
+        ("10번 품목 지난 협상 기록 보여줘", "T-26"),
+    ],
+)
+def test_completed_lookup_is_not_replaced_by_sample_instructions(api, text, name):
+    url = new(api)
+    ask(api, url, text)
+    session = api.get(url).json()
+    last = session["messages"][-1]
+    assert last["lab"]["calls"][1]["name"] == name
+    assert "밸브" in last["text"] and not session["canSample"]
+
+
+def test_requester_status_chip_cannot_start_a_new_purchase(api):
+    api.headers.update(REQUESTER)
+    url = new(api)
+    ask(api, url, "내 구매 요청 상태 조회")
+    assert not api.get(url).json()["canSample"]
+    assert post(api, url + "/sample").status_code == 409
+
+
+def test_fork_is_opt_in_and_reset_rejects_late_result(api):
+    url = new(api)
+    ask(api, url, "견적 메일 보내줘")
+    assert not api.get(url).json()["canSample"]
+    ask(api, url, "견적 요청 준비해줘")
+    original = api.get(url).json()
+    assert original["canSample"] and not original["sample"]
+    sample = post(api, url + "/sample").json()
+    other = post(api, url + "/sample").json()
+    assert sample["sample"] and sample["id"] != other["id"]
+    path = SESSIONS + "/" + sample["id"]
+    ask(api, path, "현재 진행 상황")
+    rev = api.get(path).json()["revision"]
+    reset = post(api, path + "/reset").json()
+    assert reset["messages"] == sample["messages"] and reset["revision"] > rev
+    assert (
+        api.post(path + "/messages", json={"text": "늦은 입력", "revision": rev}).status_code == 409
+    )
+    assert api.get(url).json() == original and api.get(SESSIONS + "/" + other["id"]).json() == other
+
+
+def test_saved_trace_records_blocked_and_failed_steps(api):
+    url = new(api)
+    ask(api, url, "견적 메일 보내줘")
+    assert api.get(url).json()["messages"][-1]["trace"][-1]["state"] == "blocked"
+    local_chat.local_tools().scenario = "unavailable"
+    ask(api, url, "오늘 할 일 보여줘")
+    trace = api.get(url).json()["messages"][-1]["trace"]
+    assert [step["state"] for step in trace] == ["end", "error"]
+
+
+def test_error_and_revocation_do_not_enable_samples(api, monkeypatch):
+    url = new(api)
+    for scenario in ("revoked", "unavailable"):
+        local_chat.local_tools().scenario = scenario
+        ask(api, url, "오늘 할 일 보여줘")
+        session = api.get(url).json()
+        assert not session["canSample"]
+        last = session["messages"][-1]
+        assert last["lab"]["status"] != "DONE" and not last["cards"]
+        assert "회신 1건" not in last["text"]
+
+
+def test_live_tool_starts_before_response(api, monkeypatch):
+    async def test():
+        url = new(api)
+        session = lab_store.get(lab_store.USERS[1], url.split("/")[-1])
+        release = asyncio.Event()
+        request = local_chat.local_tools().request
+
+        async def slow(method, path, **kwargs):
+            if path == "/briefing":
+                await release.wait()
+            return await request(method, path, **kwargs)
+
+        monkeypatch.setattr(local_chat.local_tools(), "request", slow)
+        stream = lab.answer(
+            session, lab.Send(revision=0, text="오늘 할 일"), local_chat.run_session, True
+        )
+        async with asyncio.timeout(4):
+            async for data in stream:
+                e = json.loads(data)
+                if e.get("name") == "T-06" and e["state"] == "start":
+                    assert not api.get(url).json()["messages"]
+                    release.set()
+                    break
+            assert release.is_set()
+            assert [json.loads(line) async for line in stream][-1] == {"type": "done"}
+
+    asyncio.run(test())
+
+
+def test_sample_restores_mail_per_vendor_and_rejects_duplicates(api, monkeypatch):
+    original = new(api)
+    ask(api, original, "견적 요청 준비해줘")
+    fork = post(api, original + "/sample").json()
+    url = SESSIONS + "/" + fork["id"]
+
+    def forbidden():
+        pytest.fail("sample used tools")
+
+    monkeypatch.setattr(local_chat, "local_tools", forbidden)
+    card = fork["messages"][-1]["cards"][0]
+
+    def click(c, action, **payload):
+        return post(api, url + "/act", cardId=c["id"], action=action, payload=payload)
+
+    assert click(card, "rfq", selected=["vendor-1", "vendor-2"]).is_success
+    for mail in api.get(url).json()["messages"][-1]["cards"]:
+        assert click(mail, "approve", version=mail["version"]).is_success
+        assert click(mail, "approve", version=mail["version"]).status_code == 409
+    saved = api.get(url).json()
+    assert len(saved["targets"]) == 2 and all("reply" not in t for t in saved["targets"])
+    raw = "  합성 견적입니다.\n  보내주신 도면 확인했습니다.  "
+    body = dict(targetId=saved["targets"][0]["id"], subject="예시", body=raw)
+    assert post(api, url + "/reply", **body).is_success
+    assert post(api, url + "/reply", **body).status_code == 409
+    with TestClient(local_chat.app, base_url=URL, headers={"Origin": URL, **BUYER}) as again:
+        saved = again.get(url).json()
+        assert saved["targets"][0]["reply"]["body"] == raw and "reply" not in saved["targets"][1]
+        assert "대기 1건" in again.get("/api/home").json()["items"][0]["sub"]
+        ask(again, url, "회신 상황 알려줘")
+        assert "대기 1건" in again.get(url).json()["messages"][-1]["text"]
+    assert not api.get(original).json()["targets"]
+    assert api.get(url).json()["canSample"]
+    branch = post(api, url + "/sample").json()
+    assert not branch["canSample"] and branch["id"] != fork["id"]
+    assert branch["targets"][0]["reply"]["body"] == raw
+    assert branch["targets"][0]["sampleQuote"]["unitPrice"] == 10000
+    assert "sampleQuote" not in api.get(url).json()["targets"][0]
+    nested = SESSIONS + "/" + branch["id"]
+    assert post(
+        api,
+        nested + "/reply",
+        targetId=branch["targets"][1]["id"],
+        subject="직접 작성",
+        body="합성 회신",
+    ).is_success
+    restored = post(api, nested + "/reset").json()
+    assert restored["targets"] == branch["targets"]
+    assert restored["messages"] == branch["messages"]
+    assert "reply" not in restored["targets"][1]
+    assert post(api, url + "/reset").json()["targets"] == []
+
+
+def test_access_revoked_on_restoration_and_late_answer_cannot_undo_reset(api, monkeypatch):
+    url = new(api)
+    ask(api, url, "견적 요청 준비해줘")
+    fork = post(api, url + "/sample").json()
+    sample = SESSIONS + "/" + fork["id"]
+    stale = lab_store.get(lab_store.USERS[1], fork["id"])
+    assert post(api, sample + "/reset").is_success
+    stale["messages"].append({"text": "obsolete"})
+    with pytest.raises(lab.HTTPException) as conflict:
+        lab_store.save(stale)
+    assert conflict.value.status_code == 409
+    assert "obsolete" not in api.get(sample).text
+    monkeypatch.setattr(lab_store, "permitted", lambda user, line: not line)
+    assert api.get(sample).status_code == 403
+    assert fork["id"] not in api.get(SESSIONS).text
+    assert api.post(sample + "/reset", json={"revision": 1}).status_code == 403
+    assert post(api, url + "/sample").status_code == 403
+
+
+def test_requester_approval_only_from_card(api):
+    api.headers.update(REQUESTER)
+    url = new(api)
+    ask(api, url, "볼트 10개 구매 요청")
+    fork = post(api, url + "/sample").json()
+    sample = SESSIONS + "/" + fork["id"]
+    card = fork["messages"][-1]["cards"][0]
+    ask(api, sample, "승인해줘")
+    assert not api.get(sample).json()["work"]
+    assert post(api, sample + "/act", cardId=card["id"], action="register").is_success
+    assert len(api.get(sample).json()["work"]) == 1
+    assert post(api, sample + "/act", cardId=card["id"], action="register").status_code == 409
+    assert not api.get(url).json()["work"]
+
+
+def test_offline_request_cannot_turn_denial_into_sample(api, monkeypatch):
+    monkeypatch.setattr(local_chat, "local_tools", lambda: None)
+    url = new(api)
+    ask(api, url, "10번 품목 저장된 추천 업체한테 메일 보내줘")
+    s = api.get(url).json()
+    assert not s["canSample"] and s["messages"][-1]["lab"]["status"] == "STOPPED"
+    ask(api, url, "10번 품목 저장된 추천")
+    assert api.get(url).json()["canSample"]
+
+
+def test_saved_line_stays_protected_after_invalid_reference(api, monkeypatch):
+    url = new(api)
+    ask(api, url, "10번 품목 기록")
+    ask(api, url, "20번 품목 상태")
+    monkeypatch.setattr(lab_store, "permitted", lambda user, line: not line)
+    assert api.get(url).status_code == 403
+
+
+def test_close_before_stream_does_not_lock_chat(api, monkeypatch):
+    from starlette.responses import StreamingResponse
+
+    url = new(api)
+
+    async def disconnected(*args):
+        raise OSError("test disconnect")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(StreamingResponse, "__call__", disconnected)
+        with pytest.raises(OSError):
+            post(api, url + "/messages", text="오늘 할 일")
+    ask(api, url, "오늘 할 일")
+
+
+def test_metadata_has_one_live_reservation(api):
+    url = new(api)
+    events = ask(api, url, "10번 품목 업체 추천해줘")
+    assert [e["state"] for e in events if e.get("name") == "T-10"] == ["start", "end"]
+
+
+def test_only_confirmed_turn_passes_its_own_history_to_metered_model(api, monkeypatch, tmp_path):
+    first = new(api)
+    ask(api, first, "앞선 합성 질문")
+    other = new(api)
+    ask(api, other, "별개 대화")
+    seen = []
+
+    def respond(messages):
+        seen.append([(m.type, m.text) for m in messages])
+        return AIMessage(
+            content="합성 답변",
+            usage_metadata={"input_tokens": 5, "output_tokens": 2, "total_tokens": 7},
+        )
+
+    monkeypatch.setattr(local_chat, "load_dotenv", lambda *_: None)
+    monkeypatch.setattr(local_chat, "local_anthropic_model", lambda: FixedChatModel(reply=respond))
+    monkeypatch.setattr(metered, "LEDGER", tmp_path / "paid.sqlite")
+    monkeypatch.setenv("LLM_MODEL_DEFAULT", "fake")
+    for name, value in {
+        "MAX_CALLS": "1",
+        "MAX_TOKENS": "100000",
+        "MAX_USD": "1",
+        "INPUT_USD_PER_M": "1",
+        "OUTPUT_USD_PER_M": "5",
+    }.items():
+        monkeypatch.setenv("VENFIT_" + name, value)
+    r = post(api, first + "/messages", text="후속 질문", mode="anthropic", confirmed=True)
+    assert r.is_success and len(seen) == 1
+    assert [text for kind, text in seen[0] if kind == "human"] == ["앞선 합성 질문", "후속 질문"]
+    assert any(kind == "ai" for kind, text in seen[0]) and "별개 대화" not in str(seen)
+    result = api.get(first).json()["messages"][-1]
+    assert result["lab"]["inputTokens"] == 5 and result["lab"]["outputTokens"] == 2
+    assert post(api, first + "/messages", text="다음", mode="anthropic").status_code == 400
+    assert len(seen) == 1

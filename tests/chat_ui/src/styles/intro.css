@@ -1,0 +1,62 @@
+/* 마스코트 인트로: 팀원 venfit-mascot-intro.html 기준, 배경·마스코트 색만 모드별 */
+.intro {
+  --intro-bg: #F5F6FA; --intro-glow: #E6E8FB; --intro-halo: #E4E7FB;
+  --intro-s1: #8589F3; --intro-s2: #5E64DA; --intro-s3: #3434AC; --intro-ink: #292B82;
+  --intro-snow: #FFFFFF; --intro-snow-edge: rgba(52, 52, 172, 0.55);
+  position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; pointer-events: none;
+}
+.intro-bg {
+  position: absolute; inset: 0; overflow: hidden;
+  background: radial-gradient(ellipse at 50% 35%, var(--intro-glow) 0%, transparent 57%), var(--intro-bg);
+}
+.intro-bg i {
+  position: absolute; top: -12px; left: var(--x); width: var(--s); height: var(--s); border-radius: 50%;
+  background: var(--intro-snow); box-shadow: 0 0 4px var(--intro-snow-edge); opacity: var(--o);
+  animation: intro-fall var(--d) linear var(--delay) infinite;
+}
+@keyframes intro-fall { to { transform: translate(var(--drift), calc(100vh + 24px)); } }
+/* 떠날 때: 배경·눈·로고는 흐려지고, 마스코트만 남아 자리로 날아감 */
+.intro-bg, .intro-brand, .intro-mascot svg > g { transition: opacity 600ms ease; }
+.intro.leaving .intro-bg, .intro.leaving .intro-brand { opacity: 0; }
+.intro.leaving .intro-mascot svg > g { opacity: 0; transition-duration: 400ms; }
+.intro.leaving .intro-mascot::before { display: none; }
+/* 서비스 화면: 인트로 동안 숨겼다가 가운데서 스르륵 커지며 나타남 */
+[data-intro="hold"] #root > :not(.intro) { opacity: 0; }
+[data-intro="enter"] #root > :not(.intro) { transform-origin: 50% 45%; animation: app-enter 750ms cubic-bezier(.2, .7, .2, 1) both; }
+@keyframes app-enter { from { opacity: 0; transform: scale(.94); filter: blur(8px); } to { opacity: 1; transform: none; filter: none; } }
+[data-theme~="light"] .intro {
+  --intro-bg: #EAF0F8; --intro-glow: #DDF1FB; --intro-halo: #DFE8F6;
+  --intro-s1: #8FE1FE; --intro-s2: #2AB3E9; --intro-s3: #147FAE; --intro-ink: #14759D;
+  --intro-snow-edge: rgba(20, 117, 157, 0.55);
+}
+[data-theme~="dark"] .intro {
+  --intro-bg: #17181B; --intro-glow: #23262E; --intro-halo: rgba(134, 168, 236, 0.14);
+  --intro-s1: #F6F6F8; --intro-s2: #E5E6EB; --intro-s3: #BABDC7; --intro-ink: #ECECEE;
+  --intro-snow-edge: transparent;
+}
+.intro-stage { position: relative; display: grid; justify-items: center; }
+.intro-mascot { position: relative; isolation: isolate; width: min(48vw, 33svh, 290px); animation: intro-pop 880ms both; }
+.intro-mascot::before {
+  content: ""; position: absolute; inset: 0; z-index: -1;
+  background: radial-gradient(closest-side at 46% 44%, var(--intro-halo), transparent);
+  transform-origin: 46% 44%; opacity: 0; animation: intro-glow 880ms ease-out both;
+}
+.intro svg { display: block; width: 100%; height: auto; }
+.intro-mascot svg { overflow: visible; }
+.intro-brand { width: clamp(120px, 17vw, 206px); margin-top: clamp(-25px, -3svh, -12px); }
+.intro .wink-eye { transform-box: fill-box; transform-origin: center; animation: intro-wink 300ms ease-in-out 515ms both; }
+.intro .trace { fill: none; stroke: white; stroke-width: 6.5; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 1 2; }
+.intro .trace-main { animation: intro-draw 430ms cubic-bezier(.3, .15, .25, 1) 220ms both; }
+.intro .trace-bar { animation: intro-draw 165ms ease-out 490ms both; }
+.intro .wordmark { animation: intro-complete 225ms cubic-bezier(.2, .7, .3, 1) 655ms both; }
+@keyframes intro-glow { 0% { opacity: 0; transform: scale(.3); } 54% { opacity: 1; } 100% { opacity: 0; transform: scale(1.35); } }
+@keyframes intro-pop {
+  0% { opacity: 0; transform: translateY(20px) scale(.3); animation-timing-function: cubic-bezier(.2, .7, .28, 1); }
+  24% { opacity: 1; }
+  54% { transform: translateY(-2%) rotate(-3deg) scale(1.075); }
+  76% { transform: translateY(1%) rotate(1deg) scale(.985); }
+  100% { opacity: 1; transform: none; }
+}
+@keyframes intro-wink { 0%, 100% { transform: scaleY(1); } 40%, 59% { transform: scaleY(.16); } }
+@keyframes intro-draw { from { stroke-dashoffset: 1.15; } to { stroke-dashoffset: 0; } }
+@keyframes intro-complete { from { opacity: 0; transform: translateX(-3px); } to { opacity: 1; transform: translateX(0); } }

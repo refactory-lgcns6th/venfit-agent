@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, StringConstraints
 from .harness import ExecutionHarness, RunContext, RunResult
 from .harness.middleware import MAX_TOOL_CALLS, CallError
 from .harness.permissions import PermissionDeniedError, RunStoppedError
+from .harness.progress import start_call
 from .harness.state import RunState
 from .roles import AGENTS, AgentId
 
@@ -107,27 +108,28 @@ class AgentGraph:
             raise RunStoppedError("DELEGATION_NOT_ALLOWED")
         if len(state.call_ids) >= MAX_TOOL_CALLS:
             raise RunStoppedError("TOOL_CALL_LIMIT")
+        record = start_call(state, "T-10")
         try:
             await self.harness.policy.require(state, {"T-10"})
         except PermissionDeniedError:
-            state.record("T-10", "BLOCKED")
+            record("BLOCKED")
             raise
         state.call_ids.add(uuid4().hex)
         try:
             grant = await self.reserve_metadata(state.scope)
         except RunStoppedError:
-            state.record("T-10", "BLOCKED")
+            record("BLOCKED")
             raise
         except Exception:
-            state.record("T-10", "ERROR")
+            record("ERROR")
             raise CallError("TOOL_ERROR") from None
         if grant is None:
-            state.record("T-10", "BLOCKED")
+            record("BLOCKED")
             raise RunStoppedError("METADATA_NOT_RESERVED")
         if not isinstance(grant, MetadataGrant) or not grant.scope.same_run(state.scope):
-            state.record("T-10", "BLOCKED")
+            record("BLOCKED")
             raise RunStoppedError("METADATA_SCOPE_MISMATCH")
-        state.record("T-10", "OK")
+        record("OK")
         return grant.model_dump_json(include={"targets"})
 
     async def _handoff(self, state: RunState, target: AgentId, task: str) -> Command:
