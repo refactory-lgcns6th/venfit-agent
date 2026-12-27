@@ -22,7 +22,12 @@ def client(monkeypatch):
 
 
 def test_only_local_app_serves_chat(client):
-    assert "구매 담당자" in client.get("/").text
+    page = client.get("/")
+    if (local_chat.DIST / "index.html").is_file():
+        assert page.status_code == 200 and 'id="root"' in page.text
+        assert client.get("/brand/logo/venfit-favicon-32.svg").is_success
+    else:
+        assert page.status_code == 503 and "npm run build" in page.text
     with TestClient(service) as product:
         assert product.get("/").status_code == 404
         assert product.post("/chat").status_code == 404
