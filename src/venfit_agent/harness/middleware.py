@@ -1,12 +1,16 @@
 import asyncio
 import json
+import logging
 
 from langchain.agents.middleware import AgentMiddleware, ModelRequest, ToolCallRequest
+from langchain.agents.structured_output import StructuredOutputValidationError
 from langchain.messages import AIMessage, ToolMessage
 from langchain.tools import BaseTool
 
 from .permissions import PermissionDeniedError, RunStoppedError, ToolPolicy
 from .state import RunState, ToolArtifact
+
+logger = logging.getLogger(__name__)
 
 MAX_TOOL_CALLS = 12
 MAX_IDENTICAL_CALLS = 3
@@ -63,7 +67,13 @@ class ExecutionMiddleware(AgentMiddleware):
         except RunStoppedError:
             state.record("model", "BLOCKED")
             raise
-        except Exception:
+        except StructuredOutputValidationError as exc:
+            usage = exc.ai_message.usage_metadata or {}
+            state.record("model", "BLOCKED", usage.get("input_tokens"), usage.get("output_tokens"))
+            raise RunStoppedError("VALIDATION_FAILED") from None
+        except Exception as exc:
+            # The message may contain prompts or credentials, so keep only the type.
+            logger.warning("model call failed: %s", type(exc).__name__)
             state.record("model", "ERROR")
             raise CallError("MODEL_ERROR") from None
 

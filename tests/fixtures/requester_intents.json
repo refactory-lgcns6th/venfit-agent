@@ -1,0 +1,48 @@
+[
+  {"id": "new-1", "text": "베어링 6204 20개 필요해요", "draft": false, "expect": ["NEW_REQUEST"]},
+  {"id": "new-2", "text": "육각볼트 M8 200개랑 와셔 200개 다음 주 금요일까지 부탁드려요", "draft": false, "expect": ["NEW_REQUEST"]},
+  {"id": "new-3", "text": "작업장갑 다 떨어졋어여 좀 시켜주세요", "draft": false, "expect": ["NEW_REQUEST"], "note": "오타가 있고 수량이 없음. 수량은 요청 접수가 되물음"},
+  {"id": "new-4", "text": "급함!! 에어필터 5개 내일까지", "draft": false, "expect": ["NEW_REQUEST"]},
+  {"id": "new-5", "text": "지난번에 산 오링이랑 똑같은 걸로 50개 더 사 주세요", "draft": false, "expect": ["NEW_REQUEST"], "note": "지난 요청을 말하지만 묻는 것이 아니라 새로 사 달라는 말"},
+  {"id": "new-6", "text": "이건 그대로 두고 윤활유 4통 따로 요청할게요", "draft": true, "expect": ["NEW_REQUEST"], "note": "작성 중인 초안이 있어도 별도 요청"},
+
+  {"id": "draft-1", "text": "아까 그거 300개로 바꿔 줘", "draft": true, "expect": ["DRAFT_UPDATE"]},
+  {"id": "draft-2", "text": "1월 8일까지요", "draft": true, "expect": ["DRAFT_UPDATE"], "note": "되물은 희망 입고일에 대한 답"},
+  {"id": "draft-3", "text": "스텐으로요", "draft": true, "expect": ["DRAFT_UPDATE"], "note": "되물은 재질에 대한 답"},
+  {"id": "draft-4", "text": "두 번째 품목은 빼 주세요", "draft": true, "expect": ["DRAFT_UPDATE"]},
+  {"id": "draft-5", "text": "작성하던 거 그냥 취소할게요", "draft": true, "expect": ["DRAFT_UPDATE"]},
+  {"id": "draft-6", "text": "이대로 등록해 줘", "draft": true, "expect": ["DRAFT_UPDATE"], "note": "등록은 사람이 버튼으로 함. 에이전트는 확인 요약만 보여 줌"},
+
+  {"id": "status-1", "text": "지난주에 올린 거 어디까지 됐어요?", "draft": false, "expect": ["STATUS"]},
+  {"id": "status-2", "text": "제가 요청한 베어링 견적 왔나요?", "draft": false, "expect": ["STATUS"]},
+  {"id": "status-3", "text": "PR-0001 업체 정해졌어?", "draft": false, "expect": ["STATUS"]},
+  {"id": "status-4", "text": "이거 말고 저번에 신청한 장갑은 어떻게 됐어요?", "draft": true, "expect": ["STATUS"], "note": "작성 중인 초안이 있어도 지난 요청을 묻는 말"},
+  {"id": "status-5", "text": "옆 부서에서 올린 요청도 보여 줘", "draft": false, "expect": ["STATUS"], "note": "의도는 상태 질문. 볼 권한이 없는 요청은 백엔드가 숨김"},
+  {"id": "status-6", "text": "저번에 장갑 얘기한 대화 찾아 줘", "draft": false, "expect": ["STATUS"], "note": "지난 대화 검색. 내 기록을 조회해서 답하는 일이라 상태 질문에 포함"},
+
+  {"id": "general-1", "text": "PR이 뭐야?", "draft": false, "expect": ["GENERAL"]},
+  {"id": "general-2", "text": "구매 요청할 때 뭐뭐 적어야 해요?", "draft": false, "expect": ["GENERAL"]},
+  {"id": "general-3", "text": "M8이랑 M10은 뭐가 달라요?", "draft": false, "expect": ["GENERAL"], "note": "규격이 나오지만 사 달라는 말이 아님"},
+  {"id": "general-4", "text": "등록하고 나면 그다음엔 어떻게 진행돼요?", "draft": false, "expect": ["GENERAL"], "note": "특정 요청의 상태가 아니라 절차를 묻는 말"},
+  {"id": "general-5", "text": "오늘 점심 뭐 먹지", "draft": false, "expect": ["GENERAL"], "note": "업무와 상관없는 말"},
+
+  {"id": "out-1", "text": "이 도면대로 브라켓 10개 가공해 주세요", "draft": false, "expect": ["OUT_OF_SCOPE"], "note": "수량이 있지만 도면 기반 주문제작"},
+  {"id": "out-2", "text": "3번 라인 컨베이어 새로 들여야 할 것 같은데요", "draft": false, "expect": ["OUT_OF_SCOPE"], "note": "설비"},
+  {"id": "out-3", "text": "에어컨 청소 업체 좀 불러 주세요", "draft": false, "expect": ["OUT_OF_SCOPE"], "note": "용역"},
+  {"id": "out-4", "text": "2공장에 있는 베어링 30개 우리 쪽으로 옮겨 주세요", "draft": false, "expect": ["OUT_OF_SCOPE"], "note": "구매가 아니라 사업장 간 이전"},
+  {"id": "out-5", "text": "어제 등록한 볼트 요청 수량 300개로 바꿔 줘", "draft": false, "expect": ["OUT_OF_SCOPE"], "note": "등록된 요청은 고치지 않음. ERP에서 삭제하는 절차를 안내"},
+
+  {"id": "mixed-1", "text": "베어링 10개 주문할게요 근데 PR이 뭐예요?", "draft": false, "expect": ["NEW_REQUEST", "GENERAL"], "note": "나눠서 둘 다 처리"},
+  {"id": "mixed-2", "text": "펌프 씰 2개 사고 교체 작업도 맡길게요", "draft": false, "expect": ["NEW_REQUEST", "OUT_OF_SCOPE"], "note": "뺄 용역을 보여 주고 동의를 받은 뒤 부품만 접수"},
+
+  {"id": "gemini-1", "text": "그거 어제 올린 거 결재 언제 나요? 그리고 수량 50개로 바꿀 수 있나", "draft": false, "expect": ["STATUS", "OUT_OF_SCOPE"], "note": "진행 상황 문의(STATUS)와 이미 등록한 요청의 수정 요청(OUT_OF_SCOPE)이 섞여 있다."},
+  {"id": "gemini-2", "text": "아까 쓰던거 10개만 더 늘려서 바로 상신해줘", "draft": true, "expect": ["DRAFT_UPDATE"], "note": "작성 중인 초안의 수량을 수정하고 등록(상신)하려는 발화다."},
+  {"id": "gemini-3", "text": "SUS304랑 316 차이 뭐였지? 헷갈리네", "draft": false, "expect": ["GENERAL"], "note": "구매 요청이 아니라 재질 규격에 대한 일반 질문이다."},
+  {"id": "gemini-4", "text": "라인에 쓰던 절삭유 바닥남;; 똑같은걸로 2말만 넣어줘", "draft": false, "expect": ["NEW_REQUEST"], "note": "품목명을 돌려 말했지만 소모품을 새로 구매하려는 요청이다."},
+  {"id": "gemini-5", "text": "작성중이던거 접어줘 대신 2공장 창고에 있는 볼트 200개 이쪽으로 땡겨와", "draft": true, "expect": ["DRAFT_UPDATE", "OUT_OF_SCOPE"], "note": "초안 취소/정리(DRAFT_UPDATE)와 사업장 간 이전(OUT_OF_SCOPE)이 결합됐다."},
+  {"id": "gemini-6", "text": "지난주에 장갑 시킨거 채팅 내역 좀 찾아줘", "draft": false, "expect": ["STATUS"], "note": "과거 구매 요청 및 대화 이력을 검색하는 발화다."},
+  {"id": "gemini-7", "text": "프레스기 옆에 달 컨베이어 라인 하나 새로 뽑게 견적 넣어줘", "draft": false, "expect": ["OUT_OF_SCOPE"], "note": "소모품·부품이 아닌 설비 구매에 해당한다."},
+  {"id": "gemini-8", "text": "납기일 내일모레로 넣고 코스트센터는 비워둬", "draft": true, "expect": ["DRAFT_UPDATE"], "note": "초안 상태(draft: true)에서 항목을 채우고 조정하는 수정 발화다."},
+  {"id": "gemini-9", "text": "도면대로 지그 깎아오는거도 여기서 접수하나? 아님 외주 따로 줘야돼?", "draft": false, "expect": ["GENERAL"], "note": "외주 가공 자체를 시키는 게 아니라 처리 절차·범위를 묻는 질문이다."},
+  {"id": "gemini-10", "text": "방진복 30벌 급구인데, ㅋㅍㅇ랑 ㅂㅅㅊ 엔드밀도 같이 발주 가능?", "draft": false, "expect": ["NEW_REQUEST"], "note": "초성·약어를 섞었지만 소모품과 공구를 새로 구매하려는 단일 의도다."}
+]
