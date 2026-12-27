@@ -15,8 +15,8 @@ class JsonFormatter(logging.Formatter):
         if record.exc_info and record.exc_info[0]:
             # Exception text and tracebacks may contain prompts or credentials.
             kind, _, tb = record.exc_info
-            frame = traceback.extract_tb(tb)[-1:]
-            msg += f": {kind.__name__}" + "".join(f" ({f.filename}:{f.lineno})" for f in frame)
+            frames = " > ".join(f"{f.filename}:{f.lineno}" for f in traceback.extract_tb(tb))
+            msg += f": {kind.__name__} ({frames})"
         line = {
             "ts": datetime.fromtimestamp(record.created, UTC).isoformat(timespec="milliseconds"),
             "level": record.levelname,

@@ -4,6 +4,7 @@ import logging
 import os
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -70,6 +71,17 @@ def test_uvicorn_lines_use_the_same_format_and_hide_exception_text(logs):
     assert list(error) == FIELDS and "synthetic" not in json.dumps(error)
     assert error["msg"].startswith("Exception in ASGI application: ValueError (")
     assert list(access) == [*FIELDS, "status"] and access["status"] == 200
+
+
+def test_library_error_keeps_the_calling_line_without_the_error_text(logs):
+    setup_logging()
+    try:
+        datetime.strptime("synthetic prompt text", "%Y")
+    except ValueError:
+        logging.getLogger("uvicorn.error").exception("Exception in ASGI application")
+    [line] = logs()
+    assert f"{__file__}:" in line["msg"] and "_strptime.py:" in line["msg"]
+    assert "synthetic" not in line["msg"]
 
 
 def test_service_applies_the_format_and_keeps_a_disabled_access_log_silent():
