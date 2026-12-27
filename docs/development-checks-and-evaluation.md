@@ -41,7 +41,7 @@ python scripts/check.py
 - [pr-rules](../.github/workflows/pr-rules.yml)는 PR을 열거나 다시 열 때, 커밋을 푸시할 때, 제목이나 본문을 수정할 때 실행한다. 저장소를 체크아웃하지 않고 PR 정보와 `Closes`로 연결된 이슈만 읽는다.
 - [self-review](../.github/workflows/self-review.yml)는 PR을 열거나 다시 열 때, 커밋을 푸시할 때, 제목이나 본문을 수정할 때, 초안을 리뷰 가능 상태로 바꿀 때 실행한다. 본문에 적은 셀프 리뷰 커밋이 현재 변경과 맞는지 확인하며, 초안에서는 건너뛴다.
 
-제목이나 본문만 수정하면 `pr-rules`와 `self-review`만 다시 실행한다. PR 대상을 다른 브랜치에서 `main`으로 바꾼 뒤 `agent-check` 결과가 없으면 PR을 닫았다가 다시 열어 `agent-check`와 `pr-rules`를 실행한다.
+제목이나 본문만 수정하면 `pr-rules`와 `self-review`만 다시 실행한다. PR 대상을 다른 브랜치에서 `main`으로 바꾼 뒤 `agent-check` 결과가 없으면 PR을 닫았다가 다시 열어 세 검사를 실행한다.
 
 `pr-rules`가 실패하면 아래 항목을 확인한다.
 
