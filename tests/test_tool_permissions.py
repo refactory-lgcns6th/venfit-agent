@@ -20,6 +20,7 @@ def buyer(**changes):
         agent_id="buyer",
         stage="DEMO",
         task_run_id="run",
+        trace_id="trace",
         channel="BUYER",
         conversation_id="chat",
         turn_id="turn",

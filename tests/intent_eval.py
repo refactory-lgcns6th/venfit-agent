@@ -42,6 +42,7 @@ async def run(path, *, real=False):
                 tenant_id="local",
                 actor_id="local-requester",
                 task_run_id=uuid4().hex,
+                trace_id=uuid4().hex,
                 agent_id="requester",
                 channel="REQUESTER",
                 conversation_id=uuid4().hex,

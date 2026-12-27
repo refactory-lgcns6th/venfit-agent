@@ -15,6 +15,7 @@ class RunContext(
     tenant_id: str
     actor_id: str
     task_run_id: str
+    trace_id: str
     agent_id: AgentId
     stage: str | None = None
     channel: Literal["REQUESTER", "BUYER"] | None = None

@@ -1,0 +1,67 @@
+import asyncio
+import json
+import logging
+
+import pytest
+
+from venfit_agent.harness import ExecutionHarness
+from venfit_agent.log import setup_logging
+
+from .fakes.chat import FixedChatModel
+from .test_harness import buyer
+
+FIELDS = ["ts", "level", "service", "trace_id", "pr_id", "agent_id", "msg"]
+
+
+@pytest.fixture
+def logs(capsys):
+    root = logging.getLogger()
+    saved = root.handlers[:]
+    for name in ("uvicorn", "uvicorn.access"):  # as uvicorn's default log config does
+        logger = logging.getLogger(name)
+        logger.setLevel(logging.INFO)
+        logger.addHandler(logging.StreamHandler())
+        logger.propagate = False
+
+    def read():
+        out, err = capsys.readouterr()
+        assert err == ""
+        return [json.loads(line) for line in out.splitlines()]
+
+    yield read
+    root.handlers = saved
+
+
+def test_model_error_is_one_json_line_without_the_error_text(logs):
+    setup_logging()
+
+    def reply(_):
+        raise ValueError("synthetic prompt text")
+
+    scope = buyer(purchase_request_id="pr-demo")
+    asyncio.run(ExecutionHarness(FixedChatModel(reply=reply)).run(scope, "합성 업무"))
+    [line] = logs()
+    assert list(line) == FIELDS and line.pop("ts").endswith("+00:00")
+    assert line == {
+        "level": "WARNING",
+        "service": "agent",
+        "trace_id": "trace",
+        "pr_id": "pr-demo",
+        "agent_id": "buyer",
+        "msg": "model call failed: ValueError",
+    }
+
+
+def test_uvicorn_lines_use_the_same_format_and_hide_exception_text(logs):
+    setup_logging()
+    try:
+        raise ValueError("synthetic prompt text")
+    except ValueError:
+        logging.getLogger("uvicorn.error").exception("Exception in ASGI application\n")
+    logging.getLogger("uvicorn.access").info(
+        '%s - "%s %s HTTP/%s" %d', "127.0.0.1:1", "GET", "/healthz", "1.1", 200
+    )
+    error, access = logs()
+    assert list(error) == FIELDS and "synthetic" not in json.dumps(error)
+    assert error["msg"].startswith("Exception in ASGI application: ValueError (")
+    assert list(access) == [*FIELDS, "status"] and access["status"] == 200

@@ -187,6 +187,7 @@ def mock_execution(turn: ChatTurn, model=None, *, backend=None, prompt=PROMPT) -
         stage="DEMO",
         channel=turn.channel,
         task_run_id=turn.task_run_id,
+        trace_id=uuid4().hex,
         conversation_id=turn.conversation_id,
         turn_id=turn.turn_id,
         purchase_request_id="pr-demo" if line else None,
@@ -218,7 +219,6 @@ def mock_execution(turn: ChatTurn, model=None, *, backend=None, prompt=PROMPT) -
     return ChatExecution(
         scope=scope,
         graph=AgentGraph(harness, reserve_metadata=backend.reserve if backend else reservations),
-        trace_id=uuid4().hex,
         intent_kind=intent,
         allowed_tools=frozenset(tools),
         allowed_delegates=frozenset(delegates),
@@ -277,7 +277,7 @@ async def chat(question: Question, request: Request):
         trace = await phoenix.trace(
             dict(
                 case="chat",
-                traceId=execution.trace_id,
+                traceId=execution.scope.trace_id,
                 startNs=start,
                 endNs=end,
                 status=result.status,
@@ -298,7 +298,7 @@ async def chat(question: Question, request: Request):
                 )
     return {
         "phoenix": trace,
-        "traceId": execution.trace_id,
+        "traceId": execution.scope.trace_id,
         "path": result.path,
         "roles": [AGENTS[agent].name for agent in result.path],
         "status": result.status,

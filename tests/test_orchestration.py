@@ -21,6 +21,7 @@ def context(agent="buyer", line="line-10", *, tenant="demo"):
         tenant_id=tenant,
         actor_id="employee",
         task_run_id=f"run-{line}",
+        trace_id="trace",
         agent_id=agent,
         stage="DEMO",
         channel=channel,
