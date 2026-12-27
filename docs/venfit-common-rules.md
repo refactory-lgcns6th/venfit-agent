@@ -24,7 +24,7 @@
 | draft PR의 CI가 통과했을 때, Ready for review로 바꾸기 전(5~6번) | `.agents/skills/venfit-self-review/SKILL.md` |
 | 리뷰 코멘트가 달렸을 때, 머지하기 전(7~8번) | `.agents/skills/venfit-resolve-review/SKILL.md` |
 
-PR 형식은 `pr-rules`, 셀프 리뷰 기록은 `self-review` 검사가 확인함. 이 레포에서 `self-review`와 보안 검사는 아직 필수 검사가 아님. `self-review`는 Ready for review인 PR만 보고, 기록한 커밋 뒤에 기준 브랜치만 합친 경우는 통과시킴.
+PR 형식은 `pr-rules`, 셀프 리뷰 기록은 `self-review` 검사가 확인함. 이 레포의 필수 검사는 `agent-check`, `pr-rules`, `self-review`이고, 리뷰 코멘트를 모두 해결해야 머지됨. 보안 검사는 필수 검사가 아님. `self-review`는 Ready for review인 PR만 보고, 기록한 커밋 뒤에 기준 브랜치만 합친 경우는 통과시킴.
 
 ## 셀프 머지(이 레포 추가 조항)
 
