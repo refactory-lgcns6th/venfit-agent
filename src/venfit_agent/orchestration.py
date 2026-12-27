@@ -57,6 +57,7 @@ class _Turn(TypedDict):
     question: str
     text: str
     allowed: frozenset[AgentId]
+    handoff: AgentId | None
     path: tuple[AgentId, ...]
     result: NotRequired[RunResult]
 
@@ -86,7 +87,9 @@ class AgentGraph:
         *,
         allowed_tools: Collection[str] = (),
         allowed_delegates: Collection[AgentId] = (),
+        handoff: AgentId | None = None,
     ) -> RunResult:
+        """다음 에이전트를 코드가 이미 정했으면 handoff로 지정한다. 첫 모델은 호출하지 않는다."""
         if scope.agent_id == "metadata":
             return RunResult(scope, "STOPPED", (), (), reason="DELEGATION_REQUIRED")
         if scope.agent_id in LINE_AGENTS and not scope.purchase_request_line_id:
@@ -95,7 +98,8 @@ class AgentGraph:
             root=RunState(scope, frozenset(allowed_tools)),
             question=text,
             text=text,
-            allowed=frozenset(allowed_delegates),
+            allowed=frozenset(allowed_delegates) | ({handoff} if handoff else set()),
+            handoff=handoff,
             path=(),
         )
         output = await self.graph.ainvoke(
@@ -162,7 +166,12 @@ class AgentGraph:
 
         scope = RunContext.model_validate({**root.scope.model_dump(), "agent_id": name})
         state = replace(root, scope=scope, path=path)
-        step = await self.harness.run_agent(state, turn["text"], instructions=prompt)
+        if turn["handoff"] and not turn["path"]:
+            # 모델의 위임 제안과 같은 형식으로 만들어 아래의 역할·권한 검사를 그대로 거친다.
+            answer = json.dumps({"delegate_to": turn["handoff"]})
+            step = RunResult(scope, "DONE", (), (), answer=answer, path=path)
+        else:
+            step = await self.harness.run_agent(state, turn["text"], instructions=prompt)
         result = replace(step, scope=root.scope)
         if result.status != "DONE" or not result.answer:
             return Command(goto=END, update={"result": result})
