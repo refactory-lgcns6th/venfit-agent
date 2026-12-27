@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { runnerImport } from 'vite'
 import { api, confirmTurn, readStream, phoenixLink, progressRows } from './src/app/api.ts'
 
 test('스트림이 끝나면 종료 알림을 받지 못한 호출만 중단으로 표시한다', () => {
@@ -41,7 +42,7 @@ test('Phoenix 링크는 로컬 HTTP 주소로 제한한다', () => {
   }
 })
 
-test('모의 요청은 무료이고 유료 요청은 매번 동의를 받아야 한다', () => {
+test('기본 설정에서는 유료 요청만 매번 동의를 받는다', () => {
   let accepted = true
   globalThis.confirm = () => accepted
   try {
@@ -51,6 +52,24 @@ test('모의 요청은 무료이고 유료 요청은 매번 동의를 받아야 
     assert.equal(confirmTurn('이어서', 'anthropic'), undefined)
   } finally {
     delete globalThis.confirm
+  }
+})
+
+test('사전 동의 설정이 true일 때만 Anthropic 확인창을 생략한다', async t => {
+  const prompt = t.mock.fn(() => false)
+  globalThis.confirm = prompt
+  t.after(() => { delete globalThis.confirm })
+  for (const value of ['true', 'false', '1']) {
+    const { module } = await runnerImport(`${import.meta.dirname}/src/app/api.ts`, {
+      define: { 'import.meta.env.VITE_ANTHROPIC_PREAPPROVED': JSON.stringify(value) },
+    })
+    prompt.mock.resetCalls()
+    assert.deepEqual(module.confirmTurn('연습', 'mock'), { text: '연습', mode: 'mock' })
+    for (const text of ['질문', '후속 질문']) {
+      const turn = module.confirmTurn(text, 'anthropic')
+      assert.deepEqual(turn, value === 'true' ? { text, mode: 'anthropic', confirmed: true } : undefined)
+    }
+    assert.equal(prompt.mock.callCount(), value === 'true' ? 0 : 2)
   }
 })
 

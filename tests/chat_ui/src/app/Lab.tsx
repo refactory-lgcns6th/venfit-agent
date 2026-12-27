@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { ChatMessage, MailText, ModelMode, ProgressEvent, ReplyTarget, RunLog, Session } from '../../shared/contract'
-import { phoenixLink, progressRows, stamp } from './api'
+import { anthropicPreapproved, phoenixLink, progressRows, stamp } from './api'
 
 export type LabSettings = {
   open: boolean
@@ -10,6 +10,9 @@ export type LabSettings = {
 }
 
 const modelName = { mock: '모의 모델', anthropic: 'Anthropic · 유료' }
+const paidNotice = anthropicPreapproved
+  ? '질문과 이전 대화가 Anthropic에 바로 전송돼요. 합성 데이터만 입력해 주세요.'
+  : '유료 요청마다 전송 전에 확인해요. 합성 데이터만 입력해 주세요.'
 const phoenixState = { sent: '전송함', missing: '추적 누락', disabled: '사용 안 함' }
 
 function RunDetails({ log, took }: { log: RunLog; took?: number }) {
@@ -166,7 +169,7 @@ export function ModelSelect({ lab, disabled }: { lab: LabSettings; disabled?: bo
           <option value="anthropic">{modelName.anthropic}</option>
         </select>
       </label>
-      <p>{lab.mode === 'mock' ? '모의 응답과 가상 업무 데이터로 실험해요.' : '유료 요청마다 전송 전에 확인해요. 합성 데이터만 입력해 주세요.'}</p>
+      <p>{lab.mode === 'mock' ? '모의 응답과 가상 업무 데이터로 실험해요.' : paidNotice}</p>
     </section>
   )
 }

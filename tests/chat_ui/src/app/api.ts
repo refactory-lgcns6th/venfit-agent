@@ -91,9 +91,10 @@ export async function readStream(res: Response, on: Listener) {
 
 const s = (id: string) => `/api/sessions/${encodeURIComponent(id)}`
 export type Turn = { text: string; mode: ModelMode; confirmed?: true }
+export const anthropicPreapproved = import.meta.env?.VITE_ANTHROPIC_PREAPPROVED === 'true'
 export const confirmTurn = (text: string, mode: ModelMode): Turn | undefined => {
   if (mode === 'mock') return { text, mode }
-  if (confirm('이 요청에 유료 Anthropic 모델을 사용합니다. 이번 입력과 이전 대화 내용이 외부로 전송되며 비용이 발생할 수 있어요. 합성 데이터만 입력했는지 확인해 주세요.')) {
+  if (anthropicPreapproved || confirm('이 요청에 유료 Anthropic 모델을 사용합니다. 이번 입력과 이전 대화 내용이 외부로 전송되며 비용이 발생할 수 있어요. 합성 데이터만 입력했는지 확인해 주세요.')) {
     return { text, mode, confirmed: true }
   }
 }
