@@ -13,6 +13,7 @@ URL = "http://127.0.0.1:8010"
 
 @pytest.fixture
 def client(monkeypatch):
+    monkeypatch.delenv("TOOL_API_URL", raising=False)
     monkeypatch.setattr(local_chat, "reservations", FakeReservations())
     monkeypatch.setattr(local_chat, "load_dotenv", lambda *_: pytest.fail("read a real .env"))
     monkeypatch.setattr(local_chat, "local_anthropic_model", lambda: pytest.fail("live model"))
@@ -119,4 +120,5 @@ def test_live_mode_requires_explicit_selection_and_local_config(client, monkeypa
         "local_anthropic_model",
         lambda: FixedChatModel(reply=lambda messages: AIMessage(content=messages[-1].text)),
     )
+    monkeypatch.setattr(local_chat, "metered", lambda model, request: model)
     assert client.post("/chat", json=payload).json()["answer"] == "테스트"
