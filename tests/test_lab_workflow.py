@@ -67,6 +67,30 @@ def test_invalid_quantity_asks_for_correction_without_creating_a_card(value):
     assert len(cards(s, "erp_item")) == 1
 
 
+@pytest.mark.parametrize(
+    ("initial", "correction"),
+    [
+        ("볼트 25개 구매 요청 희망일 2027-02-31", "2027-02-28"),
+        ("볼트 0개 구매 요청 희망일 2027-02-28", "25개"),
+    ],
+)
+def test_correcting_one_field_preserves_the_other_request_details(initial, correction):
+    s = sample("requester", initial)
+    assert not cards(s, "erp_item")
+    respond(s, correction)
+    (card,) = cards(s, "erp_item")
+    rows = [row["value"] for row in card["rows"]]
+    assert rows[0] == "볼트" and rows[2:] == ["25 EA", "2027-02-28"]
+
+
+def test_invalid_request_fields_must_all_be_corrected_before_confirmation():
+    s = sample("requester", "볼트 0개 구매 요청 희망일 2027-02-31")
+    respond(s, "2027-02-28")
+    assert not cards(s, "erp_item")
+    respond(s, "25개")
+    assert len(cards(s, "erp_item")) == 1
+
+
 def test_requester_must_confirm_latest_request_or_cancel():
     s = sample("requester")
     old = cards(s, "erp_item")[0]

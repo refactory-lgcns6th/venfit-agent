@@ -76,7 +76,6 @@ def _item(s, text):
     matches = [item for item in items if item[0] in text]
     due = re.search(r"\d{4}-\d{2}-\d{2}", text)
     if due:
-        date.fromisoformat(due[0])
         text = text.replace(due[0], "")
     quantities = re.findall(r"([+−-]?\s*[.,]?\d[\d.,]*(?:\s+[\d.,]+)*)\s*(?:개|ea)", text, re.I)
     if request.get("editing") and not (matches or quantities or due):
@@ -87,15 +86,22 @@ def _item(s, text):
     if quantities:
         qty = quantities[0].strip()
         digits = qty.replace(",", "")
-        if (
-            len(quantities) != 1
-            or not re.fullmatch(r"[1-9]\d{0,6}|[1-9]\d{0,2}(?:,\d{3}){1,2}", qty)
-            or len(digits) > 7
-        ):
-            raise ValueError("수량을 확인해 주세요.")
-        request["qty"] = int(digits)
+        valid = (
+            len(quantities) == 1
+            and len(digits) <= 7
+            and re.fullmatch(r"[1-9]\d{0,6}|[1-9]\d{0,2}(?:,\d{3}){1,2}", qty)
+        )
+        request["qty"] = int(digits) if valid else None
+    if due:
+        try:
+            request["due"] = date.fromisoformat(due[0]).isoformat()
+        except ValueError:
+            request["due"] = None
+    # A supplied but invalid field must be corrected, never replaced by a sample default.
     request.setdefault("qty", 10)
-    request["due"] = due[0] if due else request.get("due", data["requestedDeliveryDate"])
+    request.setdefault("due", data["requestedDeliveryDate"])
+    if request["qty"] is None or request["due"] is None:
+        raise ValueError("수량과 희망 입고일을 확인해 주세요.")
     s["title"] = f"샘플 · {request['item']} {request['qty']}개"
     return data
 
