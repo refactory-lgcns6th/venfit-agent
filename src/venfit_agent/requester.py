@@ -1,11 +1,11 @@
-"""Requester routes. The model names the intent and this table decides where the turn goes."""
+"""요청자 경로. 의도는 모델이 고르고, 어디로 보낼지는 이 표가 정한다."""
 
 from .harness import RunContext, RunResult
 from .intent import Intent
 from .orchestration import AgentGraph
 from .roles import AGENTS, AgentId
 
-# intent: (tools the requester may look up, agent that takes over)
+# 의도: (요청자가 조회할 수 있는 도구, 이어받을 에이전트)
 ROUTES: dict[Intent, tuple[tuple[str, ...], AgentId | None]] = {
     "NEW_REQUEST": ((), "intake"),
     "DRAFT_UPDATE": ((), "intake"),

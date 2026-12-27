@@ -20,7 +20,7 @@ SCOPE = context("requester", None)
 
 
 def run(intent, reply, lookup=grant_test_tools):
-    """Return the result, the texts each model call received and the number of lookups."""
+    """결과, 모델 호출마다 받은 역할과 문장, 조회 횟수를 돌려준다."""
     seen, lookups = [], []
 
     @tool("T-23")
@@ -40,8 +40,9 @@ def run(intent, reply, lookup=grant_test_tools):
     return result, seen, len(lookups)
 
 
-def test_every_intent_has_a_route():
+def test_every_intent_has_a_route_and_only_status_opens_lookups():
     assert set(ROUTES) == set(get_args(Intent))
+    assert [intent for intent, (tools, _) in ROUTES.items() if tools] == ["STATUS"]
 
 
 @pytest.mark.parametrize("intent", ["NEW_REQUEST", "DRAFT_UPDATE"])

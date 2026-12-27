@@ -89,7 +89,7 @@ class AgentGraph:
         allowed_delegates: Collection[AgentId] = (),
         handoff: AgentId | None = None,
     ) -> RunResult:
-        """Set handoff when code has already chosen the next agent. The first model is skipped."""
+        """다음 에이전트를 코드가 이미 정했으면 handoff로 지정한다. 첫 모델은 호출하지 않는다."""
         if scope.agent_id == "metadata":
             return RunResult(scope, "STOPPED", (), (), reason="DELEGATION_REQUIRED")
         if scope.agent_id in LINE_AGENTS and not scope.purchase_request_line_id:
@@ -167,7 +167,7 @@ class AgentGraph:
         scope = RunContext.model_validate({**root.scope.model_dump(), "agent_id": name})
         state = replace(root, scope=scope, path=path)
         if turn["handoff"] and not turn["path"]:
-            # Same form as a model proposal, so the role and permission checks below still apply.
+            # 모델의 위임 제안과 같은 형식으로 만들어 아래의 역할·권한 검사를 그대로 거친다.
             answer = json.dumps({"delegate_to": turn["handoff"]})
             step = RunResult(scope, "DONE", (), (), answer=answer, path=path)
         else:
