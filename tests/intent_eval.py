@@ -50,7 +50,7 @@ async def run(path, *, real=False):
             got, result = await classify(harness, scope, case["text"], has_draft=case["draft"])
             passed = set(got) == set(case["expect"])
             rows.append({**case, "got": got, "reason": result.reason, "passed": passed})
-            if result.reason == "USAGE_LIMIT_REACHED":
+            if result.reason in ("USAGE_LIMIT_REACHED", "MODEL_ERROR"):
                 break
     usage = model.usage if real else []
     report = {

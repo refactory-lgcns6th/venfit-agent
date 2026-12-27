@@ -77,7 +77,8 @@ def test_free_run_lists_wrong_answers(tmp_path, monkeypatch):
     assert text.count("\n틀림 ") == report["total"] - right and "채점 못 함" not in text
 
 
-def test_paid_run_sends_the_answer_format_and_stops_at_the_limit(tmp_path, monkeypatch):
+@pytest.fixture
+def paid(tmp_path, monkeypatch):
     for key, value in {
         "VENFIT_MAX_CALLS": 2,
         "VENFIT_MAX_TOKENS": 100_000,
@@ -89,6 +90,18 @@ def test_paid_run_sends_the_answer_format_and_stops_at_the_limit(tmp_path, monke
         monkeypatch.setenv(key, str(value))
     monkeypatch.setattr(metered, "LEDGER", tmp_path / "paid.sqlite")
     monkeypatch.setattr(intent_eval, "load_dotenv", lambda *_: None)
+
+
+def test_paid_run_stops_at_the_first_model_error(paid, tmp_path, monkeypatch):
+    def reply(_):
+        raise ValueError
+
+    monkeypatch.setattr(intent_eval, "local_anthropic_model", lambda: FixedChatModel(reply=reply))
+    report = asyncio.run(intent_eval.run(tmp_path / "r.json", real=True))
+    assert [r["reason"] for r in report["runs"]] == ["MODEL_ERROR"] and report["paidCalls"] == 1
+
+
+def test_paid_run_sends_the_answer_format_and_stops_at_the_limit(paid, tmp_path, monkeypatch):
     formats = []
 
     class Model(FixedChatModel):
