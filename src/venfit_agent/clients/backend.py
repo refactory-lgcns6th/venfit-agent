@@ -9,13 +9,32 @@ import httpx
 
 from ..harness.state import RunContext
 
+# T-25 reports verification=PENDING only after the backend's own 10-second query limit.
+TIMEOUT = 15.0
+
+
+class ToolError(Exception):
+    """Backend failure. Callers branch on code because one HTTP status covers several cases."""
+
+    def __init__(self, status, code=None, trace_id=None):
+        super().__init__(f"{status} {code}")
+        self.status = status
+        self.code = code
+        self.trace_id = trace_id
+
 
 async def send(url, method, path, headers, *, transport=None, payload=None, params=None):
     if not path.startswith("/") or ".." in path or path.startswith("//"):
         raise ValueError("도구 경로를 확인하세요.")
-    async with httpx.AsyncClient(transport=transport, trust_env=False, timeout=5.0) as client:
+    async with httpx.AsyncClient(transport=transport, trust_env=False, timeout=TIMEOUT) as client:
         r = await client.request(method, url + path, headers=headers, json=payload, params=params)
-        r.raise_for_status()
+        if not r.is_success:
+            try:
+                error = r.json()["error"]
+                code, trace_id = error["code"], error.get("traceId")
+            except (ValueError, KeyError, TypeError):
+                code = trace_id = None  # A proxy error has no envelope.
+            raise ToolError(r.status_code, code, trace_id)
         envelope = r.json()
         if (
             not isinstance(envelope, dict)

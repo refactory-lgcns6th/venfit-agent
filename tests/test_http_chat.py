@@ -5,7 +5,7 @@ import pytest
 from langchain_core.messages import AIMessage
 
 from venfit_agent.chat import ChatTurn
-from venfit_agent.clients.backend import ToolClient
+from venfit_agent.clients.backend import ToolClient, ToolError
 from venfit_agent.harness import RunContext
 
 from .fakes.chat import FixedChatModel
@@ -77,8 +77,26 @@ def test_never_send_demo_credentials_to_other_services():
             HttpTools(url)
 
 
-def test_real_client_rereads_rotated_service_token_and_preserves_scope(tmp_path):
+SCOPE = RunContext(
+    tenant_id="demo",
+    actor_id="owner",
+    stage="DEMO",
+    agent_id="buyer",
+    task_run_id="r1",
+    purchase_request_id="pr-demo",
+    conversation_id="c",
+    turn_id="t",
+    channel="BUYER",
+)
+
+
+def real_client(tmp_path, handler):
     token = tmp_path / "token"
+    token.write_text("token")
+    return ToolClient("http://backend:8081/tools/v1", token, httpx.MockTransport(handler))
+
+
+def test_real_client_rereads_rotated_service_token_and_preserves_scope(tmp_path):
     seen = []
 
     def capture(request):
@@ -87,24 +105,48 @@ def test_real_client_rereads_rotated_service_token_and_preserves_scope(tmp_path)
         )
         return httpx.Response(200, json={"data": [], "meta": {}})
 
-    client = ToolClient(
-        "http://backend:8081/tools/v1", token, transport=httpx.MockTransport(capture)
-    )
-    scope = RunContext(
-        tenant_id="demo",
-        actor_id="owner",
-        stage="DEMO",
-        agent_id="buyer",
-        task_run_id="r1",
-        purchase_request_id="pr-demo",
-        conversation_id="c",
-        turn_id="t",
-        channel="BUYER",
-    )
+    client = real_client(tmp_path, capture)
     for value in ("first", "second"):
-        token.write_text(value)
-        asyncio.run(client.request(scope, "GET", "/briefing"))
+        client.token_file.write_text(value)
+        asyncio.run(client.request(SCOPE, "GET", "/briefing"))
     assert seen == [("/tools/v1/briefing", "Bearer " + v, "r1") for v in ["first", "second"]]
+
+
+def test_real_client_waits_longer_than_the_backend_graph_query_limit(tmp_path):
+    seen = []
+
+    def pending(request):
+        seen.append(request.extensions["timeout"]["read"])
+        return httpx.Response(200, json={"data": {"verification": "PENDING"}, "meta": {}})
+
+    result = asyncio.run(real_client(tmp_path, pending).request(SCOPE, "POST", "/graph/query"))
+    assert result["data"]["verification"] == "PENDING" and seen[0] > 10
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "code", "trace"),
+    [
+        (
+            429,
+            {"json": {"error": {"code": "METADATA_LIMIT_REACHED", "traceId": "t1"}}},
+            "METADATA_LIMIT_REACHED",
+            "t1",
+        ),
+        (
+            429,
+            {"json": {"error": {"code": "USAGE_LIMIT_REACHED", "traceId": "t2"}}},
+            "USAGE_LIMIT_REACHED",
+            "t2",
+        ),
+        (502, {"text": "<html>Bad Gateway</html>"}, None, None),
+        (503, {"json": {"error": "down"}}, None, None),
+    ],
+)
+def test_real_client_keeps_error_code_and_trace(tmp_path, status, body, code, trace):
+    client = real_client(tmp_path, lambda request: httpx.Response(status, **body))
+    with pytest.raises(ToolError) as caught:
+        asyncio.run(client.request(SCOPE, "POST", "/metadata/collect"))
+    assert (caught.value.status, caught.value.code, caught.value.trace_id) == (status, code, trace)
 
 
 def test_budget_exhaustion_blocks_tool_dispatch(tmp_path):

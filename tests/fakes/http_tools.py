@@ -5,10 +5,9 @@ from decimal import Decimal
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-import httpx
 from langchain.tools import ToolRuntime, tool
 
-from venfit_agent.clients.backend import send
+from venfit_agent.clients.backend import ToolError, send
 from venfit_agent.harness.permissions import RunStoppedError
 from venfit_agent.harness.state import RunState
 from venfit_agent.orchestration import MetadataGrant
@@ -58,8 +57,8 @@ class HttpTools:
             result = await send(
                 self.url, method, path, h, transport=self.transport, payload=payload, params=params
             )
-        except httpx.HTTPStatusError as exc:
-            if agent == "harness" and exc.response.status_code == 429:
+        except ToolError as exc:
+            if exc.code == "USAGE_LIMIT_REACHED":
                 raise RunStoppedError("USAGE_LIMIT_REACHED") from None
             raise
         data = result["data"]
@@ -112,8 +111,8 @@ class HttpTools:
             result = await self.request(
                 "POST", "/metadata/collect", body, agent=scope.agent_id, key=uuid4()
             )
-        except httpx.HTTPStatusError as exc:
-            if exc.response.status_code == 429:
+        except ToolError as exc:
+            if exc.code == "METADATA_LIMIT_REACHED":
                 return None
             raise
         return MetadataGrant(

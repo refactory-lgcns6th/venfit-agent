@@ -91,6 +91,7 @@ def usage(taskRunId: str, ctx: Context, body: Reservation | Settlement):
         if record["run"] != ctx.run or record["pr"] != ctx.pr:
             fail(403, "ACTION_NOT_ALLOWED")
         if record["status"] != "STARTED":
+            # Local-only code, absent from the API spec. Agents must not branch on it.
             fail(409, "ALREADY_SETTLED")
     ctx.put("llm_usage", key, record | body.model_dump(mode="json"))
     return {"llmUsageId": key, "status": body.status}

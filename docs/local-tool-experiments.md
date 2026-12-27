@@ -89,7 +89,7 @@ T-06에 `X-Demo-Scenario` 헤더로 `partial`(기본), `complete`, `empty`, `rev
 
 ## 제품 연결과 협업
 
-[실제 클라이언트](../src/venfit_agent/clients/backend.py)는 서비스에서 검증한 실행 범위와 `TOOL_API_URL`, `TOOL_API_TOKEN_FILE`을 사용한다. 토큰은 요청마다 다시 읽는다. 로컬 채팅의 모의 인증은 실제 8081 포트에 사용할 수 없다. 실제 서비스 인증과 최종 인가, PR 없는 브리핑의 헤더, `failedSources` 허용값과 동일 업체 평가 재저장 정책을 백엔드와 확인한다. 더미는 T-13 재저장에 로컬 전용 409를 반환한다.
+[실제 클라이언트](../src/venfit_agent/clients/backend.py)는 서비스에서 검증한 실행 범위와 `TOOL_API_URL`, `TOOL_API_TOKEN_FILE`을 사용한다. 토큰은 요청마다 다시 읽는다. 로컬 채팅의 모의 인증은 실제 8081 포트에 사용할 수 없다. 실제 서비스 인증과 최종 인가, PR 없는 브리핑(T-06)과 세션 검색(T-23)의 `X-Pr-Id` 헤더, `failedSources` 허용값과 동일 업체 평가 재저장 정책을 백엔드와 확인한다. 더미는 `X-Pr-Id`가 없으면 404를 반환한다. 409 `LOCAL_SNAPSHOT_EXISTS`(T-13 재저장)와 `ALREADY_SETTLED`(T-33 재정산)는 API 명세에 없는 로컬 전용 코드이므로 에이전트가 이 코드로 분기하지 않는다.
 
 AWS 전환 시 인증된 공용 Phoenix의 실험 API와 추적 수집 주소를 함께 구성하고, 원문 차단과 실제 사용량을 다시 검증한다. 개인 기록은 자동으로 업로드하지 않는다.
 

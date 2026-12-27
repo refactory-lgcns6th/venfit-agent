@@ -415,6 +415,7 @@ def save(
         fail(422, "VALIDATION_FAILED")
     key = eval_run_id + "/" + vendor_id
     # Same-vendor replacement is not yet agreed with the backend. Keep the first snapshot.
+    # Local-only code, absent from the API spec. Agents must not branch on it.
     if ctx.get("candidate", key) or (
         run["trigger"] == "PR_REGISTERED" and ctx.get("latest", ctx.line) != eval_run_id
     ):
