@@ -148,7 +148,7 @@ def test_recommendation_delegates_only_reserved_targets_and_receives_result():
     async def reserve(scope):
         reserved.append(scope)
         return MetadataGrant(
-            scope=scope,
+            scope=scope.model_copy(update={"trace_id": "other"}),  # not a permission condition
             eval_run_id="eval-demo",
             call_no=1,
             targets={"vendor-demo": ("CERT",)},

@@ -39,6 +39,10 @@ class RunContext(
             raise ValueError("품목행을 지정하려면 구매요청 ID가 필요합니다.")
         return self
 
+    def same_run(self, other: Self) -> bool:
+        # trace_id is for finding logs, not a permission condition.
+        return self == other.model_copy(update={"trace_id": self.trace_id})
+
     @property
     def thread_id(self) -> str:
         return self.conversation_id or self.task_run_id

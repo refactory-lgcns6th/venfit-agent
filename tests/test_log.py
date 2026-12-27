@@ -1,6 +1,10 @@
 import asyncio
 import json
 import logging
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -10,6 +14,7 @@ from venfit_agent.log import setup_logging
 from .fakes.chat import FixedChatModel
 from .test_harness import buyer
 
+ROOT = Path(__file__).resolve().parents[1]
 FIELDS = ["ts", "level", "service", "trace_id", "pr_id", "agent_id", "msg"]
 
 
@@ -65,3 +70,25 @@ def test_uvicorn_lines_use_the_same_format_and_hide_exception_text(logs):
     assert list(error) == FIELDS and "synthetic" not in json.dumps(error)
     assert error["msg"].startswith("Exception in ASGI application: ValueError (")
     assert list(access) == [*FIELDS, "status"] and access["status"] == 200
+
+
+def test_service_applies_the_format_and_keeps_a_disabled_access_log_silent():
+    code = """
+import logging
+access = logging.getLogger("uvicorn.access")
+access.setLevel(logging.INFO)
+access.propagate = False  # as uvicorn does for --no-access-log
+import venfit_agent.main
+access.info("hidden")
+logging.getLogger("venfit_agent").warning("shown")
+"""
+    done = subprocess.run(
+        [sys.executable, "-c", code],
+        env=os.environ | {"PYTHONPATH": "src"},
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    [line] = done.stdout.splitlines()
+    assert json.loads(line)["msg"] == "shown" and done.stderr == ""

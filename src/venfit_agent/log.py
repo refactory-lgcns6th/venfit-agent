@@ -9,6 +9,8 @@ from datetime import UTC, datetime
 
 class JsonFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
+        # shortcut: uvicorn logs a failed startup as traceback text in the message, which is not
+        # masked here; mask it when lifespan starts to open connections.
         msg = record.getMessage().strip()
         if record.exc_info and record.exc_info[0]:
             # Exception text and tracebacks may contain prompts or credentials.
@@ -25,7 +27,7 @@ class JsonFormatter(logging.Formatter):
             "msg": msg,
         }
         if record.name == "uvicorn.access":
-            # The canary counts error rates from this number.
+            # Required for HTTP request logs by the infra development guideline.
             line["status"] = record.args[-1]
         return json.dumps(line, ensure_ascii=False)
 

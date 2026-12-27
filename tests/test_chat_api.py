@@ -214,11 +214,7 @@ def test_r01_revocation_after_stream_start_only_returns_stop_notice(backend, mon
         permissions.data["running"] = False
         return original_reply(messages)
 
-    def permissions_of(run):
-        permissions.run = run
-        return permissions
-
-    monkeypatch.setattr(local_chat, "FakePermissions", permissions_of)
+    monkeypatch.setattr(local_chat, "FakePermissions", lambda _: permissions)
     monkeypatch.setattr(local_chat, "mock_reply", revoke)
     with TestClient(app) as client:
         intent, answer = events(client.post(PATH, json=TURN, headers=HEADERS))

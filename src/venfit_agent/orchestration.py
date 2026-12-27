@@ -124,7 +124,7 @@ class AgentGraph:
         if grant is None:
             state.record("T-10", "BLOCKED")
             raise RunStoppedError("METADATA_NOT_RESERVED")
-        if not isinstance(grant, MetadataGrant) or grant.scope != state.scope:
+        if not isinstance(grant, MetadataGrant) or not grant.scope.same_run(state.scope):
             state.record("T-10", "BLOCKED")
             raise RunStoppedError("METADATA_SCOPE_MISMATCH")
         state.record("T-10", "OK")

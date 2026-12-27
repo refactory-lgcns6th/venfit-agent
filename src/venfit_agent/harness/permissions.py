@@ -43,7 +43,7 @@ class ToolPolicy:
             raise PermissionDeniedError("PERMISSION_DENIED")
         if not isinstance(grant, ToolGrant):
             raise PermissionDeniedError("POLICY_UNAVAILABLE")
-        if not grant.running or grant.scope != scope:
+        if not grant.running or not grant.scope.same_run(scope):
             raise PermissionDeniedError("PERMISSION_DENIED")
         return grant.tools
 
