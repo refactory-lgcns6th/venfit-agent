@@ -177,13 +177,18 @@ export function Conversation({ id, role, lab, sidebar, stampFromList, takePendin
     return () => { live = false; abort.current?.abort(); abort.current = null; onBusy(false) }
   }, [id])
 
-  // 목록의 updatedAt이 바뀌었는데 지금 보내는 중이 아니면 다시 불러옴
+  // 목록에서 사라진 대화도 다시 확인하고, 열람할 수 없으면 이전 내용까지 비운다.
   useEffect(() => {
-    if (!session || !stampFromList || abort.current || stampFromList === session.updatedAt) return
+    if (!session || abort.current || stampFromList === session.updatedAt) return
     let live = true
-    api.session(id).then((s) => { if (live && !abort.current) setSession(s) }).catch(() => {})
+    api.session(id).then((s) => { if (live && !abort.current) setSession(s) }).catch((err: Error) => {
+      if (!live || abort.current) return
+      setSession(null)
+      setProgress([])
+      setError(err.message)
+    })
     return () => { live = false }
-  }, [stampFromList, session?.revision])
+  }, [stampFromList, session?.revision, busy])
 
   const count = session?.messages.length ?? 0
   // 세션을 열면 스크롤 없이 바로 마지막 대화에서 시작

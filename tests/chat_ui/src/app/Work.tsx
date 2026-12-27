@@ -62,15 +62,20 @@ export function WorkLive({ steps }: { steps: LiveStep[] }) {
 
 // 답이 끝난 뒤: '무엇을 했는지 · n단계 · 몇 초' 한 줄로 접어 두고, 누르면 단계와 걸린 시간을 펼쳐 봄
 export function TraceSummary({ trace, took }: { trace: TraceStep[]; took?: number }) {
-  const what = [...new Set(trace.map((s) => past(s.text).split(' · ')[0]))].join(' · ')
+  const label = (s: TraceStep) => {
+    if (s.state === 'blocked') return s.text + ' 차단'
+    if (s.state === 'error') return s.text + ' 오류'
+    return past(s.text)
+  }
+  const what = [...new Set(trace.map(label))].join(' · ')
   return (
     <details className="work">
       <summary><span className="chev"><IconChevronRight /></span><span className="work-what">{what}</span><span className="work-meta">· {trace.length}단계{took ? ` · ${(took / 1000).toFixed(1)}초` : ''}</span></summary>
       <ol className="steps">
         {trace.map((s, i) => (
-          <li key={i} className="step done">
-            <span className="ic"><IconCheck /></span>
-            <span className="x">{past(s.text)}</span>
+          <li key={i} className={s.state === 'end' ? 'step done' : 'step'}>
+            <span className="ic">{s.state === 'end' && <IconCheck />}</span>
+            <span className="x">{label(s)}</span>
             <span className="t">{secs(s.ms)}</span>
           </li>
         ))}

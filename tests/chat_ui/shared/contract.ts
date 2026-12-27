@@ -130,7 +130,7 @@ export type ChatMessage = {
   at: string // ISO
 }
 
-export type TraceStep = { text: string; ms: number }
+export type TraceStep = { text: string; ms: number; state?: 'end' | 'blocked' | 'error' }
 
 export type WorkEventKind = 'registered' | 'recommended' | 'approved' | 'sent' | 'replied'
   | 'held' | 'resumed' | 'compared' | 'handed_off' | 'approval_invalidated' | 'draft_cancelled'
