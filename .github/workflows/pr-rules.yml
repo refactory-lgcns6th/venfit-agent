@@ -14,6 +14,8 @@ concurrency:
 jobs:
   pr-rules:
     name: pr-rules
+    permissions:
+      issues: read
     runs-on: ubuntu-latest
     timeout-minutes: 1
     steps:
@@ -38,3 +40,7 @@ jobs:
               || { echo "::error::PR 본문에서 다음 항목을 확인하세요. $heading"; fail=1; }
           done
           exit "$fail"
+
+      - name: 말투와 연결된 이슈 형식 확인
+        if: ${{ !cancelled() }}
+        uses: refactory-lgcns6th/.github/.github/actions/writing@main # nosemgrep: github-actions-mutable-action-tag
