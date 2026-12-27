@@ -109,12 +109,12 @@ python -m uvicorn venfit_agent.main:app --app-dir src --timeout-graceful-shutdow
 
 | 하려는 일 | 읽을 문서 |
 | --- | --- |
-| 코딩 에이전트와 작업을 시작한다 | [AGENT.md 작업 지침](AGENT.md) |
+| 코딩 에이전트와 작업을 시작한다 | [AGENTS.md 작업 지침](AGENTS.md) |
 | 제품의 에이전트 역할과 호출 경로를 확인한다 | [에이전트 역할과 실행 경계](docs/agent-roles-and-boundaries.md) |
 | 개발 하네스의 범위와 다음 작업을 확인한다 | [구축 계획](docs/plans/000-development-harness.md) |
 | 백엔드와 주고받는 채팅·실행 요청과 조회 도구를 확인한다 | [백엔드·채팅 연동 규격](docs/backend-and-chat-contracts.md) |
 | 첫 기능을 구현한다 | [구매 담당자 오케스트레이터 계획](docs/plans/001-buyer-orchestrator.md) |
 
-단독으로 클론한 경우 코딩 도구의 시작 지침에 `AGENT.md`를 지정하거나 작업 시작 시 이 파일을 먼저 읽도록 요청합니다.
+단독으로 클론한 경우 코딩 도구의 시작 지침에 `AGENTS.md`를 지정하거나 작업 시작 시 이 파일을 먼저 읽도록 요청합니다.
 
 제품 코드는 이 저장소에서 관리합니다. [백엔드](https://github.com/refactory-lgcns6th/venfit-backend)가 업무 API와 승인 게이트를 담당합니다. [가상 ERP](https://github.com/refactory-lgcns6th/venfit-mock-erp)는 연동 시험에, [배포 저장소](https://github.com/refactory-lgcns6th/venfit-deploy)는 배포 설정에 사용합니다.

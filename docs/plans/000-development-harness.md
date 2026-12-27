@@ -7,7 +7,7 @@
 | 파일 | 이 문서에만 관리할 내용 | 갱신 시점 |
 | --- | --- | --- |
 | [README.md](../../README.md) | 팀원용 시작 방법과 실행 가능 범위 | 설치·실행 방법 변경 |
-| [AGENT.md](../../AGENT.md) | 코딩 에이전트의 작업 순서, 읽을 문서, 변경과 검증 규칙 | 개발 절차 변경 |
+| [AGENTS.md](../../AGENTS.md) | 코딩 에이전트의 작업 순서, 읽을 문서, 변경과 검증 규칙 | 개발 절차 변경 |
 | [agent-roles-and-boundaries.md](../agent-roles-and-boundaries.md) | 에이전트별 책임, 위임, 상태·승인 원칙과 설계 출처 | 역할·권한 변경 |
 | [backend-and-chat-contracts.md](../backend-and-chat-contracts.md) | 채팅·실행 API, 구매 담당자 조회 도구, 백엔드 실행 조건과 연동 전 확인 사항 | 연동 합의나 규격 변경 |
 | [development-checks-and-evaluation.md](../development-checks-and-evaluation.md) | 검사 명령, 실패 해석, 자동 검사와 별도 평가의 범위 | 검사 항목과 인수 기준 변경 |
