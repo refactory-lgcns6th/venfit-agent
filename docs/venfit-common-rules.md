@@ -24,17 +24,17 @@
 | draft PR의 CI가 통과했을 때, Ready for review로 바꾸기 전(5~6번) | `.agents/skills/venfit-self-review/SKILL.md` |
 | 리뷰 코멘트가 달렸을 때, 머지하기 전(7~8번) | `.agents/skills/venfit-resolve-review/SKILL.md` |
 
-PR 형식은 `pr-rules`, 셀프 리뷰 기록은 `self-review` 검사가 확인함. 이 레포에서 `self-review`는 아직 필수 검사가 아님. `self-review`는 Ready for review인 PR만 보고, 기록한 커밋 뒤에 기준 브랜치만 합친 경우는 통과시킴.
+PR 형식은 `pr-rules`, 셀프 리뷰 기록은 `self-review` 검사가 확인함. 이 레포에서 `self-review`와 보안 검사는 아직 필수 검사가 아님. `self-review`는 Ready for review인 PR만 보고, 기록한 커밋 뒤에 기준 브랜치만 합친 경우는 통과시킴.
 
 ## 셀프 머지(이 레포 추가 조항)
 
-- 기본은 AI 담당 2명(`yhi9839`, `GREED-YI`)도 서로 리뷰를 받고 승인 1명을 받은 뒤 머지함.
-- 두 사람은 본인 PR에 한해 아래 조건을 모두 채우면 승인 없이 머지할 수 있음.
+- AI 담당 2명(`yhi9839`, `GREED-YI`)은 서로 리뷰하지 않아도 본인 PR을 승인 없이 머지할 수 있음. 아래 조건을 모두 채워야 함.
   - `agent-check`, `pr-rules`, `self-review`, 보안 검사가 모두 통과함
   - 마지막 커밋까지 셀프 리뷰를 마치고 PR 본문에 기록함
   - 달린 리뷰 코멘트를 모두 해결함
+- 서로에게 리뷰를 요청하는 것은 선택임. 다른 사람이 올린 PR은 승인 1명이 필요함.
 - 코딩 에이전트는 사용자가 셀프 머지를 직접 지시했을 때만 실행함.
-- 이 조항은 `AGENT.md`의 "리뷰어 1명 이상 승인" 조건보다 우선함.
+- 이 조항은 `AGENT.md`와 이 레포 다른 문서의 리뷰어 지정·승인 조건보다 우선함.
 
 ## 작업 범위
 
