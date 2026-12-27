@@ -167,7 +167,7 @@ def requester_reply(question: str) -> AIMessage:
 
 def buyer_reply(question: str, http=False) -> AIMessage:
     text = question.replace(" ", "")
-    intent = buyer_intent(text, http)
+    intent = buyer_intent(question, http)
     if intent == "WRITE":
         name = "U-054"  # Verify rejection before dispatch. No send tool is registered.
     elif intent == "HISTORY":

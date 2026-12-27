@@ -198,9 +198,7 @@ def respond(session: dict, text: str):
         return _say(s, "등록하려면 구매요청 확인 카드에서 모의 ERP 등록을 눌러 주세요.")
 
     _check(s, "buyer")
-    if other_item(text.replace(" ", "")) or any(
-        (a or b) != "10" for a, b in LINE_REF.findall(text)
-    ):
+    if other_item(text) or any((a or b) != "10" for a, b in LINE_REF.findall(text)):
         return _say(s, "이 샘플은 10번 품목만 지원해요. 품목행을 확인해 주세요.")
     rows = _cards(s, "vendors")[-1]["rows"]
     matches = [

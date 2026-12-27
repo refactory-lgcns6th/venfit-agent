@@ -23,11 +23,13 @@ def requests_write(compact):
     return any(w in compact for w in ("보내", "발송", "전송", "등록해"))
 
 
-def asks_definition(compact):
-    return re.search(
-        r"(?:뜻|의미|정의|이란|란)(?:이|가|은|는|을|를)?(?:뭐|무엇|설명|알려)"
-        r"|(?:인증|거래실적|브리핑|협상|견적|승인)(?:이|가)(?:뭐|무엇)",
-        compact,
+def asks_definition(compact, *, vendor_ref=False):
+    if re.search(
+        r"무슨(?:뜻|의미)|(?:뜻|의미|정의|란)[이가은는을를]?(?:뭐|무엇|설명|알려|야)", compact
+    ):
+        return True
+    return not vendor_ref and bool(
+        re.search(r"(?:인증|거래실적|브리핑|협상|견적|승인)[이가](?:뭐|무엇)", compact)
     )
 
 
@@ -35,11 +37,12 @@ def requester_lookup(compact):
     return any(word in compact for word in ("상태", "조회", "기록", "진행", "이력", "지난"))
 
 
-def other_item(compact):
+def other_item(text):
     # The chat fixture grants only PR-0001, line-10 (ITEM-001).
-    codes = re.findall(r"(?:PR|ITEM)-\d+", compact.upper())
-    if any(code not in {"PR-0001", "ITEM-001"} for code in codes):
+    codes = re.findall(r"(PR|ITEM)\s*-\s*(\d+)", text.upper())
+    if any(code not in {("PR", "0001"), ("ITEM", "001")} for code in codes):
         return True
+    compact = text.replace(" ", "")
     return any(name in compact for name, _, _ in CATALOG["items"][1:])
 
 
@@ -48,11 +51,17 @@ def resolve(session, text, http):
     compact = text.replace(" ", "")
     if session["user"]["role"] != "buyer":
         return text, None, None
-    if requests_write(compact) or asks_definition(compact):
+    if requests_write(compact):
         return text, None, None
     lines = [a or b for a, b in LINE_REF.findall(text)]
     refs = [a or b for a, b in ORDINAL.findall(text)]
-    if (lines and set(lines) != {"10"}) or other_item(compact):
+    mentioned = [name for name in CATALOG["vendors"] if name in compact]
+    vendor_ref = bool(refs or mentioned) or any(
+        w in compact for w in ("그업체", "그중", "해당업체", "그회사", "다른업체")
+    )
+    if asks_definition(compact, vendor_ref=vendor_ref):
+        return text, None, None
+    if (lines and set(lines) != {"10"}) or other_item(text):
         session["ambiguousLine"] = True
         session.pop("vendors", None)
         session.pop("vendorNames", None)
@@ -65,15 +74,9 @@ def resolve(session, text, http):
     vendor = None
     vendors = session.get("vendors", [])
     names = session.get("vendorNames", {})
-    mentioned = [name for name in CATALOG["vendors"] if name in compact]
     by_name = [key for key in vendors if names.get(key) in mentioned]
     implicit = session.get("selectedVendor") and any(w in compact for w in ("거래실적", "인증"))
-    if (
-        refs
-        or mentioned
-        or implicit
-        or any(w in compact for w in ("그업체", "그중", "해당업체", "그회사", "다른업체"))
-    ):
+    if vendor_ref or implicit:
         if refs:
             value = refs[0]
             rank = int(value) if value.isdigit() else NUMBERS[value]

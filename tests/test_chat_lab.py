@@ -154,6 +154,9 @@ def test_named_and_implicit_vendor_followups_use_the_selected_supplier(api, monk
         ("나래기공 업체 인증은?", "/vendors/vendor-2/meta"),
         ("나래기공 견적 검토용 거래 실적은?", "/erp/suppliers/0000000002/transactions"),
         ("나래기공 견적 확인 전에 업체 인증은?", "/vendors/vendor-2/meta"),
+        ("나래기공 인증이 뭐야?", "/vendors/vendor-2/meta"),
+        ("그 업체 인증이 뭐야?", "/vendors/vendor-2/meta"),
+        ("나래기공의 거래 실적이 무엇인가요?", "/erp/suppliers/0000000002/transactions"),
     ):
         paths.clear()
         ask(api, url, query)
@@ -164,10 +167,24 @@ def test_definition_or_unresolved_vendor_does_not_reuse_the_last_vendor(api):
     url = new(api)
     ask(api, url, "10번 품목 저장된 추천")
     ask(api, url, "그중 두 번째 업체는 어때?")
-    for question in ("ISO 인증이 뭐야?", "거래 실적이란 무엇인가요?", "다른 업체의 거래 실적은?"):
+    for question in (
+        "ISO 인증이 뭐야?",
+        "인증이 무슨 뜻이야?",
+        "거래 실적이란 무엇인가요?",
+        "다른 업체의 거래 실적은?",
+    ):
         events = ask(api, url, question)
         assert not any(e.get("kind") == "tool" for e in events), question
     assert api.get(url).json()["messages"][-1]["mascot"] == "needs-review"
+
+
+@pytest.mark.parametrize(
+    ("question", "tool"),
+    [("PR-0001 10번 품목 상태", "T-05"), ("ITEM-001 10행 기록", "T-26")],
+)
+def test_item_or_pr_code_and_line_number_remain_separate(api, question, tool):
+    events = ask(api, new(api), question)
+    assert [e["name"] for e in events if e.get("kind") == "tool" and e["state"] == "end"] == [tool]
 
 
 @pytest.mark.parametrize(
