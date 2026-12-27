@@ -17,6 +17,7 @@ def scope(agent="buyer"):
         tenant_id="demo",
         actor_id="employee",
         task_run_id="run",
+        trace_id="trace",
         agent_id=agent,
         stage="DEMO",
         channel="BUYER",

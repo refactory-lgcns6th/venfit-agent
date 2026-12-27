@@ -159,7 +159,7 @@ async def probe(case, iteration, api, version, prompt, real, ai_judge):
         "repeat": iteration,
         "startNs": start,
         "endNs": end,
-        "traceId": execution.trace_id,
+        "traceId": execution.scope.trace_id,
         "latencyMs": round((end - start) / 1e6, 2),
         "status": result.status,
         "reason": result.reason,

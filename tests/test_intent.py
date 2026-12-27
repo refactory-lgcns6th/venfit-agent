@@ -19,6 +19,7 @@ SCOPE = RunContext(
     tenant_id="t",
     actor_id="a",
     task_run_id="r",
+    trace_id="trace",
     agent_id="requester",
     channel="REQUESTER",
     conversation_id="c",

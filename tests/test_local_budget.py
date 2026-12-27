@@ -142,7 +142,11 @@ def test_independent_caps_stop_harness_before_call(paid, monkeypatch, name, valu
     monkeypatch.setenv("VENFIT_" + name, value)
     model = FixedChatModel(reply=lambda _: pytest.fail("called a paid model"))
     scope = RunContext(
-        tenant_id="demo", actor_id="buyer", task_run_id="run-demo", agent_id="quotation"
+        tenant_id="demo",
+        actor_id="buyer",
+        task_run_id="run-demo",
+        trace_id="trace",
+        agent_id="quotation",
     )
     result = asyncio.run(ExecutionHarness(metered.metered(model, request)).run(scope, "hello"))
     assert result.status == "STOPPED"
@@ -185,6 +189,7 @@ def test_http_usage_with_harness_preserves_first_tool_result_on_limit(client, pa
         tenant_id="demo",
         actor_id="buyer",
         task_run_id="chat-demo",
+        trace_id="trace",
         stage="DEMO",
         agent_id="buyer",
         channel="BUYER",

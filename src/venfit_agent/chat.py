@@ -33,7 +33,6 @@ class ChatTurn(BaseModel, extra="forbid", str_strip_whitespace=True, str_min_len
 class ChatExecution:
     scope: RunContext
     graph: AgentGraph
-    trace_id: str
     intent_kind: str
     allowed_tools: frozenset[str] = frozenset()
     allowed_delegates: frozenset[AgentId] = frozenset()
@@ -117,7 +116,7 @@ async def chat(turn: ChatTurn, execution: Annotated[ChatExecution, Depends(resol
         stream(),
         media_type="text/event-stream",
         headers={
-            "X-Trace-Id": execution.trace_id,
+            "X-Trace-Id": scope.trace_id,
             "Cache-Control": "no-store",
             "X-Accel-Buffering": "no",
         },

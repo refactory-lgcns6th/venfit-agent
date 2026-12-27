@@ -15,6 +15,7 @@ class RunContext(
     tenant_id: str
     actor_id: str
     task_run_id: str
+    trace_id: str
     agent_id: AgentId
     stage: str | None = None
     channel: Literal["REQUESTER", "BUYER"] | None = None
@@ -37,6 +38,10 @@ class RunContext(
         if self.purchase_request_line_id and not self.purchase_request_id:
             raise ValueError("품목행을 지정하려면 구매요청 ID가 필요합니다.")
         return self
+
+    def same_run(self, other: Self) -> bool:
+        # trace_id is for finding logs, not a permission condition.
+        return self == other.model_copy(update={"trace_id": self.trace_id})
 
     @property
     def thread_id(self) -> str:

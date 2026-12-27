@@ -75,7 +75,16 @@ class ExecutionMiddleware(AgentMiddleware):
             raise RunStoppedError("VALIDATION_FAILED") from None
         except Exception as exc:
             # The message may contain prompts or credentials, so keep only the type.
-            logger.warning("model call failed: %s", type(exc).__name__)
+            scope = state.scope
+            logger.warning(
+                "model call failed: %s",
+                type(exc).__name__,
+                extra={
+                    "trace_id": scope.trace_id,
+                    "pr_id": scope.purchase_request_id,
+                    "agent_id": scope.agent_id,
+                },
+            )
             record("ERROR")
             raise CallError("MODEL_ERROR") from None
 

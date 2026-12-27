@@ -83,6 +83,7 @@ SCOPE = RunContext(
     stage="DEMO",
     agent_id="buyer",
     task_run_id="r1",
+    trace_id="trace",
     purchase_request_id="pr-demo",
     conversation_id="c",
     turn_id="t",
