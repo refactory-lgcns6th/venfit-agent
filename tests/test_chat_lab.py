@@ -118,6 +118,54 @@ def test_reference_survives_reopen_and_uses_original_order(api):
     assert "밸브" not in api.get(url).json()["messages"][-1]["text"]
 
 
+def test_named_and_implicit_vendor_followups_use_the_selected_supplier(api, monkeypatch):
+    url = new(api)
+    ask(api, url, "10번 품목 저장된 추천")
+    ask(api, url, "그중 두 번째 업체는 어때?")
+    backend = local_chat.local_tools()
+    paths = []
+    request = backend.request
+
+    async def spy(method, path, **kwargs):
+        paths.append(path)
+        return await request(method, path, **kwargs)
+
+    monkeypatch.setattr(backend, "request", spy)
+    for query, expected in (
+        ("거래 실적은?", "/erp/suppliers/0000000002/transactions"),
+        ("가온정밀의 인증은?", "/vendors/vendor-1/meta"),
+        ("나래기공 거래 실적은?", "/erp/suppliers/0000000002/transactions"),
+        ("나래기공 업체 인증은?", "/vendors/vendor-2/meta"),
+    ):
+        paths.clear()
+        ask(api, url, query)
+        assert paths[-1:] == [expected]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "첫 번째 업체 나래기공 인증",
+        "가온정밀과 나래기공 거래 실적",
+        "다온이엔지 거래 실적",
+        "볼트 기록",
+    ],
+)
+def test_conflicting_or_out_of_scope_followups_do_not_query_the_default(api, query):
+    url = new(api)
+    ask(api, url, "10번 품목 저장된 추천")
+    assert not any(e.get("kind") == "tool" for e in ask(api, url, query))
+    assert api.get(url).json()["messages"][-1]["mascot"] == "needs-review"
+
+
+def test_requester_status_chip_cannot_start_a_new_purchase(api):
+    api.headers.update(REQUESTER)
+    url = new(api)
+    ask(api, url, "내 구매 요청 상태 조회")
+    assert not api.get(url).json()["canSample"]
+    assert post(api, url + "/sample").status_code == 409
+
+
 def test_fork_is_opt_in_and_reset_rejects_late_result(api):
     url = new(api)
     ask(api, url, "견적 메일 보내줘")

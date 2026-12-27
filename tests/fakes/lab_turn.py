@@ -6,6 +6,9 @@ from time import monotonic
 from uuid import uuid4
 
 from .lab_store import now
+from .tools.seed import fixture
+
+CATALOG = fixture("purchasing.json")
 
 ORDINAL = re.compile(r"(첫|한|두|세|네|다섯|\d+)\s*번\s*째|(\d+)\s*번\s*업체")
 NUMBERS = {"첫": 1, "한": 1, "두": 2, "세": 3, "네": 4, "다섯": 5}
@@ -20,6 +23,15 @@ def requests_write(compact):
     return any(w in compact for w in ("보내", "발송", "전송", "등록해"))
 
 
+def requester_lookup(compact):
+    return any(word in compact for word in ("상태", "조회", "기록", "진행", "이력", "지난"))
+
+
+def other_item(compact):
+    # Only the first catalog item (밸브) belongs to the demo line.
+    return any(name in compact for name, _, _ in CATALOG["items"][1:])
+
+
 def resolve(session, text, http):
     """Return tool question, optional clarification and a verified vendor key."""
     compact = text.replace(" ", "")
@@ -29,9 +41,10 @@ def resolve(session, text, http):
         return text, None, None
     lines = [a or b for a, b in LINE_REF.findall(text)]
     refs = [a or b for a, b in ORDINAL.findall(text)]
-    if lines and set(lines) != {"10"}:
+    if (lines and set(lines) != {"10"}) or other_item(compact):
         session["ambiguousLine"] = True
         session.pop("vendors", None)
+        session.pop("vendorNames", None)
         session.pop("selectedVendor", None)
         return (
             text,
@@ -39,19 +52,30 @@ def resolve(session, text, http):
             None,
         )
     vendor = None
-    if refs or any(w in compact for w in ("그업체", "그중", "해당업체", "그회사")):
-        vendors = session.get("vendors", [])
+    vendors = session.get("vendors", [])
+    names = session.get("vendorNames", {})
+    mentioned = [name for name in CATALOG["vendors"] if name in compact]
+    by_name = [key for key in vendors if names.get(key) in mentioned]
+    implicit = session.get("selectedVendor") and any(w in compact for w in ("거래실적", "인증"))
+    if (
+        refs
+        or mentioned
+        or implicit
+        or any(w in compact for w in ("그업체", "그중", "해당업체", "그회사"))
+    ):
         if refs:
             value = refs[0]
             rank = int(value) if value.isdigit() else NUMBERS[value]
             if len(refs) == 1 and 0 < rank <= len(vendors):
                 vendor = vendors[rank - 1]
+        elif mentioned:
+            vendor = by_name[0] if len(by_name) == 1 else None
         else:
             vendor = session.get("selectedVendor")
-        if not vendor:
+        if vendor not in vendors or (mentioned and (len(mentioned) != 1 or by_name != [vendor])):
             return (
                 text,
-                "어느 업체인지 확인해 주세요. 추천 목록에서 한 곳의 순서를 알려주세요.",
+                "어느 업체인지 확인해 주세요. 추천 목록에서 한 곳의 이름이나 순서를 알려주세요.",
                 None,
             )
         if http and not any(
@@ -101,7 +125,7 @@ def unsupported(role, text):
     # A blocked execution is never eligible for a fork; these are local UI gaps only.
     compact = text.replace(" ", "")
     if role == "requester":
-        return "구매요청" in compact or "보완" in compact
+        return not requester_lookup(compact) and ("구매요청" in compact or "보완" in compact)
     return any(
         w in compact
         for w in (

@@ -27,7 +27,7 @@ from .fakes.backend import FakeBackend, FakePermissions, FakeReservations
 from .fakes.chat import FixedChatModel
 from .fakes.http_tools import LOOKUPS, HttpTools, summary
 from .fakes.lab import install_lab, same_origin
-from .fakes.lab_turn import requests_write
+from .fakes.lab_turn import requester_lookup, requests_write
 from .fakes.metered import metered
 from .fakes.phoenix import local_phoenix
 
@@ -154,7 +154,7 @@ def mock_reply(messages, *, http=False) -> AIMessage:
 
 def requester_reply(question: str) -> AIMessage:
     text = question.replace(" ", "")
-    if any(word in text for word in ("상태", "조회", "기록", "진행", "이력", "지난")):
+    if requester_lookup(text):
         return AIMessage(
             content="모의 환경에서 요청자 본인의 구매 요청 상태 조회는 아직 지원하지 않습니다."
         )
