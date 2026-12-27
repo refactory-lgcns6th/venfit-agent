@@ -27,7 +27,7 @@ from .fakes.backend import FakeBackend, FakePermissions, FakeReservations
 from .fakes.chat import FixedChatModel
 from .fakes.http_tools import LOOKUPS, HttpTools, summary
 from .fakes.lab import install_lab, same_origin
-from .fakes.lab_turn import requester_lookup, requests_write
+from .fakes.lab_turn import asks_definition, requester_lookup, requests_write
 from .fakes.metered import metered
 from .fakes.phoenix import local_phoenix
 
@@ -103,6 +103,8 @@ def buyer_intent(question: str, http=False) -> str:
     text = question.replace(" ", "")
     if requests_write(text):
         return "WRITE"
+    if asks_definition(text):
+        return "GENERAL"
     if http:
         if "지난대화" in text or "이전대화" in text:
             return "T-23"

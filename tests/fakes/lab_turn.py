@@ -12,7 +12,7 @@ CATALOG = fixture("purchasing.json")
 
 ORDINAL = re.compile(r"(첫|한|두|세|네|다섯|\d+)\s*번\s*째|(\d+)\s*번\s*업체")
 NUMBERS = {"첫": 1, "한": 1, "두": 2, "세": 3, "네": 4, "다섯": 5}
-LINE_REF = re.compile(r"(?<!\d)(\d+)\s*(?:번(?!\s*(?:째|업체))|행)|\bline-(\d+)\b", re.I)
+LINE_REF = re.compile(r"(?<!\d)(\d+)\s*(?:번(?!\s*(?:째|업체))|행)|line-(\d+)", re.I)
 
 
 def message(role, text, **fields):
@@ -23,12 +23,23 @@ def requests_write(compact):
     return any(w in compact for w in ("보내", "발송", "전송", "등록해"))
 
 
+def asks_definition(compact):
+    return re.search(
+        r"(?:뜻|의미|정의|이란|란)(?:이|가|은|는|을|를)?(?:뭐|무엇|설명|알려)"
+        r"|(?:인증|거래실적|브리핑|협상|견적|승인)(?:이|가)(?:뭐|무엇)",
+        compact,
+    )
+
+
 def requester_lookup(compact):
     return any(word in compact for word in ("상태", "조회", "기록", "진행", "이력", "지난"))
 
 
 def other_item(compact):
-    # Only the first catalog item (밸브) belongs to the demo line.
+    # The chat fixture grants only PR-0001, line-10 (ITEM-001).
+    codes = re.findall(r"(?:PR|ITEM)-\d+", compact.upper())
+    if any(code not in {"PR-0001", "ITEM-001"} for code in codes):
+        return True
     return any(name in compact for name, _, _ in CATALOG["items"][1:])
 
 
@@ -37,7 +48,7 @@ def resolve(session, text, http):
     compact = text.replace(" ", "")
     if session["user"]["role"] != "buyer":
         return text, None, None
-    if requests_write(compact):
+    if requests_write(compact) or asks_definition(compact):
         return text, None, None
     lines = [a or b for a, b in LINE_REF.findall(text)]
     refs = [a or b for a, b in ORDINAL.findall(text)]
@@ -61,7 +72,7 @@ def resolve(session, text, http):
         refs
         or mentioned
         or implicit
-        or any(w in compact for w in ("그업체", "그중", "해당업체", "그회사"))
+        or any(w in compact for w in ("그업체", "그중", "해당업체", "그회사", "다른업체"))
     ):
         if refs:
             value = refs[0]
@@ -70,7 +81,7 @@ def resolve(session, text, http):
                 vendor = vendors[rank - 1]
         elif mentioned:
             vendor = by_name[0] if len(by_name) == 1 else None
-        else:
+        elif "다른업체" not in compact:
             vendor = session.get("selectedVendor")
         if vendor not in vendors or (mentioned and (len(mentioned) != 1 or by_name != [vendor])):
             return (
@@ -78,15 +89,14 @@ def resolve(session, text, http):
                 "어느 업체인지 확인해 주세요. 추천 목록에서 한 곳의 이름이나 순서를 알려주세요.",
                 None,
             )
-        if http and not any(
-            w in compact for w in ("발송", "보내", "전송", "등록", "승인", "견적", "협상")
-        ):
-            if vendor in {"vendor-1", "vendor-2"}:
-                if "인증" in compact:
-                    return "10번 품목 업체 인증", None, vendor
-                if "거래" in compact:
-                    return "10번 품목 거래 실적", None, vendor
-            return "10번 품목 저장된 추천", None, vendor
+        if http and not any(w in compact for w in ("등록", "승인")):
+            if "인증" in compact or "거래" in compact:
+                if vendor not in {"vendor-1", "vendor-2"}:
+                    return text, "이 업체의 실적과 인증은 모의 조회 범위 밖이에요.", None
+                lookup = "업체 인증" if "인증" in compact else "거래 실적"
+                return "10번 품목 " + lookup, None, vendor
+            if "견적" not in compact and "협상" not in compact:
+                return "10번 품목 저장된 추천", None, vendor
     follow = any(w in compact for w in ("그품목", "해당품목", "이품목", "그건", "같은품목"))
     active = session.get("line") and not session.get("ambiguousLine")
     if follow and not active and not lines:
@@ -117,13 +127,15 @@ def resolve(session, text, http):
             and follow
         ):
             return "10번 품목 저장된 추천", None, None
-        return "10번 품목 " + text, None, None
-    return text, None, None
+        return "10번 품목 " + text, None, vendor
+    return text, None, vendor
 
 
 def unsupported(role, text):
     # A blocked execution is never eligible for a fork; these are local UI gaps only.
     compact = text.replace(" ", "")
+    if asks_definition(compact):
+        return False
     if role == "requester":
         return not requester_lookup(compact) and ("구매요청" in compact or "보완" in compact)
     return any(
@@ -157,7 +169,8 @@ def result_message(session, result, text, vendor, mode):
             "outputTokens",
         )
     }
-    lab.update(mode=mode, calls=calls, partial=False)
+    partial = any(a.tool_id == "T-06" and a.data["meta"]["partial"] for a in result["artifacts"])
+    lab.update(mode=mode, calls=calls, partial=partial)
     ok = result["status"] == "DONE"
     answer = result["answer"] or (
         "실행이 차단되었습니다." if result["status"] == "STOPPED" else "실행을 완료하지 못했습니다."
@@ -165,6 +178,8 @@ def result_message(session, result, text, vendor, mode):
     reply = message("assistant", answer, lab=lab, mascot="completed" if ok else "error")
     if not ok:
         return reply
+    if partial:
+        reply["mascot"] = "needs-review"
     if (
         LINE_REF.search(text)
         and session["user"]["role"] == "buyer"
@@ -174,10 +189,6 @@ def result_message(session, result, text, vendor, mode):
         session.pop("ambiguousLine", None)
     for artifact in result["artifacts"]:
         data = artifact.data
-        if artifact.tool_id == "T-06":
-            lab["partial"] = data["meta"]["partial"]
-            if lab["partial"]:
-                reply["mascot"] = "needs-review"
         if vendor and artifact.tool_id in {"T-08", "T-09"}:
             session["selectedVendor"] = vendor
             reply["text"] = (
@@ -248,8 +259,10 @@ async def converse(session, text, mode, run, http):
         else:
             result = await run(session, query, mode, vendor)
             reply = result_message(session, result, query, vendor, mode)
-            session["canSample"] = result["status"] == "DONE" and unsupported(
-                session["user"]["role"], text
+            session["canSample"] = (
+                result["status"] == "DONE"
+                and not result["artifacts"]
+                and unsupported(session["user"]["role"], text)
             )
         if session["canSample"]:
             if "견적요청" in compact or "메일초안" in compact:

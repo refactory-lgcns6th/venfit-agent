@@ -84,6 +84,22 @@ def test_live_briefing_and_trace(api):
     assert not any(e.get("kind") == "tool" for e in ask(api, url, "안녕하세요"))
 
 
+def test_partial_briefing_stays_visible_when_the_summary_fails(api, monkeypatch):
+    original = local_chat.mock_reply
+
+    def fail_summary(messages, **kwargs):
+        if isinstance(messages[-1], local_chat.ToolMessage):
+            raise TimeoutError
+        return original(messages, **kwargs)
+
+    monkeypatch.setattr(local_chat, "mock_reply", fail_summary)
+    url = new(api)
+    ask(api, url, "오늘 할 일 보여줘")
+    msg = api.get(url).json()["messages"][-1]
+    assert msg["lab"]["reason"] == "MODEL_ERROR" and msg["lab"]["partial"]
+    assert "회신 1건" in msg["text"] and "승인" in msg["text"]
+
+
 def test_reference_survives_reopen_and_uses_original_order(api):
     url = new(api)
     ask(api, url, "10번 품목 기록 보여줘")
@@ -136,10 +152,22 @@ def test_named_and_implicit_vendor_followups_use_the_selected_supplier(api, monk
         ("가온정밀의 인증은?", "/vendors/vendor-1/meta"),
         ("나래기공 거래 실적은?", "/erp/suppliers/0000000002/transactions"),
         ("나래기공 업체 인증은?", "/vendors/vendor-2/meta"),
+        ("나래기공 견적 검토용 거래 실적은?", "/erp/suppliers/0000000002/transactions"),
+        ("나래기공 견적 확인 전에 업체 인증은?", "/vendors/vendor-2/meta"),
     ):
         paths.clear()
         ask(api, url, query)
         assert paths[-1:] == [expected]
+
+
+def test_definition_or_unresolved_vendor_does_not_reuse_the_last_vendor(api):
+    url = new(api)
+    ask(api, url, "10번 품목 저장된 추천")
+    ask(api, url, "그중 두 번째 업체는 어때?")
+    for question in ("ISO 인증이 뭐야?", "거래 실적이란 무엇인가요?", "다른 업체의 거래 실적은?"):
+        events = ask(api, url, question)
+        assert not any(e.get("kind") == "tool" for e in events), question
+    assert api.get(url).json()["messages"][-1]["mascot"] == "needs-review"
 
 
 @pytest.mark.parametrize(
@@ -149,6 +177,11 @@ def test_named_and_implicit_vendor_followups_use_the_selected_supplier(api, monk
         "가온정밀과 나래기공 거래 실적",
         "다온이엔지 거래 실적",
         "볼트 기록",
+        "PR-0002 상태는?",
+        "PR-0002 추천해줘",
+        "ITEM-002의 거래 실적은?",
+        "PR-0001과 PR-0002 비교",
+        "line-20의 상태는?",
     ],
 )
 def test_conflicting_or_out_of_scope_followups_do_not_query_the_default(api, query):
@@ -156,6 +189,23 @@ def test_conflicting_or_out_of_scope_followups_do_not_query_the_default(api, que
     ask(api, url, "10번 품목 저장된 추천")
     assert not any(e.get("kind") == "tool" for e in ask(api, url, query))
     assert api.get(url).json()["messages"][-1]["mascot"] == "needs-review"
+
+
+@pytest.mark.parametrize(
+    ("text", "name"),
+    [
+        ("10번 품목의 견적 요청 기록 보여줘", "T-26"),
+        ("10번 품목 견적 요청 상태 보여줘", "T-05"),
+        ("10번 품목 지난 협상 기록 보여줘", "T-26"),
+    ],
+)
+def test_completed_lookup_is_not_replaced_by_sample_instructions(api, text, name):
+    url = new(api)
+    ask(api, url, text)
+    session = api.get(url).json()
+    last = session["messages"][-1]
+    assert last["lab"]["calls"][1]["name"] == name
+    assert "밸브" in last["text"] and not session["canSample"]
 
 
 def test_requester_status_chip_cannot_start_a_new_purchase(api):
@@ -185,6 +235,16 @@ def test_fork_is_opt_in_and_reset_rejects_late_result(api):
         api.post(path + "/messages", json={"text": "늦은 입력", "revision": rev}).status_code == 409
     )
     assert api.get(url).json() == original and api.get(SESSIONS + "/" + other["id"]).json() == other
+
+
+def test_saved_trace_records_blocked_and_failed_steps(api):
+    url = new(api)
+    ask(api, url, "견적 메일 보내줘")
+    assert api.get(url).json()["messages"][-1]["trace"][-1]["state"] == "blocked"
+    local_chat.local_tools().scenario = "unavailable"
+    ask(api, url, "오늘 할 일 보여줘")
+    trace = api.get(url).json()["messages"][-1]["trace"]
+    assert [step["state"] for step in trace] == ["end", "error"]
 
 
 def test_error_and_revocation_do_not_enable_samples(api, monkeypatch):

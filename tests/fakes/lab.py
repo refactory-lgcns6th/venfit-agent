@@ -118,7 +118,7 @@ async def answer(session, body, run, http) -> AsyncIterator[str]:
             if progress["state"] == "start":
                 yield event("status", text=label + " 중")
             else:
-                trace.append({"text": label, "ms": progress["ms"]})
+                trace.append({"text": label, "ms": progress["ms"], "state": progress["state"]})
             yield event("progress", **progress)
         await task
         if trace:
