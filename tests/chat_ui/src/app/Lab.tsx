@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { ChatMessage, MailText, ModelMode, ProgressEvent, ReplyTarget, RunLog, Session } from '../../shared/contract'
-import { phoenixLink, stamp } from './api'
+import { phoenixLink, progressLabels, stamp } from './api'
 
 export type LabSettings = {
   open: boolean
@@ -11,7 +11,6 @@ export type LabSettings = {
 
 const modelName = { mock: '모의 모델', anthropic: 'Anthropic · 유료' }
 const phoenixState = { sent: '전송함', missing: '추적 누락', disabled: '사용 안 함' }
-const progressState = { start: '시작', end: '완료', blocked: '차단', error: '오류' }
 
 function RunDetails({ log, took }: { log: RunLog; took?: number }) {
   const [copy, setCopy] = useState('ID 복사')
@@ -48,6 +47,7 @@ function RunDetails({ log, took }: { log: RunLog; took?: number }) {
 type HistoryProps = { messages: ChatMessage[]; progress: ProgressEvent[]; busy: boolean }
 function History({ messages, progress, busy }: HistoryProps) {
   const history = messages.filter(m => m.lab).reverse()
+  const labels = progressLabels(progress, busy)
   return (
     <section>
       <h3>실행 기록</h3>
@@ -55,7 +55,7 @@ function History({ messages, progress, busy }: HistoryProps) {
         <summary>{busy ? '실행 중' : '최근 요청의 진행 내역'}</summary>
         <div role="status" className="live-log">
           {progress.length === 0 ? '응답을 기다리는 중' : progress.map((p, i) => (
-            <div key={i}>{p.kind === 'model' ? '모델' : '도구'} · {p.name} · {progressState[p.state] ?? p.state} · {p.ms}ms</div>
+            <div key={i}>{p.kind === 'model' ? '모델' : '도구'} · {p.name} · {labels[i]} · {p.ms}ms</div>
           ))}
         </div>
       </details>}

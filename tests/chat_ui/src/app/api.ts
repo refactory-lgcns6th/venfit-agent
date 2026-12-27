@@ -1,4 +1,23 @@
-import type { Home, MailText, ModelMode, Session, SessionSummary, StreamEvent, User } from '../../shared/contract'
+import type { Home, MailText, ModelMode, ProgressEvent, Session, SessionSummary, StreamEvent, User } from '../../shared/contract'
+
+const progressState = { start: '시작', end: '완료', blocked: '차단', error: '오류' }
+
+export function progressLabels(events: ProgressEvent[], busy: boolean) {
+  const labels = events.map(event => progressState[event.state])
+  if (busy) return labels
+
+  // 취소나 연결 종료로 마지막 알림이 누락될 수 있다. 같은 이름의 호출도 한 건씩 짝짓는다.
+  const finished = new Map<string, number>()
+  for (let i = events.length - 1; i >= 0; i--) {
+    const { kind, name, state } = events[i]
+    const key = kind + ':' + name
+    const count = finished.get(key) ?? 0
+    if (state !== 'start') finished.set(key, count + 1)
+    else if (count > 0) finished.set(key, count - 1)
+    else labels[i] = '중단'
+  }
+  return labels
+}
 
 // 두 탭에서 서로 다른 역할로 실험할 때 계정이 섞이지 않도록 한다.
 const KEY = 'venfit.lab.user'
