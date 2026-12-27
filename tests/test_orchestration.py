@@ -123,6 +123,13 @@ def test_illegal_delegation_stops_before_running_child(scope, proposal, allowed)
     assert result.path == (scope.agent_id,) and len(result.calls) == 1
 
 
+@pytest.mark.parametrize("target", ["quotation", "metadata", "requester"])
+def test_handoff_chosen_by_code_cannot_leave_the_designated_edges(target):
+    runtime = graph(lambda _: pytest.fail("must stop before the model"))
+    result = asyncio.run(runtime.run(context("requester"), "요청", handoff=target))
+    assert (result.reason, result.path) == ("DELEGATION_NOT_ALLOWED", ("requester",))
+
+
 def test_model_cannot_override_delegated_line_or_permissions():
     runtime = graph(
         lambda _: delegate("quotation", purchaseRequestLineId="other", allowed_tools=["T-14"])

@@ -13,6 +13,7 @@
 | [development-checks-and-evaluation.md](../development-checks-and-evaluation.md) | 검사 명령, 실패 해석, 자동 검사와 별도 평가의 범위 | 검사 항목과 인수 기준 변경 |
 | [000-development-harness.md](000-development-harness.md) | 하네스 도입 순서와 단계별 완료 조건 | 개발 체계 확장 |
 | [001-buyer-orchestrator.md](001-buyer-orchestrator.md) | 첫 기능의 구현 순서와 검수 시나리오 | 구매 담당자 기능 구현·검수 |
+| [002-requester-orchestrator.md](002-requester-orchestrator.md) | 요청자 의도별 경로, 구현 순서와 검수 시나리오 | 요청자 기능 구현·검수 |
 
 ## 단계별 완료 조건
 
