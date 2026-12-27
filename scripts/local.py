@@ -81,6 +81,8 @@ def main():
     exp.add_argument("--real", action="store_true", help="Paid Anthropic model")
     exp.add_argument("--judge", action="store_true", help="Paid AI grading")
     exp.add_argument("--prompt", type=Path, help="Custom system prompt for paid model")
+    intents = commands.add_parser("intents", help="Score requester intent classification")
+    intents.add_argument("--real", action="store_true", help="Paid Anthropic model")
     rev = commands.add_parser("review")
     rev.add_argument("file", type=Path)
     rev.add_argument("case")
@@ -98,6 +100,14 @@ def main():
 
         initialize(DB, True)
         print("더미 업무 데이터만 초기화했습니다.")
+        return
+    if args.cmd == "intents":
+        from tests import intent_eval
+
+        path = REPORTS / f"intents-{uuid4().hex[:12]}.json"
+        report = asyncio.run(intent_eval.run(path, real=args.real))
+        print(intent_eval.summary(report))
+        print(path.relative_to(ROOT))
         return
     from tests import experiments
     from tests.fakes.phoenix import Phoenix
