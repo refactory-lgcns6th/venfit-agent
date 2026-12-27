@@ -2,21 +2,24 @@ import type { Home, MailText, ModelMode, ProgressEvent, Session, SessionSummary,
 
 const progressState = { start: '시작', end: '완료', blocked: '차단', error: '오류' }
 
-export function progressLabels(events: ProgressEvent[], busy: boolean) {
-  const labels = events.map(event => progressState[event.state])
-  if (busy) return labels
+export function progressRows(events: ProgressEvent[], busy: boolean) {
+  const rows = events.map(({ kind, name, state, ms }) => ({ kind, name, label: progressState[state], ms: `${ms}ms` }))
+  if (busy) return rows
 
-  // 취소나 연결 종료로 마지막 알림이 누락될 수 있다. 같은 이름의 호출도 한 건씩 짝짓는다.
-  const finished = new Map<string, number>()
-  for (let i = events.length - 1; i >= 0; i--) {
-    const { kind, name, state } = events[i]
+  // 병렬 호출은 개별 식별자가 없으므로 시작 순서를 추측하지 않고 남은 건수만 표시한다.
+  const pending = new Map<string, ProgressEvent[]>()
+  for (const event of events) {
+    const { kind, name, state } = event
     const key = kind + ':' + name
-    const count = finished.get(key) ?? 0
-    if (state !== 'start') finished.set(key, count + 1)
-    else if (count > 0) finished.set(key, count - 1)
-    else labels[i] = '중단'
+    const calls = pending.get(key) ?? []
+    if (state === 'start') calls.push(event)
+    else calls.pop()
+    pending.set(key, calls)
   }
-  return labels
+  for (const calls of pending.values()) {
+    for (const { kind, name } of calls) rows.push({ kind, name, label: '중단', ms: '' })
+  }
+  return rows
 }
 
 // 두 탭에서 서로 다른 역할로 실험할 때 계정이 섞이지 않도록 한다.

@@ -1,13 +1,18 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { api, confirmTurn, readStream, phoenixLink, progressLabels } from './src/app/api.ts'
+import { api, confirmTurn, readStream, phoenixLink, progressRows } from './src/app/api.ts'
 
 test('스트림이 끝나면 종료 알림을 받지 못한 호출만 중단으로 표시한다', () => {
   const tool = { type: 'progress', kind: 'tool', name: 'T-06', state: 'start', ms: 0 }
   const model = { ...tool, kind: 'model', name: 'mock' }
   const events = [tool, model, { ...tool, state: 'end' }, tool, { ...model, state: 'error' }]
-  assert.deepEqual(progressLabels(events, true), ['시작', '시작', '완료', '시작', '오류'])
-  assert.deepEqual(progressLabels(events, false), ['시작', '시작', '완료', '중단', '오류'])
+  const labels = (events, busy) => progressRows(events, busy).map(row => row.label)
+  assert.deepEqual(labels(events, true), ['시작', '시작', '완료', '시작', '오류'])
+  assert.deepEqual(labels(events, false), ['시작', '시작', '완료', '시작', '오류', '중단'])
+  const parallel = [tool, tool, { ...tool, state: 'end' }]
+  assert.deepEqual(labels(parallel, false), ['시작', '시작', '완료', '중단'])
+  assert.deepEqual(labels([...parallel, { ...tool, state: 'blocked' }], false), ['시작', '시작', '완료', '차단'])
+  assert.deepEqual(labels([model, model], false), ['시작', '시작', '중단', '중단'])
 })
 
 test('UTF-8 분할 수신 중 끝 이벤트를 받으면 뒤늦은 이벤트를 무시한다', async () => {

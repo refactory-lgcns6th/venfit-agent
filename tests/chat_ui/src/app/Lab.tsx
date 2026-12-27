@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { ChatMessage, MailText, ModelMode, ProgressEvent, ReplyTarget, RunLog, Session } from '../../shared/contract'
-import { phoenixLink, progressLabels, stamp } from './api'
+import { phoenixLink, progressRows, stamp } from './api'
 
 export type LabSettings = {
   open: boolean
@@ -47,15 +47,15 @@ function RunDetails({ log, took }: { log: RunLog; took?: number }) {
 type HistoryProps = { messages: ChatMessage[]; progress: ProgressEvent[]; busy: boolean }
 function History({ messages, progress, busy }: HistoryProps) {
   const history = messages.filter(m => m.lab).reverse()
-  const labels = progressLabels(progress, busy)
+  const rows = progressRows(progress, busy)
   return (
     <section>
       <h3>실행 기록</h3>
       {(busy || !!progress.length) && <details open={busy}>
         <summary>{busy ? '실행 중' : '최근 요청의 진행 내역'}</summary>
         <div role="status" className="live-log">
-          {progress.length === 0 ? '응답을 기다리는 중' : progress.map((p, i) => (
-            <div key={i}>{p.kind === 'model' ? '모델' : '도구'} · {p.name} · {labels[i]} · {p.ms}ms</div>
+          {rows.length === 0 ? '응답을 기다리는 중' : rows.map((p, i) => (
+            <div key={i}>{p.kind === 'model' ? '모델' : '도구'} · {p.name} · {p.label}{p.ms && ' · ' + p.ms}</div>
           ))}
         </div>
       </details>}
