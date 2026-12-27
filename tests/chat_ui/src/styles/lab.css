@@ -1,0 +1,85 @@
+.app { height: 100dvh; }
+.top-actions { align-items: center; flex: none; }
+.stages + .top-actions { margin-left: 0; }
+.lab-toggle { border-color: var(--line); }
+.lab-toggle[aria-expanded=true], .sample-label { background: var(--accent-soft); color: var(--accent); }
+.lab-toggle b { color: var(--warn); font-size: 12px; }
+.toasts { top: 64px; }
+.nav-open, .nav-backdrop { display: none; }
+.sample-label { border-radius: var(--r-sm); font-size: 12px; padding: 2px 6px; flex: none; }
+.sample-action { align-self: center; }
+.card-head, .card-foot, .done-line { flex-wrap: wrap; }
+.msg-ai, .msg-user, .panel, .todo-row, .msg-event { overflow-wrap: anywhere; }
+.card .btn, .next-row .btn { white-space: normal; min-height: 36px; height: auto; }
+.field select {
+  color: var(--ink);
+  font: inherit;
+  background: var(--canvas);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  padding: 8px;
+  min-width: 0;
+  width: 100%;
+}
+.field select:focus-visible { outline: 2px solid var(--accent); }
+.lab { font-size: 14px; }
+.lab section, .lab form, .run-details { display: flex; flex-direction: column; gap: 10px; }
+.lab section + section { padding-top: 16px; border-top: 1px solid var(--line); }
+.lab h3 { font-size: 15px; margin: 0; font-weight: 600; }
+.lab p { color: var(--muted); font-size: 13px; margin: 0; }
+.lab .err { color: var(--risk); }
+.lab summary { cursor: pointer; font-weight: 500; color: var(--ink-2); }
+.lab details[open] summary { margin-bottom: 8px; }
+.lab label { font-size: 13px; font-weight: 500; color: var(--ink-2); }
+.lab .field textarea, .lab .field input { font-weight: 400; }
+.lab .btn { flex: none; }
+.lab .mail-content { white-space: pre-wrap; color: var(--ink); }
+.lab .template-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.run-details, .live-log { padding: 12px; border-radius: var(--r-md); background: var(--bg); font-size: 13px; }
+.run-details ul { margin: 0; padding: 0; list-style: none; }
+.run-details ul:empty { display: none; }
+.run-details li { margin-top: 3px; }
+.run-details .trace-id { display: flex; gap: 6px; align-items: start; flex-wrap: wrap; }
+.trace-id code { user-select: all; }
+.lab-alert { position: fixed; bottom: 16px; right: 16px; z-index: 60; max-width: calc(100vw - 32px); background: var(--canvas); color: var(--risk); padding: 10px; box-shadow: var(--shadow-float); }
+@media (max-width: 1120px) {
+  .app, .app.no-panel { grid-template-columns: 268px minmax(0, 1fr); }
+  .panel { position: absolute; right: 0; inset-block: 0; max-width: 100%; z-index: 25; box-shadow: var(--shadow-float); }
+}
+@media (max-width: 760px) {
+  .app, .app.no-panel { grid-template-columns: minmax(0, 1fr); }
+  .app:not(.show-nav) .side { display: none; }
+  .show-nav .side { position: absolute; inset: 0 auto 0 0; width: min(284px, 90vw); z-index: 35; }
+  .nav-backdrop { display: block; position: absolute; inset: 0; z-index: 30; border: 0; background: rgb(0 0 0 / 35%); }
+  .nav-open { display: inline-flex; flex: none; }
+  .conv-more { opacity: 1; }
+  .toast { max-width: calc(100vw - 32px); }
+}
+@container (max-width: 700px) {
+  .top { padding-inline: 12px; gap: 8px; }
+  .top-title .mono { display: none; }
+  .col { padding: 20px 14px 32px; gap: 18px; }
+  .dock { padding: 0 14px 12px; }
+  .chips { flex-wrap: nowrap; overflow-x: auto; }
+  .chip { white-space: nowrap; }
+  .hello h2 { font-size: 24px; }
+  .home { padding-top: 32px; }
+  .msg-ai { grid-template-columns: 26px minmax(0, 1fr); gap: 8px; }
+  .msg-ai .ai-mark { width: 26px; height: 26px; }
+  .card-head, .card-body, .card-foot { padding-inline: 12px; }
+  .kv, .options { grid-template-columns: 70px minmax(0, 1fr); column-gap: 8px; }
+  .kv.with-status { grid-template-columns: 58px minmax(0, 1fr) auto; }
+  .lanes { display: none; }
+  .ghost { width: auto; }
+}
+@container (max-width: 540px) {
+  .top { flex-wrap: wrap; height: auto; min-height: 54px; padding-block: 8px; }
+  .top-title { flex: 1; gap: 4px; }
+  .top-actions { gap: 2px; }
+  .stages { order: 1; width: 100%; justify-content: center; overflow-x: auto; padding: 4px; }
+  .composer-bar .hint { display: none; }
+  .composer-field textarea, .field input, .field textarea { font-size: 16px; }
+  .todo-row { gap: 8px; padding-inline: 0; }
+  .todo-row em { white-space: normal; max-width: 35%; }
+  .card .btn, .next-row .btn { max-width: 100%; }
+}

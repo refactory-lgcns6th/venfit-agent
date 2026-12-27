@@ -1,0 +1,20 @@
+{
+  "name": "venfit-chat-lab",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc && vite build",
+    "test": "node --experimental-strip-types --test api.test.mjs"
+  },
+  "dependencies": {
+    "pretendard": "1.3.9",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "typescript": "~5.8.3",
+    "vite": "^7.0.0"
+  }
+}
