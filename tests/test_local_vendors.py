@@ -256,7 +256,10 @@ def test_missing_graph_does_not_become_verified_or_an_empty_result(client):
     )
 
 
-def test_evaluation_can_use_existing_evidence_without_a_new_collection(client):
+def test_evaluation_can_use_existing_evidence_without_a_new_collection(tmp_path, monkeypatch):
+    # Start before the second vendor is ranked. Saved snapshots cannot be overwritten.
+    monkeypatch.setattr("tests.fakes.tools.vendors.INITIAL_RANKING", ("vendor-1",))
+    client = TestClient(create_app(tmp_path / "unranked.sqlite"))
     h = headers("recommendation")
     run = client.get(SAVED, headers=h).json()["data"]["runs"][0]["evalRunId"]
     url = API + f"/eval-runs/{run}/vendors/vendor-2"

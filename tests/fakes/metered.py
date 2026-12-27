@@ -10,7 +10,7 @@ from time import monotonic
 from typing import Literal
 
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import SystemMessage
+from langchain_core.messages import BaseMessage, SystemMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from pydantic import Field
 
@@ -52,6 +52,7 @@ class Metered(BaseChatModel):
     usd: Decimal = Field(gt=0, allow_inf_nan=False)
     input_rate: Decimal = Field(gt=0, allow_inf_nan=False, decimal_places=6)
     output_rate: Decimal = Field(gt=0, allow_inf_nan=False, decimal_places=6)
+    history: list[BaseMessage] = Field(default_factory=list, exclude=True)
     usage: list[dict] = Field(default_factory=list)
 
     @property
@@ -106,6 +107,9 @@ class Metered(BaseChatModel):
             )
         elif tools:
             model = model.bind_tools(tools, tool_choice=tool_choice)
+        if self.history:
+            first = int(isinstance(messages[0], SystemMessage))
+            messages = [*messages[:first], *self.history, *messages[first:]]
         # Reserve UTF-8 bytes plus formatting overhead for synthetic text and tool schemas.
         inputs = sum(len(m.model_dump_json().encode()) for m in messages) + 1024
         if tools:

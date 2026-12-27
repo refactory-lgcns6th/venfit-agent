@@ -23,7 +23,7 @@
 | [tests/test_runtime.py](tests/test_runtime.py) | 서버 수명 주기, 오프라인 그래프 실행, 예시 설정으로 모델 초기화 검사 |
 | [tests/test_harness.py](tests/test_harness.py) | 합성 브리핑, 도구 제한, 호출 기록과 품목행별 결과·오류 격리 검사 |
 | [roles.py](src/venfit_agent/roles.py)와 [orchestration.py](src/venfit_agent/orchestration.py) | 역할별 지시문·조회 권한·위임 관계와 LangGraph 실행. 변경 시 [위임 검사](tests/test_orchestration.py)를 함께 갱신한다. |
-| [tests/local_chat.py](tests/local_chat.py)와 [테스트 화면](tests/local_chat.html) | [요청자·구매 담당자 채팅 수동 검사](README.md#로컬-채팅-테스트) 전용. 제품 앱과 분리하고 기본값은 모의 모델로 유지한다. |
+| [tests/local_chat.py](tests/local_chat.py)와 [테스트 화면](tests/chat_ui/src/app/RealApp.tsx) | [요청자·구매 담당자 채팅 수동 검사](README.md#로컬-채팅-테스트) 전용. 제품 앱과 분리하고 기본값은 모의 모델로 유지한다. [샘플 업무](tests/fakes/lab_workflow.py)는 로컬 합성 자료만 사용한다. |
 
 ## 개발 명령어
 
