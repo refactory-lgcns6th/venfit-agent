@@ -2,7 +2,7 @@
 
 ## 프로젝트 개요와 기술 스택
 
-벤핏은 제조사의 구매 요청부터 업체 추천, 견적 비교, 협상, ERP 인계까지 지원한다. 이 저장소는 고객사 환경에서 실행할 AI 서비스를 담당한다. [#8](https://github.com/refactory-lgcns6th/venfit-agent/issues/8)에서 공통 실행 모듈을 만들고 구매 담당자 브리핑으로 첫 동작을 검증한다.
+벤핏은 제조사의 구매요청부터 업체 추천, 견적 비교, 협상, ERP 전송까지 지원한다. 이 저장소는 고객사 환경에서 실행할 AI 서비스를 담당한다. [#8](https://github.com/refactory-lgcns6th/venfit-agent/issues/8)에서 공통 실행 모듈을 만들고 구매 담당자 브리핑으로 첫 동작을 검증한다.
 
 - 개발 하네스는 Python 3.13, Ruff, pytest를 사용한다. GitHub Actions는 Python 3.13에서 로컬과 같은 검사를 실행한다. 기본 검사에는 FastAPI 상태 확인과 고정 모델·모의 도구를 이용한 공통 실행 하네스 검증이 포함된다.
 - 제품 설계상 FastAPI가 Spring Boot의 실행 요청을 받고, LangGraph가 상태와 위임을 관리한다. LangChain 미들웨어는 모델·도구 호출을 검사한다. 모델은 로컬에서 Anthropic, AWS에서 Bedrock을 사용하고, 체크포인트는 PostgreSQL, 임시 캐시는 Valkey에 둔다. 실제 연동 여부는 코드와 테스트로 확인한다.

@@ -158,7 +158,7 @@ def requester_reply(question: str) -> AIMessage:
     text = question.replace(" ", "")
     if requester_lookup(text):
         return AIMessage(
-            content="모의 환경에서 요청자 본인의 구매 요청 상태 조회는 아직 지원하지 않습니다."
+            content="모의 환경에서 요청자 본인의 구매요청 상태 조회는 아직 지원하지 않습니다."
         )
     if "구매요청" in text or "보완" in text:
         return delegate("intake")
