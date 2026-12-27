@@ -3,6 +3,7 @@ import json
 import logging
 
 from langchain.agents.middleware import AgentMiddleware, ModelRequest, ToolCallRequest
+from langchain.agents.structured_output import StructuredOutputValidationError
 from langchain.messages import AIMessage, ToolMessage
 from langchain.tools import BaseTool
 
@@ -66,6 +67,10 @@ class ExecutionMiddleware(AgentMiddleware):
         except RunStoppedError:
             state.record("model", "BLOCKED")
             raise
+        except StructuredOutputValidationError as exc:
+            usage = exc.ai_message.usage_metadata or {}
+            state.record("model", "BLOCKED", usage.get("input_tokens"), usage.get("output_tokens"))
+            raise RunStoppedError("VALIDATION_FAILED") from None
         except Exception as exc:
             # The message may contain prompts or credentials, so keep only the type.
             logger.warning("model call failed: %s", type(exc).__name__)

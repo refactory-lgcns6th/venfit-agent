@@ -1,6 +1,8 @@
 import asyncio
+import importlib
 import json
 import logging
+import sys
 
 import pytest
 from langchain_core.messages import AIMessage
@@ -44,11 +46,22 @@ def test_text_and_draft_flag_are_sent_apart_and_every_intent_is_returned():
 
 
 @pytest.mark.parametrize("content", ["새 요청 같아요", '{"intents":[]}', '{"intents":["BUY"]}'])
-def test_answer_outside_the_list_fails_and_logs_only_the_error_type(content, caplog):
+def test_answer_outside_the_list_stops_and_keeps_token_counts(content):
+    usage = {"input_tokens": 5, "output_tokens": 3, "total_tokens": 8}
+    intents, result = ask(lambda _: AIMessage(content=content, usage_metadata=usage))
+    assert (intents, result.status, result.reason) == ([], "STOPPED", "VALIDATION_FAILED")
+    call = result.calls[0]
+    assert (call.status, call.input_tokens, call.output_tokens) == ("BLOCKED", 5, 3)
+
+
+def test_model_error_logs_only_the_error_type(caplog):
+    def reply(_):
+        raise ValueError("synthetic prompt text")
+
     with caplog.at_level(logging.WARNING):
-        intents, result = ask(lambda _: AIMessage(content=content))
+        intents, result = ask(reply)
     assert intents == [] and result.reason == "MODEL_ERROR"
-    assert caplog.messages == ["model call failed: StructuredOutputValidationError"]
+    assert caplog.messages == ["model call failed: ValueError"]
 
 
 def test_instructions_do_not_contain_the_test_sentences():
@@ -61,7 +74,7 @@ def test_free_run_lists_wrong_answers(tmp_path, monkeypatch):
     right = sum(c["expect"] == ["GENERAL"] for c in fixture("requester_intents.json"))
     text = intent_eval.summary(report)
     assert f"맞음 {right}/{report['total']}" in text and "유료 호출 0번" in text
-    assert text.count("틀림 ") == report["total"] - right
+    assert text.count("\n틀림 ") == report["total"] - right and "채점 못 함" not in text
 
 
 def test_paid_run_sends_the_answer_format_and_stops_at_the_limit(tmp_path, monkeypatch):
@@ -92,4 +105,18 @@ def test_paid_run_sends_the_answer_format_and_stops_at_the_limit(tmp_path, monke
     assert formats == ["json_schema"] * 3
     assert [r["passed"] for r in report["runs"]] == [True, True, False]
     assert report["paidCalls"] == 2 and report["costUsd"] == pytest.approx(0.00004)
-    assert "한도에 도달해" in intent_eval.summary(report)
+    assert [u["inputTokens"] for u in report["usage"]] == [5, 5]
+    text = intent_eval.summary(report)
+    assert text.startswith(f"맞음 2/{report['total']}, 틀림 0, 채점 못 함 {report['total'] - 2}")
+
+
+def test_command_fails_when_a_sentence_was_not_scored(monkeypatch):
+    def reply(_):
+        raise ValueError
+
+    monkeypatch.setattr(intent_eval, "always_general", reply)
+    monkeypatch.setattr(intent_eval, "save", lambda *_: None)
+    monkeypatch.setattr(sys, "argv", ["local.py", "intents"])
+    monkeypatch.syspath_prepend(intent_eval.ROOT / "scripts")
+    with pytest.raises(SystemExit, match="채점하지 못한"):
+        importlib.import_module("local").main()

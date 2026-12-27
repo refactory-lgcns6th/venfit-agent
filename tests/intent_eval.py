@@ -61,6 +61,7 @@ async def run(path, *, real=False):
         "costUsd": sum(
             u["estimatedCostUsd"] if u["costUsd"] is None else u["costUsd"] for u in usage
         ),
+        "usage": usage,
         "runs": rows,
     }
     save(path, report)
@@ -69,16 +70,19 @@ async def run(path, *, real=False):
 
 def summary(report):
     rows = report["runs"]
-    lines = [f"맞음 {sum(r['passed'] for r in rows)}/{report['total']}"]
+    scored = [r for r in rows if not r["reason"]]
+    right = sum(r["passed"] for r in scored)
+    lines = [f"맞음 {right}/{report['total']}, 틀림 {len(scored) - right}"]
+    if len(scored) < report["total"]:
+        lines[0] += f", 채점 못 함 {report['total'] - len(scored)}"
     if report["versions"]["model"] == "mock":
         lines[0] += " (가짜 AI가 모두 GENERAL로 답한 점수. 명령 확인용)"
-    if len(rows) < report["total"]:
-        lines.append(f"한도에 도달해 {report['total'] - len(rows)}개는 풀지 않음")
     for r in rows:
-        if not r["passed"]:
-            got = "+".join(r["got"]) or f"실패({r['reason']})"
+        if r["reason"]:
+            lines.append(f"채점 못 함 {r['id']} {r['reason']}")
+        elif not r["passed"]:
             draft = " [초안 있음]" if r["draft"] else ""
             lines.append(f"틀림 {r['id']}{draft} {r['text']}")
-            lines.append(f"     정답 {'+'.join(r['expect'])} / 답 {got}")
+            lines.append(f"     정답 {'+'.join(r['expect'])} / 답 {'+'.join(r['got'])}")
     lines.append(f"유료 호출 {report['paidCalls']}번, ${report['costUsd']:.4f}")
     return "\n".join(lines)

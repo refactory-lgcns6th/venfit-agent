@@ -108,6 +108,8 @@ def main():
         report = asyncio.run(intent_eval.run(path, real=args.real))
         print(intent_eval.summary(report))
         print(path.relative_to(ROOT))
+        if any(r["reason"] for r in report["runs"]):
+            raise SystemExit("채점하지 못한 문장이 있습니다.")
         return
     from tests import experiments
     from tests.fakes.phoenix import Phoenix
