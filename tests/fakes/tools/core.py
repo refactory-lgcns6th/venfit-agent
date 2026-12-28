@@ -24,6 +24,15 @@ CODE_TOOLS = {
 }
 
 
+def callers(tool, method):
+    """Agents allowed to call one tool operation. Swagger lists the same set."""
+    if tool == "T-17" and method == "GET":
+        return {"negotiation", "erp"}
+    return {k for k, role in AGENTS.items() if tool in role.read_tools} | {
+        k for k, tools in CODE_TOOLS.items() if tool in tools
+    }
+
+
 def fail(status: int, code: str) -> NoReturn:
     raise HTTPException(status, code)
 
@@ -61,13 +70,8 @@ class Session:
 
     def authorize(self, request: Request):
         tool = request.scope["route"].name
-        role = AGENTS.get(self.agent)
-        allowed = set(role.read_tools if role else ()) | CODE_TOOLS.get(self.agent, set())
-        if tool == "T-17" and request.method == "GET":
-            allowed.discard(tool)
-            if self.agent in {"negotiation", "erp"}:
-                allowed.add(tool)
-        if tool not in allowed or request.headers.get("X-Stage") != "DEMO":
+        stage = request.headers.get("X-Stage")
+        if self.agent not in callers(tool, request.method) or stage != "DEMO":
             fail(403, "ACTION_NOT_ALLOWED")
         grant = self.require("grant", self.run)
         params = request.path_params

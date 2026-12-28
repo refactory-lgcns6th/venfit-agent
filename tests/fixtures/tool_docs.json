@@ -1,0 +1,1256 @@
+{
+  "T-06_briefing": {
+    "agent": "buyer",
+    "response": {
+      "data": {
+        "groups": {
+          "OVERDUE": [],
+          "DUE_TODAY": [
+            {
+              "type": "REPLY_ARRIVED",
+              "purchaseRequestId": "pr-demo",
+              "purchaseRequestLineId": "line-10",
+              "dueAt": "2026-12-23T07:00:00Z",
+              "nextAction": "회신 확인",
+              "onHold": false
+            }
+          ],
+          "UPCOMING": [],
+          "NO_DUE": []
+        },
+        "asOf": "2026-12-23T01:00:00Z"
+      },
+      "meta": {
+        "asOf": "2026-12-23T01:00:00Z",
+        "nextCursor": null,
+        "partial": true,
+        "failedSources": [
+          "APPROVAL_PENDING"
+        ]
+      }
+    }
+  },
+  "T-26_records": {
+    "agent": "buyer",
+    "params": {
+      "purchaseRequestLineId": "line-10"
+    },
+    "response": {
+      "data": {
+        "stage": "QUOTATION",
+        "onHold": false,
+        "records": [
+          {
+            "createdAt": "2026-12-23T01:00:00Z",
+            "kind": "STATUS",
+            "actorKind": "SYSTEM",
+            "actor": "데모",
+            "targetType": "PR",
+            "targetId": "pr-demo",
+            "detail": "구매요청 접수"
+          },
+          {
+            "createdAt": "2026-12-23T01:00:00Z",
+            "kind": "STATUS",
+            "actorKind": "SYSTEM",
+            "actor": "데모",
+            "targetType": "LINE",
+            "targetId": "line-10",
+            "detail": "밸브 견적 회신 도착"
+          }
+        ]
+      },
+      "meta": {
+        "asOf": "2026-12-23T01:00:00Z",
+        "nextCursor": null,
+        "partial": false,
+        "failedSources": []
+      }
+    }
+  },
+  "T-05_status": {
+    "agent": "buyer",
+    "params": {
+      "purchaseRequestId": "pr-demo"
+    },
+    "response": {
+      "data": {
+        "status": {
+          "stage": "IN_PROGRESS",
+          "lines": [
+            {
+              "purchaseRequestLineId": "line-10",
+              "purchaseRequestId": "pr-demo",
+              "lineNo": 10,
+              "itemCode": "ITEM-001",
+              "itemName": "밸브",
+              "rawText": "밸브 SUS304 DN25",
+              "requestedQty": 10,
+              "requestedUom": "EA",
+              "requestedDeliveryDate": "2027-01-25",
+              "missingFields": [],
+              "confirmedFields": [
+                "itemName",
+                "requestedUom"
+              ],
+              "stage": "QUOTATION"
+            },
+            {
+              "purchaseRequestLineId": "line-20",
+              "purchaseRequestId": "pr-demo",
+              "lineNo": 20,
+              "itemCode": "ITEM-002",
+              "itemName": "볼트",
+              "rawText": "볼트 M8x25",
+              "requestedQty": 10,
+              "requestedUom": "EA",
+              "requestedDeliveryDate": "2027-01-25",
+              "missingFields": [],
+              "confirmedFields": [
+                "itemName",
+                "requestedUom"
+              ],
+              "stage": "WAITING"
+            }
+          ],
+          "asOf": "2026-12-23T01:00:00Z"
+        }
+      },
+      "meta": {
+        "asOf": "2026-12-23T01:00:00Z",
+        "nextCursor": null,
+        "partial": false,
+        "failedSources": []
+      }
+    }
+  },
+  "T-08_transactions": {
+    "agent": "buyer",
+    "params": {
+      "businessRegNo": "0000000001",
+      "itemCode": "ITEM-001",
+      "from": "2026-01-01",
+      "to": "2026-12-31"
+    },
+    "response": {
+      "data": {
+        "tradingStatus": "TRADABLE",
+        "status": "FOUND",
+        "records": [
+          {
+            "vendorId": "vendor-1",
+            "itemCode": "ITEM-001",
+            "unitPrice": 8500,
+            "orderedAt": "2026-11-01",
+            "qty": "10.000"
+          }
+        ]
+      },
+      "meta": {
+        "asOf": "2026-12-23T01:00:00Z",
+        "nextCursor": null,
+        "partial": false,
+        "failedSources": []
+      }
+    }
+  },
+  "T-09_metadata": {
+    "agent": "buyer",
+    "params": {
+      "vendorId": "vendor-1",
+      "metaCodes": [
+        "QUALITY_CERT"
+      ]
+    },
+    "response": {
+      "data": {
+        "values": [
+          {
+            "metaCode": "QUALITY_CERT",
+            "metaVersion": 1,
+            "value": "ISO 9001",
+            "collectionOrigin": "BASE",
+            "evidenceRefs": [
+              "b24303ae-73db-52b2-b7e7-f3bb28e3ced5"
+            ],
+            "status": "FOUND",
+            "validUntil": "2027-01-31T23:59:59Z"
+          }
+        ]
+      },
+      "meta": {
+        "asOf": "2026-12-23T01:00:00Z",
+        "nextCursor": null,
+        "partial": false,
+        "failedSources": []
+      }
+    }
+  },
+  "T-23_sessions": {
+    "agent": "buyer",
+    "params": {
+      "prNo": "PR-0001"
+    },
+    "response": {
+      "data": [
+        {
+          "conversationId": "chat-pr-demo",
+          "lastActiveAt": "2026-12-23T01:00:00Z",
+          "isReadOnly": false,
+          "linkStatus": "LINKED",
+          "prNos": [
+            "PR-0001"
+          ],
+          "hasActiveWork": true,
+          "items": [
+            {
+              "itemName": "밸브",
+              "itemCode": "ITEM-001"
+            },
+            {
+              "itemName": "볼트",
+              "itemCode": "ITEM-002"
+            }
+          ]
+        }
+      ],
+      "meta": {
+        "asOf": "2026-12-23T01:00:00Z",
+        "nextCursor": null,
+        "partial": false,
+        "failedSources": []
+      }
+    }
+  },
+  "T-28_recommendation": {
+    "agent": "buyer",
+    "params": {
+      "purchaseRequestLineId": "line-10"
+    },
+    "response": {
+      "data": {
+        "runs": [
+          {
+            "evalRunId": "1bbcbf83-7e20-5452-8b27-418ac7e29892",
+            "trigger": "PR_REGISTERED",
+            "status": "DONE",
+            "criteria": [],
+            "exclusions": [],
+            "shownRounds": 1,
+            "hasMore": false,
+            "isFallbackModel": false,
+            "vendors": [
+              {
+                "evalCandidateId": "beaa0f55-abe7-57a0-96f3-c452df4ece57",
+                "vendorId": "vendor-1",
+                "vendorName": "가온정밀",
+                "isExistingSupplier": true,
+                "erpTradingStatus": "TRADABLE",
+                "status": "RECOMMENDABLE",
+                "rank": 1,
+                "shownRound": 1,
+                "reason": "밸브 취급과 품질 인증을 확인했습니다.",
+                "specMatch": "VERIFIED",
+                "matchedSpecCount": 1,
+                "totalSpecCount": 1,
+                "judgments": []
+              },
+              {
+                "evalCandidateId": "78648c72-98b8-5dd7-9800-63d6f76373ff",
+                "vendorId": "vendor-2",
+                "vendorName": "나래기공",
+                "isExistingSupplier": true,
+                "erpTradingStatus": "TRADABLE",
+                "status": "RECOMMENDABLE",
+                "rank": 2,
+                "shownRound": 1,
+                "reason": "밸브 취급과 품질 인증을 확인했습니다.",
+                "specMatch": "VERIFIED",
+                "matchedSpecCount": 1,
+                "totalSpecCount": 1,
+                "judgments": []
+              }
+            ],
+            "result": "RECOMMENDED"
+          }
+        ],
+        "selectedVendorIds": [],
+        "mirrorVersion": 1
+      },
+      "meta": {
+        "asOf": "2026-12-23T01:00:00Z",
+        "nextCursor": null,
+        "partial": false,
+        "failedSources": []
+      }
+    }
+  },
+  "T-24_budget": {
+    "agent": "harness",
+    "params": {
+      "taskRunId": "run-demo"
+    },
+    "response": {
+      "data": {
+        "remaining": {
+          "calls": 100,
+          "tokens": 1000000,
+          "costUsd": "10",
+          "timeSec": 600
+        },
+        "perModel": [],
+        "metadataCalls": {
+          "purchaseRequestLineId": "line-10",
+          "used": 0,
+          "limit": 3
+        }
+      },
+      "meta": {
+        "asOf": "2026-12-23T01:00:00Z",
+        "nextCursor": null,
+        "partial": false,
+        "failedSources": []
+      }
+    }
+  },
+  "T-33_usage": {
+    "agent": "harness",
+    "params": {
+      "taskRunId": "run-demo"
+    },
+    "body": {
+      "status": "STARTED",
+      "agent": "buyer",
+      "judgmentName": "briefing",
+      "modelId": "mock-model",
+      "estimatedCostUsd": "0.01"
+    },
+    "response": {
+      "data": {
+        "llmUsageId": "efcff396-e9e2-4379-88c1-25d41519f631",
+        "status": "STARTED"
+      },
+      "meta": {
+        "asOf": "2026-12-23T01:00:00Z",
+        "nextCursor": null,
+        "partial": false,
+        "failedSources": []
+      }
+    }
+  },
+  "T-34_finish": {
+    "agent": "harness",
+    "params": {
+      "taskRunId": "run-demo"
+    },
+    "body": {
+      "status": "DONE"
+    },
+    "response": {
+      "data": {
+        "taskRunId": "run-demo",
+        "status": "DONE"
+      },
+      "meta": {
+        "asOf": "2026-12-23T01:00:00Z",
+        "nextCursor": null,
+        "partial": false,
+        "failedSources": []
+      }
+    }
+  },
+  "T-02_items": {
+    "agent": "intake",
+    "params": {
+      "code": "ITEM-001"
+    },
+    "response": {
+      "data": {
+        "result": "SINGLE",
+        "items": [
+          {
+            "itemCode": "ITEM-001",
+            "itemName": "밸브",
+            "unit": "EA",
+            "specType": "VALVE",
+            "spec": "SUS304 DN25",
+            "model": "VALVE-001"
+          }
+        ]
+      },
+      "meta": {
+        "asOf": "2026-12-23T01:00:00Z",
+        "nextCursor": null,
+        "partial": false,
+        "failedSources": []
+      }
+    }
+  },
+  "T-27_convert": {
+    "agent": "intake",
+    "params": {
+      "purchaseRequestLineId": "line-10"
+    },
+    "body": {
+      "itemCode": "ITEM-001"
+    },
+    "response": {
+      "data": {
+        "erpQty": "10.000",
+        "erpUom": "EA",
+        "conversionEvidence": {
+          "itemCode": "ITEM-001",
+          "factor": 1
+        }
+      },
+      "meta": {
+        "asOf": "2026-12-23T01:00:00Z",
+        "nextCursor": null,
+        "partial": false,
+        "failedSources": []
+      }
+    }
+  },
+  "T-03_draft": {
+    "agent": "intake",
+    "params": {
+      "purchaseRequestId": "pr-demo",
+      "If-Match": "1"
+    },
+    "body": {
+      "versionNo": 1,
+      "lines": [
+        {
+          "purchaseRequestLineId": "line-20",
+          "lineNo": 20,
+          "rawText": "볼트 스무 개",
+          "itemName": "볼트",
+          "requestedQty": "20.000",
+          "requestedUom": "EA",
+          "requestedDeliveryDate": "2027-01-30",
+          "missingFields": []
+        }
+      ]
+    },
+    "response": {
+      "data": {
+        "purchaseRequestId": "pr-demo",
+        "versionNo": 2
+      },
+      "meta": {
+        "asOf": "2026-12-23T01:00:00Z",
+        "nextCursor": null,
+        "partial": false,
+        "failedSources": []
+      }
+    }
+  },
+  "T-01_resolve": {
+    "agent": "quotation",
+    "body": {
+      "text": "밸브",
+      "limit": 3
+    },
+    "response": {
+      "data": {
+        "bundleVersion": 1,
+        "candidates": [
+          {
+            "termId": "1650a8c8-c774-5243-af6b-9bf16bb0969b",
+            "rawText": "밸브",
+            "expressionType": "ITEM",
+            "definition": "SUS304 DN25",
+            "score": 1
+          },
+          {
+            "termId": "1c8afacb-caa9-5fb5-a891-185b79d60b0d",
+            "rawText": "체크밸브",
+            "expressionType": "ITEM",
+            "definition": "20A",
+            "score": 0.8
+          },
+          {
+            "termId": "112d86f1-e8a5-5af8-8220-5783fb712f05",
+            "rawText": "솔레노이드밸브",
+            "expressionType": "ITEM",
+            "definition": "DC24V",
+            "score": 0.8
+          }
+        ]
+      },
+      "meta": {
+        "asOf": "2026-12-23T01:00:00Z",
+        "nextCursor": null,
+        "partial": false,
+        "failedSources": []
+      }
+    }
+  },
+  "T-07_candidates": {
+    "agent": "recommendation",
+    "body": {
+      "purchaseRequestLineId": "line-10",
+      "specs": {
+        "category": [
+          "밸브"
+        ],
+        "specList": []
+      },
+      "terms": [],
+      "embeddingModelId": "amazon.titan-embed-text-v2:0"
+    },
+    "response": {
+      "data": {
+        "candidates": [
+          {
+            "vendorId": "vendor-1",
+            "businessRegNo": "0000000001",
+            "bizStatus": "ACTIVE",
+            "bizStatusAsOf": "2026-12-23T01:00:00Z",
+            "matchedItems": [
+              {
+                "itemId": "vendor-1/ITEM-001",
+                "rawName": "밸브",
+                "termId": "1650a8c8-c774-5243-af6b-9bf16bb0969b"
+              }
+            ],
+            "textScore": 1.0
+          },
+          {
+            "vendorId": "vendor-2",
+            "businessRegNo": "0000000002",
+            "bizStatus": "ACTIVE",
+            "bizStatusAsOf": "2026-12-23T01:00:00Z",
+            "matchedItems": [
+              {
+                "itemId": "vendor-2/ITEM-001",
+                "rawName": "밸브",
+                "termId": "1650a8c8-c774-5243-af6b-9bf16bb0969b"
+              }
+            ],
+            "textScore": 1.0
+          },
+          {
+            "vendorId": "vendor-23",
+            "businessRegNo": "0000000023",
+            "bizStatus": "ACTIVE",
+            "bizStatusAsOf": "2026-12-23T01:00:00Z",
+            "matchedItems": [
+              {
+                "itemId": "vendor-23/ITEM-012",
+                "rawName": "체크밸브",
+                "termId": "1c8afacb-caa9-5fb5-a891-185b79d60b0d"
+              }
+            ],
+            "textScore": 1.0
+          },
+          {
+            "vendorId": "vendor-24",
+            "businessRegNo": "0000000024",
+            "bizStatus": "ACTIVE",
+            "bizStatusAsOf": "2026-12-23T01:00:00Z",
+            "matchedItems": [
+              {
+                "itemId": "vendor-24/ITEM-012",
+                "rawName": "체크밸브",
+                "termId": "1c8afacb-caa9-5fb5-a891-185b79d60b0d"
+              }
+            ],
+            "textScore": 1.0
+          }
+        ],
+        "distributionVersion": 1
+      },
+      "meta": {
+        "asOf": "2026-12-23T01:00:00Z",
+        "nextCursor": null,
+        "partial": false,
+        "failedSources": []
+      }
+    }
+  },
+  "T-10_collect": {
+    "agent": "recommendation",
+    "params": {
+      "Idempotency-Key": "11111111-1111-4111-8111-111111111111"
+    },
+    "body": {
+      "purchaseRequestLineId": "line-10",
+      "targets": [
+        {
+          "vendorId": "vendor-2",
+          "metaCodes": [
+            "QUALITY_CERT"
+          ]
+        }
+      ],
+      "triggerKind": "AUTO"
+    },
+    "response": {
+      "data": {
+        "evalRunId": "f7e6c065-c8af-581c-b035-dbd11f329815",
+        "callNo": 1,
+        "callsRemaining": 2
+      },
+      "meta": {
+        "asOf": "2026-12-23T01:00:00Z",
+        "nextCursor": null,
+        "partial": false,
+        "failedSources": []
+      }
+    }
+  },
+  "T-11_search": {
+    "agent": "metadata",
+    "body": {
+      "query": "품질 인증",
+      "domainHints": []
+    },
+    "response": {
+      "data": {
+        "results": [
+          {
+            "url": "https://vendor-2.example.invalid/cert",
+            "title": "나래기공",
+            "snippet": "나래기공 밸브 품질 인증 ISO 9001"
+          }
+        ]
+      },
+      "meta": {
+        "asOf": "2026-12-23T01:00:00Z",
+        "nextCursor": null,
+        "partial": false,
+        "failedSources": []
+      }
+    }
+  },
+  "T-12_fetch": {
+    "agent": "metadata",
+    "body": {
+      "url": "https://vendor-2.example.invalid/cert"
+    },
+    "response": {
+      "data": {
+        "storageRef": "synthetic/vendor-2",
+        "text": "<data>나래기공 밸브 품질 인증 ISO 9001</data>",
+        "fetchedAt": "2026-12-23T01:00:00Z",
+        "trustLevel": "SYNTHETIC"
+      },
+      "meta": {
+        "asOf": "2026-12-23T01:00:00Z",
+        "nextCursor": null,
+        "partial": false,
+        "failedSources": []
+      }
+    }
+  },
+  "T-30_observe": {
+    "agent": "metadata",
+    "params": {
+      "vendorId": "vendor-2"
+    },
+    "body": {
+      "evalRunId": "f7e6c065-c8af-581c-b035-dbd11f329815",
+      "metaCode": "QUALITY_CERT",
+      "validUntil": "2027-06-30",
+      "result": "FOUND",
+      "value": "ISO 9001",
+      "sourceUrl": "https://vendor-2.example.invalid/cert",
+      "snippet": "품질 인증 ISO 9001"
+    },
+    "response": {
+      "data": {
+        "vendorMetaId": "0992b74a-9316-4ca0-b3ba-f6010aef4fbc",
+        "evidenceId": "2f0650ce-7e61-4f88-a94d-e95f151da252"
+      },
+      "meta": {
+        "asOf": "2026-12-23T01:00:00Z",
+        "nextCursor": null,
+        "partial": false,
+        "failedSources": []
+      }
+    }
+  },
+  "T-13_save": {
+    "agent": "recommendation",
+    "params": {
+      "evalRunId": "f7e6c065-c8af-581c-b035-dbd11f329815",
+      "vendorId": "vendor-2"
+    },
+    "body": {
+      "status": "RECOMMENDABLE",
+      "erpTradingStatus": "TRADABLE",
+      "bizStatus": "ACTIVE",
+      "rank": 1,
+      "reason": "밸브를 취급하고 품질 인증이 유효함",
+      "reasonEvidenceIds": [
+        "e2c30b67-8e05-5877-8b82-4457d4e11764"
+      ],
+      "specMatch": "VERIFIED",
+      "itemMatch": {
+        "matchedSpecCount": 1,
+        "totalSpecCount": 1,
+        "matches": []
+      },
+      "judgments": [
+        {
+          "criterionKey": "QUALITY_CERT",
+          "round": 1,
+          "isRequired": true,
+          "verdict": "MET",
+          "judgedBy": "recommendation",
+          "reason": "ISO 9001 확인",
+          "evidenceIds": [
+            "e2c30b67-8e05-5877-8b82-4457d4e11764"
+          ]
+        }
+      ]
+    },
+    "response": {
+      "data": {
+        "evalCandidateId": "d6bbd618-7ab7-4cae-b2a5-45d32d91028f"
+      },
+      "meta": {
+        "asOf": "2026-12-23T01:00:00Z",
+        "nextCursor": null,
+        "partial": false,
+        "failedSources": []
+      }
+    }
+  },
+  "T-32_schema": {
+    "agent": "recommendation",
+    "params": {
+      "specType": "VALVE"
+    },
+    "response": {
+      "data": {
+        "graphSchemaVersionId": "demo-1",
+        "specType": "VALVE",
+        "nodes": [
+          {
+            "label": "Item",
+            "description": "합성 취급 품목"
+          }
+        ],
+        "relations": [],
+        "properties": [
+          {
+            "owner": "Item",
+            "name": "itemCode",
+            "dataType": "string"
+          },
+          {
+            "owner": "Item",
+            "name": "itemName",
+            "dataType": "string"
+          },
+          {
+            "owner": "Item",
+            "name": "spec",
+            "dataType": "string"
+          },
+          {
+            "owner": "Item",
+            "name": "model",
+            "dataType": "string"
+          }
+        ],
+        "units": [
+          {
+            "canonicalUnit": "EA",
+            "aliases": [
+              "개"
+            ]
+          }
+        ]
+      },
+      "meta": {
+        "asOf": "2026-12-23T01:00:00Z",
+        "nextCursor": null,
+        "partial": false,
+        "failedSources": []
+      }
+    }
+  },
+  "T-25_graph": {
+    "agent": "recommendation",
+    "body": {
+      "query": "MATCH (i:Item) WHERE i.itemCode = $code RETURN i",
+      "parameters": {
+        "code": "ITEM-001"
+      }
+    },
+    "response": {
+      "data": {
+        "verification": "DONE",
+        "rows": [
+          {
+            "i": {
+              "itemCode": "ITEM-001",
+              "itemName": "밸브",
+              "unit": "EA",
+              "specType": "VALVE",
+              "spec": "SUS304 DN25",
+              "model": "VALVE-001"
+            }
+          }
+        ],
+        "rowCount": 1
+      },
+      "meta": {
+        "asOf": "2026-12-23T01:00:00Z",
+        "nextCursor": null,
+        "partial": false,
+        "failedSources": []
+      }
+    }
+  },
+  "T-14_draft_mail": {
+    "agent": "negotiation",
+    "body": {
+      "kind": "NEGOTIATION_MAIL",
+      "rfqVendorId": "rfq-vendor-1",
+      "basisDraftVersionId": "approved-target-1",
+      "subject": "밸브 납기 협의",
+      "body": "2027-01-15까지 입고할 수 있는지 확인 부탁드립니다.",
+      "attachments": []
+    },
+    "response": {
+      "data": {
+        "draftId": "NEGOTIATION_MAIL-rfq-vendor-1",
+        "versionNo": 1,
+        "payloadHash": "25a75df7440feafe42d863fda18254741f97f1daabd81be2f9d7aa555022cdfd"
+      },
+      "meta": {
+        "asOf": "2026-12-23T01:00:00Z",
+        "nextCursor": null,
+        "partial": false,
+        "failedSources": []
+      }
+    }
+  },
+  "T-15_replies": {
+    "agent": "quotation",
+    "params": {
+      "rfqId": "rfq-1",
+      "rfqVendorId": "rfq-vendor-1",
+      "since": "2026-12-22T00:00:00Z"
+    },
+    "response": {
+      "data": [
+        {
+          "mailMessageId": "mail-2",
+          "replyType": "REVISED_QUOTE",
+          "receivedAt": "2026-12-22T01:00:00Z",
+          "safeText": "<data>밸브 견적 회신</data>"
+        }
+      ],
+      "meta": {
+        "asOf": "2026-12-23T01:00:00Z",
+        "nextCursor": null,
+        "partial": false,
+        "failedSources": []
+      }
+    }
+  },
+  "T-31_classify": {
+    "agent": "event",
+    "params": {
+      "mailMessageId": "mail-1"
+    },
+    "body": {},
+    "response": {
+      "data": {
+        "mailMessageId": "mail-1",
+        "replyType": "QUOTE"
+      },
+      "meta": {
+        "asOf": "2026-12-23T01:00:00Z",
+        "nextCursor": null,
+        "partial": false,
+        "failedSources": []
+      }
+    }
+  },
+  "T-16_quote_extract": {
+    "agent": "quotation",
+    "params": {
+      "quoteId": "quote-1"
+    },
+    "body": {
+      "mdStorageRef": "synthetic/quote-1",
+      "mailMessageId": "mail-1"
+    },
+    "response": {
+      "data": {
+        "rawItemText": "밸브",
+        "uom": "EA",
+        "unitPrice": 10000,
+        "finalAmount": 100000,
+        "deliveryDate": "2027-01-20",
+        "validUntil": "2027-01-31",
+        "quotedQty": "10.000",
+        "itemMatch": "MATCH",
+        "sourceLocations": {
+          "rawItemText": "synthetic/quote-1#rawItemText",
+          "uom": "synthetic/quote-1#uom",
+          "unitPrice": "synthetic/quote-1#unitPrice",
+          "finalAmount": "synthetic/quote-1#finalAmount",
+          "deliveryDate": "synthetic/quote-1#deliveryDate",
+          "validUntil": "synthetic/quote-1#validUntil",
+          "quotedQty": "synthetic/quote-1#quotedQty",
+          "itemMatch": "synthetic/quote-1#itemMatch"
+        },
+        "fieldStatus": {
+          "rawItemText": "VERIFIED",
+          "uom": "VERIFIED",
+          "unitPrice": "VERIFIED",
+          "finalAmount": "VERIFIED",
+          "deliveryDate": "VERIFIED",
+          "validUntil": "VERIFIED",
+          "quotedQty": "VERIFIED",
+          "itemMatch": "VERIFIED"
+        },
+        "mismatches": []
+      },
+      "meta": {
+        "asOf": "2026-12-23T01:00:00Z",
+        "nextCursor": null,
+        "partial": false,
+        "failedSources": []
+      }
+    }
+  },
+  "T-17_compare": {
+    "agent": "quotation",
+    "params": {
+      "purchaseRequestLineId": "line-10"
+    },
+    "body": {},
+    "response": {
+      "data": {
+        "quoteComparisonId": "compare-line-10-1",
+        "versionNo": 1,
+        "item": {
+          "erpItemCode": "ITEM-001",
+          "itemName": "밸브",
+          "specs": {}
+        },
+        "basisQty": "10.000",
+        "basisUom": "EA",
+        "requestedDeliveryDate": "2027-01-25",
+        "assumedOrderDate": "2026-12-23",
+        "calendarKey": "DEMO",
+        "status": "READY",
+        "rows": [
+          {
+            "quoteComparisonRowId": "compare-line-10-1-quote-2",
+            "rfqVendorId": "rfq-vendor-1",
+            "vendorName": "가온정밀",
+            "quoteId": "quote-2",
+            "rawItemText": "밸브",
+            "itemMatch": "MATCH",
+            "inclusion": "INCLUDED",
+            "inclusionReason": null,
+            "finalAmount": 90000,
+            "unitPrice": 9000,
+            "validUntil": "2027-01-31",
+            "leadTimeKind": "DELIVERY_DATE",
+            "expectedArrivalDate": "2027-01-20",
+            "arrivalBasis": "synthetic/quote-2#deliveryDate",
+            "meetsRequestedDate": true
+          },
+          {
+            "quoteComparisonRowId": "compare-line-10-1-quote-3",
+            "rfqVendorId": "rfq-vendor-2",
+            "vendorName": "나래기공",
+            "quoteId": "quote-3",
+            "rawItemText": "밸브",
+            "itemMatch": "MATCH",
+            "inclusion": "INCLUDED",
+            "inclusionReason": null,
+            "finalAmount": 110000,
+            "unitPrice": 11000,
+            "validUntil": "2027-01-31",
+            "leadTimeKind": "DELIVERY_DATE",
+            "expectedArrivalDate": "2027-01-20",
+            "arrivalBasis": "synthetic/quote-3#deliveryDate",
+            "meetsRequestedDate": true
+          }
+        ],
+        "createdAt": "2026-12-23T01:00:00Z"
+      },
+      "meta": {
+        "asOf": "2026-12-23T01:00:00Z",
+        "nextCursor": null,
+        "partial": false,
+        "failedSources": []
+      }
+    }
+  },
+  "T-17_latest_comparison": {
+    "agent": "negotiation",
+    "params": {
+      "purchaseRequestLineId": "line-10"
+    },
+    "response": {
+      "data": {
+        "quoteComparisonId": "compare-line-10-1",
+        "versionNo": 1,
+        "item": {
+          "erpItemCode": "ITEM-001",
+          "itemName": "밸브",
+          "specs": {}
+        },
+        "basisQty": "10.000",
+        "basisUom": "EA",
+        "requestedDeliveryDate": "2027-01-25",
+        "assumedOrderDate": "2026-12-23",
+        "calendarKey": "DEMO",
+        "status": "READY",
+        "rows": [
+          {
+            "quoteComparisonRowId": "compare-line-10-1-quote-2",
+            "rfqVendorId": "rfq-vendor-1",
+            "vendorName": "가온정밀",
+            "quoteId": "quote-2",
+            "rawItemText": "밸브",
+            "itemMatch": "MATCH",
+            "inclusion": "INCLUDED",
+            "inclusionReason": null,
+            "finalAmount": 90000,
+            "unitPrice": 9000,
+            "validUntil": "2027-01-31",
+            "leadTimeKind": "DELIVERY_DATE",
+            "expectedArrivalDate": "2027-01-20",
+            "arrivalBasis": "synthetic/quote-2#deliveryDate",
+            "meetsRequestedDate": true
+          },
+          {
+            "quoteComparisonRowId": "compare-line-10-1-quote-3",
+            "rfqVendorId": "rfq-vendor-2",
+            "vendorName": "나래기공",
+            "quoteId": "quote-3",
+            "rawItemText": "밸브",
+            "itemMatch": "MATCH",
+            "inclusion": "INCLUDED",
+            "inclusionReason": null,
+            "finalAmount": 110000,
+            "unitPrice": 11000,
+            "validUntil": "2027-01-31",
+            "leadTimeKind": "DELIVERY_DATE",
+            "expectedArrivalDate": "2027-01-20",
+            "arrivalBasis": "synthetic/quote-3#deliveryDate",
+            "meetsRequestedDate": true
+          }
+        ],
+        "createdAt": "2026-12-23T01:00:00Z"
+      },
+      "meta": {
+        "asOf": "2026-12-23T01:00:00Z",
+        "nextCursor": null,
+        "partial": false,
+        "failedSources": []
+      }
+    }
+  },
+  "T-29_target_range": {
+    "agent": "negotiation",
+    "params": {
+      "rfqVendorId": "rfq-vendor-1"
+    },
+    "body": {
+      "quoteComparisonId": "compare-line-10-1"
+    },
+    "response": {
+      "data": {
+        "targetRange": {
+          "minAmount": 85000.0,
+          "maxAmount": 90000
+        },
+        "basis": [
+          {
+            "type": "MIN_QUOTE",
+            "value": 90000,
+            "source": "compare-line-10-1"
+          },
+          {
+            "type": "AVG_QUOTE",
+            "value": 100000.0,
+            "source": "compare-line-10-1"
+          },
+          {
+            "type": "PAST_PRICE",
+            "value": 8500,
+            "source": "vendor-1"
+          }
+        ]
+      },
+      "meta": {
+        "asOf": "2026-12-23T01:00:00Z",
+        "nextCursor": null,
+        "partial": false,
+        "failedSources": []
+      }
+    }
+  },
+  "T-18_propose": {
+    "agent": "negotiation",
+    "params": {
+      "rfqVendorId": "rfq-vendor-1"
+    },
+    "body": {
+      "quoteComparisonId": "compare-line-10-1",
+      "targetAmount": "85000.00",
+      "targetDeliveryDate": "2027-01-15",
+      "basis": [
+        {
+          "type": "PAST_PRICE",
+          "value": 8500,
+          "source": "vendor-1"
+        }
+      ]
+    },
+    "response": {
+      "data": {
+        "draftVersionId": "target-rfq-vendor-1-1",
+        "versionNo": 1
+      },
+      "meta": {
+        "asOf": "2026-12-23T01:00:00Z",
+        "nextCursor": null,
+        "partial": false,
+        "failedSources": []
+      }
+    }
+  },
+  "T-19_search": {
+    "agent": "negotiation",
+    "body": {
+      "query": "단가 인하 요청 시 주의할 점",
+      "facts": {}
+    },
+    "response": {
+      "data": {
+        "clauses": [
+          {
+            "legalChunkId": "demo-clause-1",
+            "articleNo": "예시 1",
+            "docTitle": "합성 검토 자료",
+            "docVersion": "1",
+            "excerpt": "단가 인하 요청 사유와 합의 과정을 확인하는 연습 사례입니다.",
+            "effectiveDate": "2026-12-01"
+          }
+        ]
+      },
+      "meta": {
+        "asOf": "2026-12-23T01:00:00Z",
+        "nextCursor": null,
+        "partial": false,
+        "failedSources": []
+      }
+    }
+  },
+  "T-20_legal_review": {
+    "agent": "negotiation",
+    "params": {
+      "draftId": "NEGOTIATION_MAIL-rfq-vendor-1"
+    },
+    "body": {
+      "versionNo": 1,
+      "payloadHash": "25a75df7440feafe42d863fda18254741f97f1daabd81be2f9d7aa555022cdfd",
+      "reviewRating": "OK",
+      "reasonText": "납기만 협의하고 단가 인하를 요구하지 않음",
+      "missingInfo": [],
+      "legalRefs": [
+        "demo-clause-1"
+      ]
+    },
+    "response": {
+      "data": {
+        "draftVersionId": "NEGOTIATION_MAIL-rfq-vendor-1-1",
+        "requiresRiskAck": false
+      },
+      "meta": {
+        "asOf": "2026-12-23T01:00:00Z",
+        "nextCursor": null,
+        "partial": false,
+        "failedSources": []
+      }
+    }
+  },
+  "T-21_final_review": {
+    "agent": "erp",
+    "params": {
+      "purchaseRequestLineId": "line-10"
+    },
+    "body": {
+      "basisQuoteComparisonId": "compare-line-10-1",
+      "explanations": [
+        {
+          "rfqVendorId": "rfq-vendor-1",
+          "text": "최종 금액 90000원, 2027-01-20 입고",
+          "evidenceIds": [
+            "quote-2"
+          ]
+        }
+      ]
+    },
+    "response": {
+      "data": {
+        "quoteComparisonId": "compare-line-10-1",
+        "versionNo": 1
+      },
+      "meta": {
+        "asOf": "2026-12-23T01:00:00Z",
+        "nextCursor": null,
+        "partial": false,
+        "failedSources": []
+      }
+    }
+  },
+  "T-22_transfer": {
+    "agent": "erp",
+    "params": {
+      "purchaseRequestLineId": "line-10"
+    },
+    "body": {},
+    "response": {
+      "data": {
+        "draftId": "transfer-line-10",
+        "versionNo": 1,
+        "payloadHash": "10702499cd548a116840df83c87498b4bb659f16475b85c64b3b18a41b4f8b07",
+        "targets": [
+          {
+            "rfqVendorId": "rfq-vendor-1",
+            "vendorName": "가온정밀",
+            "quoteId": "quote-2",
+            "vendorId": "vendor-1",
+            "erpVendorCode": "S-001",
+            "finalAmount": 90000,
+            "deliveryDate": "2027-01-20",
+            "validUntil": "2027-01-31"
+          },
+          {
+            "rfqVendorId": "rfq-vendor-2",
+            "vendorName": "나래기공",
+            "quoteId": "quote-3",
+            "vendorId": "vendor-2",
+            "erpVendorCode": "S-002",
+            "finalAmount": 110000,
+            "deliveryDate": "2027-01-20",
+            "validUntil": "2027-01-31"
+          }
+        ],
+        "excluded": []
+      },
+      "meta": {
+        "asOf": "2026-12-23T01:00:00Z",
+        "nextCursor": null,
+        "partial": false,
+        "failedSources": []
+      }
+    }
+  }
+}

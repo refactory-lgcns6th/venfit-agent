@@ -84,7 +84,15 @@ python scripts/local.py review evals/reports/run-EXAMPLE.json r01 1 pm pass "회
 
 ## 에이전트가 준비되기 전에 도구 시험하기
 
-[API v0.6](backend-and-chat-contracts.md) 기준 T-04는 없고 T-17은 POST와 GET이 있어 33개 도구, 34개 HTTP 동작이다. `serve` 실행 중 다음과 같이 호출한다. 인증과 ID는 이 더미 서버에서만 쓰는 합성 값이다.
+[API v0.6](backend-and-chat-contracts.md) 기준 T-04는 없고 T-17은 POST와 GET이 있어 33개 도구, 34개 HTTP 동작이다. `serve` 실행 중 [스웨거](http://127.0.0.1:18081/docs)에서 바로 호출할 수 있다. 인증과 ID는 이 더미 서버에서만 쓰는 합성 값이다.
+
+1. 도구를 펼쳐 **예시의 인증값**을 확인하고 **Authorize**에 넣는다. 호출하는 에이전트가 바뀌면 인증값도 바꾼다.
+2. **먼저 호출**에 적힌 도구가 있으면 순서대로 실행한다.
+3. **Try it out**, **Execute**를 차례로 누른다. 예시값은 초기 데이터 기준이다. 저장 도구를 쓴 뒤 버전이 어긋나면 서버를 끄고 `python scripts/local.py reset`을 실행한다.
+
+도구를 추가하거나 요청·응답·오류를 바꾸면 [설명](../tests/fakes/tools/docs.py), [필드 설명](../tests/fakes/tools/fields.py), [예시](../tests/fixtures/tool_docs.json)를 함께 고친다. [스웨거 검사](../tests/test_tool_docs.py)가 빠진 설명을 찾고, 34개 예시를 실제로 호출해 응답이 문서와 같은지 확인한다.
+
+터미널에서는 다음과 같이 호출한다.
 
 ```sh
 curl -fsS http://127.0.0.1:18081/tools/v1/briefing \
@@ -107,6 +115,26 @@ T-06에 `X-Demo-Scenario` 헤더로 `partial`(기본), `complete`, `empty`, `rev
 | 8. 전송 준비 | T-21·22 | [최종 검토와 전송 초안](../tests/test_local_quotes.py) |
 
 채팅에서 직접 조회하는 도구는 7개다. 위임 시 T-10을 코드로 예약하며, 나머지 업무 단계의 모델 판단은 별도로 연결하고 평가한다. T-34는 R-02를 모의한 `run-demo`에서만 허용한다. 임베딩, 웹, 법률 검색, 그래프 질의, 메일 분류·추출은 합성 결과를 쓴다. 실제 등록·발송·ERP 전송 경로는 없다.
+
+### API 명세와 다른 점
+
+2026-12-28에 API 명세 v0.6(12/26)의 도구 33개와 대조했다. 경로, 메서드, 호출 주체, 요청 필드 이름은 같다. 아래 차이는 더미에만 해당하므로 에이전트가 이 값에 의존하지 않는다.
+
+| 항목 | 더미 | 명세 |
+| --- | --- | --- |
+| ID | `line-10`, `vendor-1` 같은 문자열 | UUID. `vendorId`는 십진 문자열 |
+| 진행 단계(T-05·26) | `IN_PROGRESS`, `QUOTATION`, `WAITING` | `RECOMMEND`, `RFQ`, `REPLY`, `COMPARE`, `ERP_TRANSFER` |
+| 기록 종류(T-26) | `STATUS` | `STATUS_CHANGED` 등 |
+| 요청 수량(T-05) | 숫자 `10` | 소수 3자리 문자열 `"10.000"` |
+| 품목행 헤더 | `X-Pr-Id`, `X-Pr-Line-Id` 항상 필요 | `X-Pr-Line-Id`는 품목행 업무에만 필요 |
+| 사용 한도 초과 | T-33에서만 429 | 모든 도구에서 429 가능 |
+| 견적 추출(T-16) | 견적번호, 납기 일수, 최소 주문량, 가격·결제 조건 없음 | 선택 필드로 제공 |
+| 비교표(T-17) | 최소 주문량, 가격·결제 조건 없음 | 선택 필드로 제공 |
+| 목표 범위(T-29) | 납기 근거 `LEAD_TIME` 없음 | 근거 종류에 포함 |
+| 그래프(T-25) | 품목 노드 한 개를 찾는 형태만 처리 | 읽기 Cypher |
+| 로컬 전용 오류 | `LOCAL_SNAPSHOT_EXISTS`, `ALREADY_SETTLED` | 없음 |
+
+T-02의 `items`, T-05의 `lines`, T-08의 `records`, T-22의 `targets`는 명세에 세부 필드가 없다. 더미의 필드는 확정된 계약이 아니다.
 
 ## 제품 연결과 협업
 
