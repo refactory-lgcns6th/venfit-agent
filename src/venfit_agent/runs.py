@@ -55,6 +55,7 @@ INPUTS = {
 class RunRequest(Body):
     task_run_id: UUID = Field(alias="taskRunId")
     task: Literal[*FIELDS]
+    purchase_request_id: UUID = Field(alias="purchaseRequestId")
     purchase_request_line_id: UUID = Field(alias="purchaseRequestLineId")
     input: dict[str, object]
     resume: bool = False
@@ -99,6 +100,7 @@ class Runs:
         caller = {
             "agent_id": agent_id,
             "run_id": str(run.task_run_id),
+            "pr_id": str(run.purchase_request_id),
             "line_id": str(run.purchase_request_line_id),
         }
         log = {"trace_id": trace_id, "agent_id": agent_id}

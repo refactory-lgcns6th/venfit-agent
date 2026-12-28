@@ -13,7 +13,7 @@
 | ID · 메서드와 경로 | 요청 본문 필드 | 인증과 결과 |
 | --- | --- | --- |
 | R-01 `POST /agent/v1/chat` | `taskRunId`, `conversationId`, `turnId`, `channel`, `text` | 서비스 계정 토큰. 채팅 응답을 SSE로 전달 |
-| R-02 `POST /agent/v1/runs` | `taskRunId`, `task`, `purchaseRequestLineId`, `input`, `resume` | 서비스 계정 토큰. 업무별 입력으로 실행 시작 또는 재개. 202와 `taskRunId` 반환 |
+| R-02 `POST /agent/v1/runs` | `taskRunId`, `task`, `purchaseRequestId`, `purchaseRequestLineId`, `input`, `resume` | 서비스 계정 토큰. 업무별 입력으로 실행 시작 또는 재개. 202와 `taskRunId` 반환 |
 | R-03 `POST /agent/v1/runs/{taskRunId}/stop` | `reason` | 서비스 계정 토큰. 담당자 보류 시 중단 사유는 `BUYER_HOLD`. 202와 `taskRunId` 반환 |
 
 현재 [채팅 경로](../src/venfit_agent/chat.py)는 잘못된 입력을 422로, 확인된 실행 범위와 다른 요청을 403으로 거부한다. 제품 서버는 [호출자 검증](../src/venfit_agent/service.py)에서 클러스터 공개 키로 서비스 토큰의 서명·발급자·대상·만료·`sub`를 확인한다. 기준값은 `CALLER_TOKEN_ISSUER`, `CALLER_TOKEN_AUDIENCE`, `CALLER_ALLOWED_SUBJECT`로 받는다. 토큰이 없거나 틀리면 401, 공개 키를 받지 못하거나 설정이 없으면 503을 반환한다. 서버 간 시계 차이는 30초까지 허용한다. 토큰이 맞아도 실행 정보 조회가 연결될 때까지 503을 유지한다. [로컬 앱](../tests/local_chat.py)에서만 모의 실행을 제공한다. 로컬 의도명과 추적 ID는 테스트용이다. `turn.completed`는 응답 종료를 뜻하며 업무 성공을 보장하지 않는다.
@@ -72,7 +72,8 @@ R-03과 중단한 실행의 재개는 후속 구현 범위다.
 ## 실제 연동 전 확인할 사항
 
 - 배포 환경에서 실제 발급자의 서비스 토큰과 공개 키로 R-01 인증을 시험한다.
-- R-02에는 구매요청 ID와 업무 단계가 없어 T-17·T-34를 `X-Pr-Id`, `X-Stage` 없이 호출한다. 두 헤더의 필수 여부를 백엔드 담당과 맞춘다.
+- `purchaseRequestId`가 없는 R-02는 422로 거절한다. 백엔드가 이 값을 보내기 전에는 `AGENT_RUNS_ENABLED`를 켜지 않는다.
+- R-02에는 업무 단계가 없어 T-17·T-34를 `X-Stage` 없이 호출한다. 값을 전달하는 방법을 백엔드 담당과 맞춘다.
 - uvicorn은 열린 요청이 끝난 뒤에 작업을 정리한다. 채팅 SSE를 열기 전에 `--timeout-graceful-shutdown`을 5초 이하로 줄이거나 파드 종료 유예를 늘려, 작업 정리에 25초를 남긴다.
 - 백엔드의 `AGENT_RUNS_ENABLED`를 켜면 지원하지 않는 작업이 실패로 끝난다. 작업별로 켜는 방법을 정한 뒤 켠다.
 - 실행 범위와 `task_run.trace_id` 조회 경로, 특정 PR을 고르기 전 브리핑의 `X-Pr-Id` 처리 방식을 백엔드·인프라 담당과 확인한다.

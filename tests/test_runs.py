@@ -99,6 +99,7 @@ def tools(monkeypatch, tmp_path):
 def body(**changes):
     return {
         "taskRunId": str(uuid4()),
+        "purchaseRequestId": str(uuid4()),
         "purchaseRequestLineId": str(uuid4()),
         "resume": False,
     } | (COMPARE | changes)
@@ -129,11 +130,8 @@ def test_compare_answers_before_the_work_ends_then_reports_done(tools):
     ]
     for _, headers, _ in tools.calls:
         assert headers["Authorization"] == "Bearer tool-token"
-        assert (headers["X-Agent-Id"], headers["X-Run-Id"], headers["X-Pr-Line-Id"]) == (
-            "quotation",
-            run["taskRunId"],
-            line,
-        )
+        assert (headers["X-Agent-Id"], headers["X-Run-Id"]) == ("quotation", run["taskRunId"])
+        assert (headers["X-Pr-Id"], headers["X-Pr-Line-Id"]) == (run["purchaseRequestId"], line)
 
 
 @pytest.mark.parametrize(
@@ -201,7 +199,13 @@ def test_every_task_checks_its_input_and_only_compare_is_supported(tools, task):
 
 @pytest.mark.parametrize(
     "change",
-    [{"task": "UNKNOWN"}, {"taskRunId": "../x"}, {"purchaseRequestLineId": None}, {"x": 1}],
+    [
+        {"task": "UNKNOWN"},
+        {"taskRunId": "../x"},
+        {"purchaseRequestId": None},
+        {"purchaseRequestLineId": None},
+        {"x": 1},
+    ],
 )
 def test_invalid_request_is_422(tools, change):
     with TestClient(app) as client:
