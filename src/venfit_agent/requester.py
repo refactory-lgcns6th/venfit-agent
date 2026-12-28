@@ -60,7 +60,8 @@ def _ask_target(result: RunResult, candidates: list[dict]) -> RunResult:
     if candidates:
         reason = "TARGET_CHOICE"
         question = "해당하는 구매요청이 아래와 같습니다. 어느 건인지 PR 번호로 알려 주세요."
-        answer = "\n- ".join([question, *(row["erpPrNo"] or "PR 번호 없음" for row in candidates)])
+        names = (row["erpPrNo"] or row.get("itemName") or "PR 번호 없음" for row in candidates)
+        answer = "\n- ".join([question, *names])
     else:
         reason = "TARGET_NOT_FOUND"
         # 모델이 조건을 바꿔 다시 조회했을 수 있으므로 요청이 없다고 단정하지 않는다.
@@ -82,9 +83,11 @@ def _split_targets(
             continue
         number, item = artifact.args.get("erp_pr_no"), artifact.args.get("item_name")
         if not artifact.data.get("status"):
-            rows = _merge([artifact.data["candidates"]])
+            rows = _merge([artifact.data.get("candidates") or []])
         elif number or item:
-            rows = [{"purchaseRequestId": result.scope.purchase_request_id, "erpPrNo": number}]
+            # 진행 상태에는 PR 번호가 없어 찾을 때 쓴 조건으로 대신 표시한다.
+            target = result.scope.purchase_request_id
+            rows = [{"purchaseRequestId": target, "erpPrNo": number, "itemName": item}]
         else:
             continue  # 조건 없이 조회한 지금의 구매요청은 요청자가 말한 건인지 알 수 없다.
         if len(rows) == 1:
@@ -94,10 +97,11 @@ def _split_targets(
     unclear = _merge(unclear)
     for row in unclear:
         # 요청자가 번호를 말하지 않았으면, 여러 후보 중 하나를 모델이 골라 조회한 것일 수 있다.
-        number = re.escape(row["erpPrNo"] or "")
-        if not (number and re.search(rf"{number}(?![0-9A-Za-z])", text, re.IGNORECASE)):
+        number = row["erpPrNo"]
+        said = rf"(?<![0-9A-Za-z]){re.escape(number or '')}(?![0-9A-Za-z])"
+        if not (number and re.search(said, text, re.IGNORECASE)):
             clear.pop(row["purchaseRequestId"], None)
-    return clear, unclear
+    return clear, [row for row in unclear if row["purchaseRequestId"] not in clear]
 
 
 async def run_intent(

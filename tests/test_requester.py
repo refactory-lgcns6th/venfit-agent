@@ -270,6 +270,7 @@ def test_current_request_nobody_searched_for_is_left_out(tmp_path):
         ("PR-0001이랑 밸브 건 어떻게 됐어?", [None, "TARGET_CHOICE"]),
         ("pr-0001, 밸브 건", [None, "TARGET_CHOICE"]),
         ("PR-00012랑 밸브 건", ["TARGET_CHOICE"]),
+        ("SPR-0001이랑 밸브 건", ["TARGET_CHOICE"]),
         ("지난 밸브 건 어떻게 됐어?", ["TARGET_CHOICE"]),
     ],
 )
@@ -277,11 +278,39 @@ def test_number_the_requester_said_is_answered_even_among_other_matches(tmp_path
     results, _ = ask_several(tmp_path, {"erp_pr_no": "PR-0001"}, {"item_name": "밸브"}, text=text)
     assert [r.reason for r in results] == reasons
     assert "PR-0011" in results[-1].answer
+    # 이미 답한 건은 되묻는 목록에서 뺀다.
+    assert ("PR-0001" in results[-1].answer) == (len(results) == 1)
 
 
-def test_found_requests_are_listed_when_another_is_missing(tmp_path):
-    results, _ = ask_several(tmp_path, {"erp_pr_no": "PR-0001"}, {"erp_pr_no": "PR-9999"})
-    assert [(r.reason, "PR-0001" in r.answer) for r in results] == [("TARGET_CHOICE", True)]
+@pytest.mark.parametrize(
+    ("search", "listed"),
+    [
+        ({"erp_pr_no": "PR-0001"}, "PR-0001"),
+        ({"item_name": "시험밸브"}, "시험밸브"),
+        ({"item_name": "모터"}, "PR-0017"),
+    ],
+)
+def test_found_requests_are_listed_when_another_is_missing(tmp_path, search, listed):
+    create_app(tmp_path / "demo.sqlite")
+    with closing(sqlite3.connect(tmp_path / "demo.sqlite")) as db, db:
+        db.execute(
+            "UPDATE demo SET doc = json_set(doc, '$.itemName', '시험밸브') WHERE id = 'line-10'"
+        )
+    results, _ = ask_several(tmp_path, search, {"erp_pr_no": "PR-9999"})
+    assert [r.reason for r in results] == ["TARGET_CHOICE"]
+    assert f"\n- {listed}" in results[0].answer
+
+
+def test_model_cannot_pick_a_match_without_a_pr_number(tmp_path):
+    create_app(tmp_path / "demo.sqlite")
+    with closing(sqlite3.connect(tmp_path / "demo.sqlite")) as db, db:
+        db.execute("UPDATE demo SET doc = json_set(doc, '$.erpPrNo', NULL) WHERE id = 'pr-3'")
+        db.execute(
+            "UPDATE demo SET doc = json_set(doc, '$.itemName', '특수모터') WHERE id = 'line-50'"
+        )
+    results, _ = ask_several(tmp_path, {"item_name": "모터"}, {"item_name": "특수모터"})
+    assert [r.reason for r in results] == ["TARGET_CHOICE"]
+    assert "PR 번호 없음" in results[0].answer
 
 
 def test_same_match_listed_twice_is_one_request():
@@ -407,6 +436,18 @@ def test_unused_t05_fields_may_be_null(tmp_path, monkeypatch):
 
     lookup = iter([call({"item_name": "펌프씰"}), call({"item_name": "너트"}), AIMessage("견적")])
     assert ask_status(tmp_path, {}, reply=lambda _: next(lookup)).reason == "TARGET_CHOICE"
+
+
+@pytest.mark.parametrize("empty", [{"candidates": None, "status": None}, {}])
+def test_missing_candidates_mean_not_found(tmp_path, monkeypatch, empty):
+    request = HttpTools.request
+
+    async def without_candidates(self, method, path, *args, **kwargs):
+        data = await request(self, method, path, *args, **kwargs)
+        return empty if path.endswith("/status") else data
+
+    monkeypatch.setattr(HttpTools, "request", without_candidates)
+    assert ask_status(tmp_path, {"erp_pr_no": "PR-9999"}).reason == "TARGET_NOT_FOUND"
 
 
 def test_stopped_run_stays_stopped_even_with_matches(tmp_path):
