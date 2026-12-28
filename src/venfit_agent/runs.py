@@ -105,7 +105,7 @@ class Runs:
             "line_id": str(run.purchase_request_line_id),
             "stage": stage,
         }
-        log = {"trace_id": trace_id, "agent_id": agent_id}
+        log = {"trace_id": trace_id, "pr_id": caller["pr_id"], "agent_id": agent_id}
         task = asyncio.current_task()
         self.working.add(task)
         status, reason = "FAILED", "SERVER_SHUTDOWN"

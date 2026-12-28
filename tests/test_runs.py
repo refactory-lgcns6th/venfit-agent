@@ -264,6 +264,7 @@ def test_undelivered_report_is_logged_and_a_resend_starts_over(tools, caplog):
         assert post(client, run).status_code == 202
         tools.wait_for(4)
         wait_until(lambda: caplog.records)
+        assert caplog.records[0].pr_id == run["purchaseRequestId"]
         assert post(client, run).status_code == 202
     assert len(tools.finishes()) == 4
     assert any(run["taskRunId"] in r.getMessage() for r in caplog.records if r.levelname == "ERROR")
