@@ -1,0 +1,6 @@
+# 이미지 빌드에 필요한 것만 넣음. .env나 .git이 섞여 들어가지 않음
+*
+!requirements.txt
+!src
+**/__pycache__
+**/.env*
