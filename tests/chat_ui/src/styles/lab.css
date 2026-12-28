@@ -23,6 +23,8 @@
 }
 .field select:focus-visible { outline: 2px solid var(--accent); }
 .lab { font-size: 14px; }
+/* 기본 모드만 옅은 파란색. 실행 기록 상자(--bg)는 흰색으로 두어 배경과 구분 */
+:root:not([data-theme~="team"]) .lab { --bg: var(--canvas); background: #EFF5FF; }
 .lab section, .lab form, .run-details { display: flex; flex-direction: column; gap: 10px; }
 .lab section + section { padding-top: 16px; border-top: 1px solid var(--line); }
 .lab h3 { font-size: 15px; margin: 0; font-weight: 600; }
