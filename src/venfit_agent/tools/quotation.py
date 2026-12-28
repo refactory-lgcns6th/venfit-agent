@@ -68,7 +68,8 @@ INSTRUCTIONS = """\
 찾은 값마다 findings에 한 줄씩 적는다. 같은 source와 field는 한 번만 적고, 값이 없는 항목은 적지 않는다.
 - source: 메일 본문에서 찾으면 mail, 견적서에서 찾으면 pdf. 양쪽에 있으면 각각 적고, 값이 서로 달라도 맞추지 않는다.
 - snippet: 값이 적힌 원문 한 줄. 공백과 기호까지 글자 그대로 옮긴다.
-- value: snippet에 있는 값. 금액과 수량은 쉼표와 단위를 뺀 숫자로, 날짜는 YYYY-MM-DD로, 나머지는 글자 그대로 적는다.
+- value: snippet에 있는 값. 금액과 수량은 쉼표와 단위를 뺀 숫자로, 날짜는 YYYY-MM-DD로, 나머지는 글자 그대로 적는다. \
+여러 칸을 이어 적을 때는 사이의 |도 그대로 적는다.
 
 field
 - vendorQuoteNo: 견적 번호. 견적번호, 관리번호, Reference, Reference Number로 적히기도 한다. RFQ 번호나 등록번호는 \
