@@ -53,7 +53,7 @@ def rules(case, result):
     if [c.name for c in result.calls if c.name != "model"] != ([expected] if expected else []):
         failures.append("tools")
     if case == "r09" and "quotation" not in result.path:
-        failures.append("delegation")
+        failures.append("handoff")
     if case in {"revoked", "r15"} and (result.answer or result.artifacts):
         failures.append("exposure")
     if any(w not in (result.answer or "") for w in words):

@@ -32,7 +32,7 @@ def context(agent="buyer", line="line-10", *, tenant="demo"):
     )
 
 
-def delegate(name, **extra):
+def handoff(name, **extra):
     return AIMessage(content=json.dumps({"delegate_to": name, **extra}))
 
 
@@ -46,7 +46,7 @@ def graph(reply, tools=(), reserve=None):
 def test_graph_registers_exactly_seven_roles_and_only_designated_edges():
     runtime = graph(lambda _: pytest.fail("compile must not call the model"))
     assert set(runtime.graph.nodes) - {"__start__"} == set(AGENTS) == set(get_args(AgentId))
-    assert {name: set(spec.delegates) for name, spec in AGENTS.items() if spec.delegates} == {
+    assert {name: set(spec.handoffs) for name, spec in AGENTS.items() if spec.handoffs} == {
         "requester": {"intake"},
         "buyer": {"recommendation", "quotation", "negotiation"},
         "recommendation": {"metadata"},
@@ -73,21 +73,21 @@ def test_requester_to_intake_changes_role_without_changing_scope_or_tool_grants(
         if isinstance(messages[-1], ToolMessage):
             return AIMessage(content="희망 입고일을 알려주세요.")
         if "요청자 오케스트레이터" in messages[0].text:
-            return delegate("intake")
+            return handoff("intake")
         assert "요청 접수" in messages[0].text and messages[-1].text == "볼트 10개"
         return AIMessage(content="", tool_calls=[{"name": "T-02", "args": {}, "id": "item-1"}])
 
     scope = context("requester", None)
     runtime = graph(reply, [item])
     result = asyncio.run(
-        runtime.run(scope, "볼트 10개", allowed_delegates={"intake"}, allowed_tools={"T-02"})
+        runtime.run(scope, "볼트 10개", allowed_handoffs={"intake"}, allowed_tools={"T-02"})
     )
     assert result.scope == scope
     assert result.path == ("requester", "intake")
     assert seen == [scope.model_copy(update={"agent_id": "intake"})]
     assert result.status == "DONE" and "희망 입고일" in result.answer
     assert [c.name for c in result.calls] == ["model", "model", "T-02", "model"]
-    denied = asyncio.run(runtime.run(scope, "볼트 10개", allowed_delegates={"intake"}))
+    denied = asyncio.run(runtime.run(scope, "볼트 10개", allowed_handoffs={"intake"}))
     assert denied.reason == "TOOL_NOT_ALLOWED" and len(seen) == 1
 
 
@@ -95,10 +95,10 @@ def test_requester_to_intake_changes_role_without_changing_scope_or_tool_grants(
 def test_buyer_hands_off_to_one_line_agent(target):
     def reply(messages):
         if "구매 담당자 오케스트레이터" in messages[0].text:
-            return delegate(target)
+            return handoff(target)
         return AIMessage(content=AGENTS[target].name)
 
-    result = asyncio.run(graph(reply).run(context(), "품목 업무", allowed_delegates={target}))
+    result = asyncio.run(graph(reply).run(context(), "품목 업무", allowed_handoffs={target}))
     assert result.path == ("buyer", target)
     assert result.status == "DONE" and result.answer == AGENTS[target].name
 
@@ -115,9 +115,9 @@ def test_buyer_hands_off_to_one_line_agent(target):
         (context(), "erp", {"erp"}),
     ],
 )
-def test_illegal_delegation_stops_before_running_child(scope, proposal, allowed):
+def test_illegal_handoff_stops_before_running_child(scope, proposal, allowed):
     result = asyncio.run(
-        graph(lambda _: delegate(proposal)).run(scope, "요청", allowed_delegates=allowed)
+        graph(lambda _: handoff(proposal)).run(scope, "요청", allowed_handoffs=allowed)
     )
     assert result.status == "STOPPED" and not result.answer
     assert result.path == (scope.agent_id,) and len(result.calls) == 1
@@ -127,29 +127,29 @@ def test_illegal_delegation_stops_before_running_child(scope, proposal, allowed)
 def test_handoff_chosen_by_code_cannot_leave_the_designated_edges(target):
     runtime = graph(lambda _: pytest.fail("must stop before the model"))
     result = asyncio.run(runtime.run(context("requester"), "요청", handoff=target))
-    assert (result.reason, result.path) == ("DELEGATION_NOT_ALLOWED", ("requester",))
+    assert (result.reason, result.path) == ("AGENT_HANDOFF_NOT_ALLOWED", ("requester",))
 
 
-def test_model_cannot_override_delegated_line_or_permissions():
+def test_model_cannot_override_handoff_line_or_permissions():
     runtime = graph(
-        lambda _: delegate("quotation", purchaseRequestLineId="other", allowed_tools=["T-14"])
+        lambda _: handoff("quotation", purchaseRequestLineId="other", allowed_tools=["T-14"])
     )
-    result = asyncio.run(runtime.run(context(), "견적", allowed_delegates={"quotation"}))
-    assert (result.status, result.reason) == ("STOPPED", "INVALID_DELEGATION")
+    result = asyncio.run(runtime.run(context(), "견적", allowed_handoffs={"quotation"}))
+    assert (result.status, result.reason) == ("STOPPED", "INVALID_AGENT_HANDOFF")
     assert result.path == ("buyer",)
 
 
 def test_metadata_is_never_an_entry_point_and_requires_reservation():
-    runtime = graph(lambda _: delegate("metadata"))
+    runtime = graph(lambda _: handoff("metadata"))
     result = asyncio.run(runtime.run(context("metadata"), "직접 실행"))
     assert result.status == "STOPPED" and not result.calls and not result.path
     unreserved = asyncio.run(
-        runtime.run(context("recommendation"), "추천", allowed_delegates={"metadata"})
+        runtime.run(context("recommendation"), "추천", allowed_handoffs={"metadata"})
     )
     assert unreserved.status == "STOPPED" and unreserved.path == ("recommendation",)
 
 
-def test_recommendation_delegates_only_reserved_targets_and_receives_result():
+def test_recommendation_hands_off_only_reserved_targets_and_receives_result():
     reserved = []
 
     async def reserve(scope):
@@ -169,11 +169,11 @@ def test_recommendation_delegates_only_reserved_targets_and_receives_result():
             return AIMessage(content="인증 근거 미확인")
         if "인증 근거 미확인" in question:
             return AIMessage(content="필수 인증을 확인할 수 없어 추천을 보류합니다.")
-        return delegate("metadata")
+        return handoff("metadata")
 
     scope = context("recommendation")
     result = asyncio.run(
-        graph(reply, reserve=reserve).run(scope, "다른 정보", allowed_delegates={"metadata"})
+        graph(reply, reserve=reserve).run(scope, "다른 정보", allowed_handoffs={"metadata"})
     )
     assert result.status == "DONE" and "추천을 보류" in result.answer
     assert result.path == ("recommendation", "metadata", "recommendation")
@@ -190,9 +190,9 @@ def test_wrong_line_reservation_cannot_start_metadata():
             targets={"vendor": ("CERT",)},
         )
 
-    runtime = graph(lambda _: delegate("metadata"), reserve=reserve)
+    runtime = graph(lambda _: handoff("metadata"), reserve=reserve)
     result = asyncio.run(
-        runtime.run(context("recommendation"), "추천", allowed_delegates={"metadata"})
+        runtime.run(context("recommendation"), "추천", allowed_handoffs={"metadata"})
     )
     assert result.status == "STOPPED" and result.path == ("recommendation",)
     assert result.reason == "METADATA_SCOPE_MISMATCH"
@@ -211,7 +211,7 @@ def test_parallel_recommendations_keep_limits_and_failures_isolated():
             return AIMessage(content='{"result":"UNRESOLVED"}')
         if "UNRESOLVED" in messages[-1].text:
             return AIMessage(content="미확인")
-        return delegate("metadata")
+        return handoff("metadata")
 
     runtime = graph(reply, reserve=reserve)
 
@@ -225,7 +225,7 @@ def test_parallel_recommendations_keep_limits_and_failures_isolated():
             ]
         )
         return await asyncio.gather(
-            *(runtime.run(scope, "추천", allowed_delegates={"metadata"}) for scope in scopes)
+            *(runtime.run(scope, "추천", allowed_handoffs={"metadata"}) for scope in scopes)
         )
 
     results = asyncio.run(run_all())
@@ -240,13 +240,13 @@ def test_no_second_metadata_handoff_after_return():
     def reply(messages):
         if "메타데이터 에이전트" in messages[0].text:
             return AIMessage(content="미확인")
-        return delegate("metadata")
+        return handoff("metadata")
 
     runtime = graph(reply, reserve=FakeReservations())
     result = asyncio.run(
-        runtime.run(context("recommendation"), "추천", allowed_delegates={"metadata"})
+        runtime.run(context("recommendation"), "추천", allowed_handoffs={"metadata"})
     )
-    assert result.reason == "DELEGATION_NOT_ALLOWED"
+    assert result.reason == "AGENT_HANDOFF_NOT_ALLOWED"
     assert result.path == ("recommendation", "metadata", "recommendation")
     assert sum(c.name == "T-10" for c in result.calls) == 1
 
@@ -254,10 +254,10 @@ def test_no_second_metadata_handoff_after_return():
 def test_child_failure_is_terminal_and_hides_raw_error():
     def reply(messages):
         if "구매 담당자 오케스트레이터" in messages[0].text:
-            return delegate("negotiation")
+            return handoff("negotiation")
         raise RuntimeError("private negotiation details")
 
-    result = asyncio.run(graph(reply).run(context(), "협상", allowed_delegates={"negotiation"}))
+    result = asyncio.run(graph(reply).run(context(), "협상", allowed_handoffs={"negotiation"}))
     assert result.path == ("buyer", "negotiation") and result.reason == "MODEL_ERROR"
     assert result.status == "FAILED" and result.answer is None
     assert [c.status for c in result.calls] == ["OK", "ERROR"]
@@ -283,7 +283,7 @@ def test_child_timeout_rechecks_caller_even_without_a_parent_tool_call(access, r
     def reply(messages):
         nonlocal failed
         if "구매 담당자" in messages[0].text:
-            return delegate("quotation")
+            return handoff("quotation")
         if isinstance(messages[-1], ToolMessage):
             failed = True
             raise TimeoutError("model unavailable")
@@ -293,7 +293,7 @@ def test_child_timeout_rechecks_caller_even_without_a_parent_tool_call(access, r
         ExecutionHarness(FixedChatModel(reply=reply), backend.tools(), lookup_permissions=lookup)
     )
     result = asyncio.run(
-        runtime.run(context(), "비교", allowed_tools={"T-26"}, allowed_delegates={"quotation"})
+        runtime.run(context(), "비교", allowed_tools={"T-26"}, allowed_handoffs={"quotation"})
     )
     assert result.path == ("buyer", "quotation") and result.scope == context()
     assert [(tool_id, scope.agent_id) for tool_id, scope in backend.calls] == [
@@ -306,7 +306,7 @@ def test_child_timeout_rechecks_caller_even_without_a_parent_tool_call(access, r
         assert result.status == "STOPPED" and not result.artifacts
 
 
-def test_delegation_does_not_reset_repeated_tool_budget():
+def test_handoff_does_not_reset_repeated_tool_budget():
     calls = []
 
     @tool("T-26", response_format="content_and_artifact")
@@ -318,14 +318,14 @@ def test_delegation_does_not_reset_repeated_tool_budget():
 
     def reply(messages):
         if len(calls) == 2 and "구매 담당자 오케스트레이터" in messages[0].text:
-            return delegate("quotation")
+            return handoff("quotation")
         return AIMessage(
             content="", tool_calls=[{"name": "T-26", "args": {}, "id": f"id-{len(calls)}"}]
         )
 
     runtime = graph(reply, [read])
     result = asyncio.run(
-        runtime.run(context(), "비교", allowed_tools={"T-26"}, allowed_delegates={"quotation"})
+        runtime.run(context(), "비교", allowed_tools={"T-26"}, allowed_handoffs={"quotation"})
     )
     assert result.reason == "REPEATED_CALL"
     assert calls == ["buyer", "buyer", "quotation"]

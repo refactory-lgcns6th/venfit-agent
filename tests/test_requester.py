@@ -82,7 +82,7 @@ def test_other_questions_never_look_up_or_hand_off(intent):
     assert (result.status, result.reason, lookups) == ("STOPPED", "TOOL_NOT_ALLOWED", 0)
 
     result, _, _ = run(intent, lambda _: AIMessage(content='{"delegate_to":"intake"}'))
-    assert (result.reason, result.path) == ("DELEGATION_NOT_ALLOWED", ("requester",))
+    assert (result.reason, result.path) == ("AGENT_HANDOFF_NOT_ALLOWED", ("requester",))
 
 
 def test_handoff_stops_before_any_model_call_when_permission_is_gone():
