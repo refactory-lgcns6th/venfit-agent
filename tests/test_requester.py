@@ -393,6 +393,15 @@ def test_one_failed_part_does_not_drop_the_others():
     assert [(r.reason, r.answer) for r in results] == [("LOOKUP_REQUIRED", None), (None, "답변")]
 
 
+def test_finished_status_answer_stays_when_permission_is_lost_later():
+    async def lookup(scope):
+        return None if scope.agent_id == "intake" else await grant_test_tools(scope)
+
+    results, seen = turn(["STATUS", "NEW_REQUEST"], lookup=lookup)
+    assert [(r.reason, r.answer) for r in results] == [(None, "답변"), ("PERMISSION_DENIED", None)]
+    assert AGENTS["intake"].name not in [role for role, _, _ in seen]
+
+
 @pytest.mark.parametrize(
     ("purchase", "has_draft"),
     [("NEW_REQUEST", False), ("NEW_REQUEST", True), ("DRAFT_UPDATE", True)],
