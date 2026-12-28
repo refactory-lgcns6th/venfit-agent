@@ -118,12 +118,13 @@ python -m pip install -r requirements-pdf.txt
 python -m pytest -q tests/test_pdf_conversion.py
 ```
 
-처음 변환할 때 모델 파일을 인터넷에서 받습니다. 인터넷이 막힌 환경에서는 아래 명령으로 미리 받고 `DOCLING_ARTIFACTS_PATH`에 그 폴더를 지정하세요. 첫 명령에는 한국어 모델이 들어 있지 않아 두 번째 명령도 필요합니다.
+처음 변환할 때 모델 파일을 인터넷에서 받습니다. 인터넷이 막힌 환경에서는 아래 명령으로 미리 받고 `DOCLING_ARTIFACTS_PATH`에 그 폴더를 지정하세요.
 
 ```sh
-docling-tools models download layout tableformer easyocr -o models
-python -c "from pathlib import Path; from docling.models.stages.ocr.easyocr_model import EasyOcrModel; EasyOcrModel.download_models(recognition_models=['korean_g2'], local_dir=Path('models/EasyOcr'))"
+docling-tools models download layout tableformer easyocr --easyocr-lang ko --easyocr-lang en -o models
 ```
+
+빈 쪽이 아닌데 글자를 읽지 못한 쪽이 있으면 파일 전체를 실패로 처리합니다. 스캔 PDF는 숫자를 잘못 읽거나 일부 글자를 빠뜨릴 수 있고, 옆으로 누운 쪽은 엉뚱한 글자로 읽힐 수 있으므로 사람이 원본과 대조해야 합니다.
 
 ## 어디서 시작할까
 
