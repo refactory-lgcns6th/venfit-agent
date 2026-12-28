@@ -69,15 +69,17 @@ def to_markdown(content: bytes) -> str | None:
         logger.warning("PDF 변환 실패: 글자를 읽지 못한 쪽 있음")
         return None
     return result.document.export_to_markdown(
-        image_placeholder="", included_content_layers=layers
+        image_placeholder="", included_content_layers=layers, traverse_pictures=True
     ).strip()
 
 
 def _pages_with_text(document, layers) -> set[int]:
+    from docling_core.types.doc import TableItem
+
     # One item can span pages, so exporting page by page would miss its later pages.
     pages = set()
     for item, _ in document.iterate_items(included_content_layers=layers, traverse_pictures=True):
-        cells = item.data.table_cells if item.label == "table" else [item]
+        cells = item.data.table_cells if isinstance(item, TableItem) else [item]
         if any(getattr(cell, "text", "").strip() for cell in cells):
             pages.update(place.page_no for place in item.prov)
     return pages

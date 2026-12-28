@@ -5,6 +5,12 @@ import pytest
 pytest.importorskip("docling", reason="requirements-pdf.txt 미설치")
 
 from docling.datamodel.base_models import ConversionStatus  # noqa: E402
+from docling_core.types.doc import (  # noqa: E402
+    BoundingBox,
+    DocItemLabel,
+    DoclingDocument,
+    ProvenanceItem,
+)
 from PIL import Image, ImageDraw, ImageFont  # noqa: E402
 from pypdfium2 import PdfDocument  # noqa: E402
 
@@ -73,6 +79,23 @@ def test_paragraph_continued_on_the_next_page_is_read():
     with PdfDocument(last) as document:
         content = edited(first, lambda d: d.import_pages(document))
     assert "346879" in pdf.to_markdown(content)
+
+
+def test_text_inside_a_picture_is_kept(monkeypatch):
+    place = ProvenanceItem(page_no=1, bbox=BoundingBox(l=0, t=0, r=9, b=9), charspan=(0, 1))
+    document = DoclingDocument(name="quote")
+    picture = document.add_picture(prov=place)
+    document.add_text(DocItemLabel.TEXT, "Total 346879", parent=picture, prov=place)
+
+    class Converter:
+        status = ConversionStatus.SUCCESS
+
+        def convert(self, *args, **kwargs):
+            self.document = document
+            return self
+
+    monkeypatch.setattr(pdf, "converter", Converter)
+    assert pdf.to_markdown(typed(Total=500)) == "Total 346879"
 
 
 def test_blank_page_is_ignored():
