@@ -124,7 +124,7 @@ FIELDS = {
     "`LOOKUP_FAILED` 조회 실패",
     "date": "거래일",
     "appliedAt": "거래 실적의 적용 시점(UTC). 목업은 항상 기준 시각",
-    "leadTimeDays": "납기 일수",
+    "leadTimeDays": "납기 일수. 목업은 항상 `14`",
     "T-22_transfer.leadTimeDays": "납기 일수. 목업 견적은 납기를 날짜로만 적어 항상 `null`",
     "qty": "거래 수량",
     "unitPrice": "단가(원)",
