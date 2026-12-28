@@ -13,14 +13,22 @@
 | ID · 메서드와 경로 | 요청 본문 필드 | 인증과 결과 |
 | --- | --- | --- |
 | R-01 `POST /agent/v1/chat` | `taskRunId`, `conversationId`, `turnId`, `channel`, `text` | 서비스 계정 토큰. 채팅 응답을 SSE로 전달 |
-| R-02 `POST /agent/v1/runs` | `taskRunId`, `task`, `purchaseRequestLineId`, `input`, `resume` | 서비스 계정 토큰. 업무별 입력으로 실행 시작 또는 재개. 202와 `taskRunId` 반환 |
+| R-02 `POST /agent/v1/runs` | `taskRunId`, `task`, `purchaseRequestId`, `purchaseRequestLineId`, `input`, `resume` | 서비스 계정 토큰. 업무별 입력으로 실행 시작 또는 재개. 202와 `taskRunId` 반환 |
 | R-03 `POST /agent/v1/runs/{taskRunId}/stop` | `reason` | 서비스 계정 토큰. 담당자 보류 시 중단 사유는 `BUYER_HOLD`. 202와 `taskRunId` 반환 |
 
 현재 [채팅 경로](../src/venfit_agent/chat.py)는 잘못된 입력을 422로, 확인된 실행 범위와 다른 요청을 403으로 거부한다. 제품 서버는 [호출자 검증](../src/venfit_agent/service.py)에서 클러스터 공개 키로 서비스 토큰의 서명·발급자·대상·만료·`sub`를 확인한다. 기준값은 `CALLER_TOKEN_ISSUER`, `CALLER_TOKEN_AUDIENCE`, `CALLER_ALLOWED_SUBJECT`로 받는다. 토큰이 없거나 틀리면 401, 공개 키를 받지 못하거나 설정이 없으면 503을 반환한다. 서버 간 시계 차이는 30초까지 허용한다. 토큰이 맞아도 실행 정보 조회가 연결될 때까지 503을 유지한다. [로컬 앱](../tests/local_chat.py)에서만 모의 실행을 제공한다. 로컬 의도명과 추적 ID는 테스트용이다. `turn.completed`는 응답 종료를 뜻하며 업무 성공을 보장하지 않는다.
 
 R-01은 SSE를 열기 전에 [현재 도구 권한](agent-roles-and-boundaries.md#도구-호출-권한-검사)을 확인한다. 허용된 조회 후보가 모두 거부되면 403, 정책을 확인할 수 없으면 503을 반환한다. 오류 응답의 `error.traceId`는 `X-Trace-Id`와 같다. `intent.toolInvocationAllowed`는 시작 역할의 모델에 노출할 수 있는 도구가 있는지 나타낸다. 스트림을 연 뒤 권한이 철회되면 도구 결과를 숨기고 중단 안내와 `turn.completed`를 보낸다.
 
-R-02·R-03은 후속 구현 범위다. R-02 재전달 시 실행 중이거나 끝난 업무를 다시 시작하지 않는다. 중단한 실행은 같은 `taskRunId`와 `resume=true`로 이어가고 사용량을 누적한다. 재개할 수 없으면 `409 NOT_RESUMABLE`을 반환한다.
+[작업 실행 경로](../src/venfit_agent/runs.py)는 R-02를 받으면 작업이 끝나기 전에 202를 반환하고, 같은 프로세스에서 실행한 뒤 T-34로 결과를 알린다. 지금은 `QUOTE_COMPARE`(T-17)만 실행하며 나머지 작업은 422로 거절한다.
+
+- **중복:** 같은 `taskRunId`를 다시 받으면 실행 중이거나 끝난 업무를 다시 시작하지 않는다. 기록은 프로세스 메모리에만 있어 다른 파드나 재시작 뒤에는 막지 못한다.
+- **재개:** 체크포인트가 없어 실행 중이 아닌 작업의 `resume=true`는 `409 NOT_RESUMABLE`로 거절한다.
+- **종료 보고:** 성공은 `DONE`, 실패는 `FAILED`와 백엔드 오류 코드를 보낸다. 연결 오류와 5xx는 약 30초에 걸쳐 최대 5회 보낸다. 그래도 실패한 작업은 같은 요청이 다시 오면 처음부터 다시 실행한다. 백엔드는 202를 받지 못한 요청만 다시 보내므로, 이미 접수된 작업은 `RUNNING`으로 남을 수 있다. 서버를 종료하면 10초까지 기다리고, 끝내지 못한 작업은 `FAILED`(`SERVER_SHUTDOWN`)로 알린다.
+- **도구 헤더:** `X-Pr-Id`는 R-02의 `purchaseRequestId`, `X-Stage`는 작업 이름으로 정한다. 견적 비교는 `COMPARE`다.
+- **설정:** `TOOL_API_URL`이나 `TOOL_API_TOKEN_FILE`을 쓸 수 없으면 작업을 받지 않고 503을 반환한다.
+
+R-03과 중단한 실행의 재개는 후속 구현 범위다.
 
 ## 구매 담당자 조회 도구
 
@@ -65,5 +73,8 @@ R-02·R-03은 후속 구현 범위다. R-02 재전달 시 실행 중이거나 �
 ## 실제 연동 전 확인할 사항
 
 - 배포 환경에서 실제 발급자의 서비스 토큰과 공개 키로 R-01 인증을 시험한다.
+- `purchaseRequestId`가 없는 R-02는 422로 거절한다. 백엔드가 이 값을 보내기 전에는 `AGENT_RUNS_ENABLED`를 켜지 않는다.
+- uvicorn은 열린 요청이 끝난 뒤에 작업을 정리한다. 채팅 SSE를 열기 전에 `--timeout-graceful-shutdown`을 5초 이하로 줄이거나 파드 종료 유예를 늘려, 작업 정리에 25초를 남긴다.
+- 백엔드의 `AGENT_RUNS_ENABLED`를 켜면 지원하지 않는 작업이 실패로 끝난다. 작업별로 켜는 방법을 정한 뒤 켠다.
 - 실행 범위와 `task_run.trace_id` 조회 경로, 특정 PR을 고르기 전 브리핑의 `X-Pr-Id` 처리 방식을 백엔드·인프라 담당과 확인한다.
 - 권한 철회, 부분 실패, 오래된 카드와 중복 클릭을 실제 백엔드 응답으로 검증한다. 대화 한 턴을 Phoenix까지 추적하고 파드 재시작 뒤 체크포인트 복구와 업무 테이블 접근 차단을 확인한다.

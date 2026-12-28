@@ -1,4 +1,5 @@
 import asyncio
+import json
 
 import httpx
 import pytest
@@ -148,6 +149,80 @@ def test_real_client_keeps_error_code_and_trace(tmp_path, status, body, code, tr
     with pytest.raises(ToolError) as caught:
         asyncio.run(client.request(SCOPE, "POST", "/metadata/collect"))
     assert (caught.value.status, caught.value.code, caught.value.trace_id) == (status, code, trace)
+
+
+def test_real_client_accepts_the_backend_envelope_without_meta(tmp_path):
+    client = real_client(tmp_path, lambda request: httpx.Response(200, json={"data": {"id": 1}}))
+    assert asyncio.run(client.request(SCOPE, "GET", "/briefing")) == {"data": {"id": 1}}
+
+
+@pytest.mark.parametrize("body", [{"meta": {}}, {"data": 1, "meta": []}, []])
+def test_real_client_rejects_an_unknown_envelope(tmp_path, body):
+    client = real_client(tmp_path, lambda request: httpx.Response(200, json=body))
+    with pytest.raises(ValueError):
+        asyncio.run(client.request(SCOPE, "GET", "/briefing"))
+
+
+CALL = {
+    "agent_id": "quotation",
+    "run_id": "r1",
+    "pr_id": "pr-1",
+    "line_id": "line-1",
+    "stage": "COMPARE",
+}
+
+
+def test_run_call_sends_the_five_common_headers(tmp_path):
+    seen = []
+
+    def capture(request):
+        seen.append({k: v for k, v in request.headers.items() if k.startswith("x-")})
+        return httpx.Response(200, json={"data": {}})
+
+    asyncio.run(real_client(tmp_path, capture).call("POST", "/comparisons", **CALL, payload={}))
+    ids = {"x-agent-id": "quotation", "x-run-id": "r1", "x-pr-id": "pr-1", "x-pr-line-id": "line-1"}
+    assert seen == [ids | {"x-stage": "COMPARE"}]
+
+
+@pytest.mark.parametrize(
+    ("answers", "calls", "delivered"),
+    [
+        ([503, 200], 2, True),
+        ([httpx.ReadTimeout("late"), 502, 200], 3, True),
+        ([503, 503, 503], 3, False),
+        ([403], 1, False),
+    ],
+)
+def test_finish_retries_only_transient_failures(tmp_path, monkeypatch, answers, calls, delivered):
+    monkeypatch.setattr("venfit_agent.clients.backend.FINISH_RETRY_DELAYS", (0, 0))
+    seen, left = [], list(answers)
+
+    def answer(request):
+        seen.append((request.url.path, json.loads(request.content)))
+        if isinstance(result := left.pop(0), Exception):
+            raise result
+        return httpx.Response(result, json={"data": {}})
+
+    finish = real_client(tmp_path, answer).finish(**CALL, status="FAILED", reason="NO_VALID_QUOTE")
+    if delivered:
+        asyncio.run(finish)
+    else:
+        with pytest.raises(ToolError):
+            asyncio.run(finish)
+    body = {"status": "FAILED", "reason": "NO_VALID_QUOTE"}
+    assert seen == [("/tools/v1/runs/r1/finish", body)] * calls
+
+
+@pytest.mark.parametrize(
+    ("url", "token"),
+    [("", "token"), ("http://backend:8081", "token"), ("http://backend:8081/tools/v1", " ")],
+)
+def test_configured_client_rejects_unusable_settings(tmp_path, monkeypatch, url, token):
+    (tmp_path / "token").write_text(token)
+    monkeypatch.setenv("TOOL_API_URL", url)
+    monkeypatch.setenv("TOOL_API_TOKEN_FILE", str(tmp_path / "token"))
+    with pytest.raises(ValueError):
+        ToolClient.configured()
 
 
 def test_budget_exhaustion_blocks_tool_dispatch(tmp_path):

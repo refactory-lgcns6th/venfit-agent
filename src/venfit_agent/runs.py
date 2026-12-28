@@ -1,0 +1,183 @@
+"""R-02. Accepts a run, answers 202 at once, and reports the result through T-34."""
+
+import asyncio
+import logging
+from typing import Annotated, Literal
+from uuid import UUID, uuid4
+
+from fastapi import Depends, FastAPI, Request, Response
+from pydantic import BaseModel, Field, create_model, model_validator
+
+from .clients.backend import ToolClient
+from .harness.state import ToolError
+from .service import ApiError, ErrorResponse, verify_caller
+
+logger = logging.getLogger(__name__)
+PATH = "/agent/v1/runs"
+# Kubernetes kills the pod 30 seconds after SIGTERM. uvicorn first waits for open requests, so
+# these two waits fit only while no request stays open.
+WORK_GRACE = 10
+REPORT_GRACE = 15
+
+
+class Body(BaseModel, extra="forbid", str_strip_whitespace=True, str_min_length=1): ...
+
+
+Ids = Annotated[list[UUID], Field(min_length=1)]
+FIELDS = {
+    "VENDOR_RECOMMEND": {"evalRunId": UUID},
+    "RECOMMEND_MORE": {"evalRunId": UUID, "shownRound": int},
+    "RECOMMEND_RERUN": {"evalRunId": UUID},
+    "EVIDENCE_COLLECT": {
+        "evalRunId": UUID,
+        "targets": Annotated[list[object], Field(min_length=1)],
+    },
+    "RFQ_DRAFT": {"rfqId": UUID, "rfqVendorIds": Ids},
+    "REMINDER_DRAFT": {"rfqVendorIds": Ids},
+    "REINQUIRY_DRAFT": {
+        "draftId": UUID,
+        "rfqVendorId": UUID,
+        "missingFields": Annotated[list[str], Field(min_length=1)],
+    },
+    "NOTICE_DRAFT": {"draftIds": Ids, "rfqVendorIds": Ids, "reason": str},
+    "QUOTE_COMPARE": {"quoteId": UUID},
+    "NEGO_TARGET": {"rfqVendorIds": Ids, "quoteComparisonId": UUID},
+    "NEGOTIATION_DRAFT": {"draftId": UUID, "draftVersionId": UUID},
+    "LEGAL_REVIEW": {"draftId": UUID, "versionNo": int, "payloadHash": str},
+    "FINAL_REVIEW": {"quoteComparisonId": UUID},
+}
+INPUTS = {
+    task: create_model(task, __base__=Body, **{name: (kind, ...) for name, kind in fields.items()})
+    for task, fields in FIELDS.items()
+}
+
+
+class RunRequest(Body):
+    task_run_id: UUID = Field(alias="taskRunId")
+    task: Literal[*FIELDS]
+    purchase_request_id: UUID = Field(alias="purchaseRequestId")
+    purchase_request_line_id: UUID = Field(alias="purchaseRequestLineId")
+    input: dict[str, object]
+    resume: bool = False
+
+    @model_validator(mode="after")
+    def check_input(self):
+        INPUTS[self.task].model_validate(self.input)
+        return self
+
+
+class RunAccepted(BaseModel):
+    task_run_id: UUID = Field(alias="taskRunId")
+
+
+async def compare_quotes(run: RunRequest, tools: ToolClient, caller: dict[str, str]) -> None:
+    # T-17 compares every current quote of the line, so quoteId is not sent.
+    path = f"/purchase-request-lines/{run.purchase_request_line_id}/comparisons"
+    await tools.call("POST", path, **caller, payload={})
+
+
+# Task name -> the X-Agent-Id and X-Stage the API spec sets for it, and the work.
+# Others are refused with 422.
+WORK = {"QUOTE_COMPARE": ("quotation", "COMPARE", compare_quotes)}
+
+
+class Runs:
+    """Runs of this process only."""
+
+    def __init__(self):
+        # shortcut: ended runs stay here until restart so a resent request does not run twice;
+        # drop old ones if the count ever matters.
+        self.tasks: dict[UUID, asyncio.Task] = {}
+        self.working: set[asyncio.Task] = set()
+
+    def running(self, run_id: UUID) -> bool:
+        return run_id in self.tasks and not self.tasks[run_id].done()
+
+    def start(self, run: RunRequest, tools: ToolClient, trace_id: str) -> None:
+        self.tasks[run.task_run_id] = asyncio.create_task(self._execute(run, tools, trace_id))
+
+    async def _execute(self, run: RunRequest, tools: ToolClient, trace_id: str) -> None:
+        agent_id, stage, work = WORK[run.task]
+        caller = {
+            "agent_id": agent_id,
+            "run_id": str(run.task_run_id),
+            "pr_id": str(run.purchase_request_id),
+            "line_id": str(run.purchase_request_line_id),
+            "stage": stage,
+        }
+        log = {"trace_id": trace_id, "pr_id": caller["pr_id"], "agent_id": agent_id}
+        task = asyncio.current_task()
+        self.working.add(task)
+        status, reason = "FAILED", "SERVER_SHUTDOWN"
+        try:
+            await work(run, tools, caller)
+            status, reason = "DONE", None
+        except asyncio.CancelledError:
+            pass  # Only close() cancels, and only during the work. The report must still go out.
+        except ToolError as exc:
+            reason = exc.code or f"HTTP_{exc.status}"
+        except Exception as exc:
+            reason = type(exc).__name__
+        finally:
+            self.working.discard(task)
+        if reason:
+            logger.warning("작업 실패 %s %s %s", run.task, run.task_run_id, reason, extra=log)
+        try:
+            await tools.finish(**caller, status=status, reason=reason)
+        except Exception:
+            logger.error("작업 종료 보고 실패 %s", run.task_run_id, exc_info=True, extra=log)
+            # The backend still sees it as running. Forget it so a resend starts over.
+            del self.tasks[run.task_run_id]
+
+    async def close(self) -> None:
+        active = {task: run_id for run_id, task in self.tasks.items() if not task.done()}
+        if not active:
+            return
+        await asyncio.wait(active, timeout=WORK_GRACE)
+        for task in self.working:
+            task.cancel()
+        _, late = await asyncio.wait(active, timeout=REPORT_GRACE)
+        if late:
+            ids = ", ".join(str(active[task]) for task in late)
+            logger.error("종료 시간 안에 보고하지 못한 작업: %s", ids)
+
+
+# Must stay async without awaiting: the duplicate check and start are then one step.
+async def start_run(
+    run: RunRequest,
+    caller: Annotated[None, Depends(verify_caller)],
+    request: Request,
+    response: Response,
+) -> RunAccepted:
+    if run.task not in WORK:
+        raise ApiError(422, "VALIDATION_FAILED", "아직 지원하지 않는 작업입니다.")
+    runs: Runs = request.app.state.runs
+    if run.resume and not runs.running(run.task_run_id):
+        raise ApiError(409, "NOT_RESUMABLE", "이어서 실행할 수 없는 작업입니다.")
+    trace_id = uuid4().hex
+    if run.task_run_id not in runs.tasks:
+        try:
+            tools = ToolClient.configured()
+        except (KeyError, OSError, ValueError) as exc:
+            logger.error("도구 API 설정 확인 실패: %s", type(exc).__name__)
+            raise ApiError(
+                503, "POLICY_UNAVAILABLE", "도구 API 설정을 확인할 수 없습니다."
+            ) from None
+        runs.start(run, tools, trace_id)
+    response.headers["X-Trace-Id"] = trace_id
+    return RunAccepted(taskRunId=run.task_run_id)
+
+
+def install_runs(app: FastAPI) -> None:
+    app.add_api_route(
+        PATH,
+        start_run,
+        methods=["POST"],
+        status_code=202,
+        responses={
+            401: {"model": ErrorResponse, "description": "AUTH_REQUIRED"},
+            409: {"model": ErrorResponse, "description": "NOT_RESUMABLE"},
+            422: {"model": ErrorResponse, "description": "VALIDATION_FAILED"},
+            503: {"model": ErrorResponse, "description": "POLICY_UNAVAILABLE"},
+        },
+    )

@@ -5,16 +5,19 @@ from fastapi import FastAPI, HTTPException, Request
 
 from .chat import install_chat
 from .log import setup_logging
+from .runs import Runs, install_runs
 from .service import install_errors
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    app.state.runs = Runs()
     app.state.ready = True
     try:
         yield
     finally:
         app.state.ready = False
+        await app.state.runs.close()
 
 
 # uvicorn imports this module after its own log setup and before its first line.
@@ -22,6 +25,7 @@ setup_logging()
 app = FastAPI(title="Ven:Fit Agent", lifespan=lifespan)
 install_errors(app)
 install_chat(app)
+install_runs(app)
 
 
 @app.get("/healthz")
