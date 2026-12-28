@@ -132,6 +132,7 @@ def test_compare_answers_before_the_work_ends_then_reports_done(tools):
         assert headers["Authorization"] == "Bearer tool-token"
         assert (headers["X-Agent-Id"], headers["X-Run-Id"]) == ("quotation", run["taskRunId"])
         assert (headers["X-Pr-Id"], headers["X-Pr-Line-Id"]) == (run["purchaseRequestId"], line)
+        assert headers["X-Stage"] == "COMPARE"
 
 
 @pytest.mark.parametrize(

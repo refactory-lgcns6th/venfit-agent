@@ -163,10 +163,16 @@ def test_real_client_rejects_an_unknown_envelope(tmp_path, body):
         asyncio.run(client.request(SCOPE, "GET", "/briefing"))
 
 
-CALL = {"agent_id": "quotation", "run_id": "r1", "pr_id": "pr-1", "line_id": "line-1"}
+CALL = {
+    "agent_id": "quotation",
+    "run_id": "r1",
+    "pr_id": "pr-1",
+    "line_id": "line-1",
+    "stage": "COMPARE",
+}
 
 
-def test_run_call_sends_only_the_ids_known_from_r02(tmp_path):
+def test_run_call_sends_the_five_common_headers(tmp_path):
     seen = []
 
     def capture(request):
@@ -175,7 +181,7 @@ def test_run_call_sends_only_the_ids_known_from_r02(tmp_path):
 
     asyncio.run(real_client(tmp_path, capture).call("POST", "/comparisons", **CALL, payload={}))
     ids = {"x-agent-id": "quotation", "x-run-id": "r1", "x-pr-id": "pr-1", "x-pr-line-id": "line-1"}
-    assert seen == [ids]
+    assert seen == [ids | {"x-stage": "COMPARE"}]
 
 
 @pytest.mark.parametrize(

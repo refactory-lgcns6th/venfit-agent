@@ -77,9 +77,7 @@ class ToolClient:
     ):
         if not scope.stage:
             raise ValueError("실행 범위를 확인하세요.")
-        headers = {"X-Stage": scope.stage}
-        if idempotency_key:
-            headers["Idempotency-Key"] = str(idempotency_key)
+        headers = {"Idempotency-Key": str(idempotency_key)} if idempotency_key else None
         return await self.call(
             method,
             path,
@@ -87,6 +85,7 @@ class ToolClient:
             run_id=scope.task_run_id,
             pr_id=scope.purchase_request_id,
             line_id=scope.purchase_request_line_id,
+            stage=scope.stage,
             headers=headers,
             payload=payload,
             params=params,
@@ -101,15 +100,17 @@ class ToolClient:
         run_id,
         pr_id,
         line_id,
+        stage,
         headers=None,
         payload=None,
         params=None,
     ):
-        """For R-02 runs, which carry no user or stage to build a scope from."""
+        """For R-02 runs, which carry no user to build a scope from."""
         headers = {
             "Authorization": "Bearer " + self._token(),
             "X-Agent-Id": agent_id,
             "X-Run-Id": run_id,
+            "X-Stage": stage,
         } | (headers or {})
         if pr_id:
             headers["X-Pr-Id"] = pr_id
@@ -125,7 +126,7 @@ class ToolClient:
             params=params,
         )
 
-    async def finish(self, *, agent_id, run_id, pr_id, line_id, status, reason=None):
+    async def finish(self, *, agent_id, run_id, pr_id, line_id, stage, status, reason=None):
         """T-34. Retried because a lost report leaves the run RUNNING in the backend."""
         for delay in (*FINISH_RETRY_DELAYS, None):
             try:
@@ -136,6 +137,7 @@ class ToolClient:
                     run_id=run_id,
                     pr_id=pr_id,
                     line_id=line_id,
+                    stage=stage,
                     payload={"status": status, "reason": reason},
                 )
                 return

@@ -76,8 +76,9 @@ async def compare_quotes(run: RunRequest, tools: ToolClient, caller: dict[str, s
     await tools.call("POST", path, **caller, payload={})
 
 
-# Task name -> the agent the backend expects for it, and the work. Others are refused with 422.
-WORK = {"QUOTE_COMPARE": ("quotation", compare_quotes)}
+# Task name -> the X-Agent-Id and X-Stage the API spec sets for it, and the work.
+# Others are refused with 422.
+WORK = {"QUOTE_COMPARE": ("quotation", "COMPARE", compare_quotes)}
 
 
 class Runs:
@@ -96,12 +97,13 @@ class Runs:
         self.tasks[run.task_run_id] = asyncio.create_task(self._execute(run, tools, trace_id))
 
     async def _execute(self, run: RunRequest, tools: ToolClient, trace_id: str) -> None:
-        agent_id, work = WORK[run.task]
+        agent_id, stage, work = WORK[run.task]
         caller = {
             "agent_id": agent_id,
             "run_id": str(run.task_run_id),
             "pr_id": str(run.purchase_request_id),
             "line_id": str(run.purchase_request_line_id),
+            "stage": stage,
         }
         log = {"trace_id": trace_id, "agent_id": agent_id}
         task = asyncio.current_task()
