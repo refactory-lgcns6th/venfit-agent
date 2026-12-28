@@ -312,6 +312,14 @@ def test_number_the_requester_said_is_answered_when_another_is_missing(tmp_path,
     assert [len(lookups(r)) for r in results] == [4, 0]
 
 
+@pytest.mark.parametrize(
+    "miss", [{"erp_pr_no": "PR-0003", "item_name": "펌프씰"}, {"erp_pr_no": "pr-0003"}]
+)
+def test_answered_number_is_not_reported_missing(tmp_path, miss):
+    results, _ = ask_several(tmp_path, miss, {"erp_pr_no": "PR-0003"}, text="PR-0003 어떻게 됐어?")
+    assert [(r.reason, r.answer.partition("\n")[0]) for r in results] == [(None, "[PR-0003]")]
+
+
 def test_answer_question_and_missing_notice_come_together(tmp_path):
     searches = [{"erp_pr_no": "PR-0003"}, {"item_name": "모터"}, {"erp_pr_no": "PR-9999"}]
     results, _ = ask_several(tmp_path, *searches, text="PR-0003, 모터 건, PR-9999 어떻게 됐어?")

@@ -101,7 +101,10 @@ def _split_targets(
         elif len(rows) > 1:
             unclear.append(rows)
         elif rows[0]["erpPrNo"] or rows[0]["purchaseRequestId"] not in clear:
-            clear[rows[0]["purchaseRequestId"]] = (rows[0], rows[0]["erpPrNo"] or item)
+            clear[rows[0]["purchaseRequestId"]] = (
+                rows[0],
+                rows[0]["erpPrNo"] or item or "PR 번호 없음",
+            )
     # 여러 후보를 봤거나 찾지 못한 뒤에는 모델이 고르거나 조건을 바꾼 것일 수 있다.
     # 그래서 요청자가 PR 번호를 직접 말한 건만 답하고 나머지는 되묻는다.
     doubtful = _merge([[row for row, _ in clear.values()] if missed else [], *unclear])
@@ -109,7 +112,10 @@ def _split_targets(
         if not _said(text, row["erpPrNo"]):
             clear.pop(row["purchaseRequestId"], None)
     unclear = [row for row in doubtful if row["purchaseRequestId"] not in clear]
-    return clear, unclear, list(dict.fromkeys(missed))
+    # 조건을 바꿔 다시 찾아 답한 번호는 못 찾았다고 하지 않는다.
+    answered = {label.casefold() for _, label in clear.values()}
+    missed = [term for term in dict.fromkeys(missed) if term.casefold() not in answered]
+    return clear, unclear, missed
 
 
 async def run_intent(
