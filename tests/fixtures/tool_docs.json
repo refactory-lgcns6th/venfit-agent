@@ -82,7 +82,7 @@
               "purchaseRequestLineId": "line-10",
               "purchaseRequestId": "pr-demo",
               "lineNo": 10,
-              "itemCode": "ITEM-001",
+              "erpItemCode": "ITEM-001",
               "itemName": "밸브",
               "rawText": "밸브 SUS304 DN25",
               "requestedQty": 10,
@@ -99,7 +99,7 @@
               "purchaseRequestLineId": "line-20",
               "purchaseRequestId": "pr-demo",
               "lineNo": 20,
-              "itemCode": "ITEM-002",
+              "erpItemCode": "ITEM-002",
               "itemName": "볼트",
               "rawText": "볼트 M8x25",
               "requestedQty": 10,
@@ -138,11 +138,13 @@
         "status": "FOUND",
         "records": [
           {
-            "vendorId": "vendor-1",
+            "date": "2026-11-01",
             "itemCode": "ITEM-001",
+            "itemName": "밸브",
+            "qty": "10.000",
             "unitPrice": 8500,
-            "orderedAt": "2026-11-01",
-            "qty": "10.000"
+            "leadTimeDays": 14,
+            "appliedAt": "2026-12-23T01:00:00Z"
           }
         ]
       },
@@ -370,11 +372,10 @@
         "items": [
           {
             "itemCode": "ITEM-001",
-            "itemName": "밸브",
-            "unit": "EA",
-            "specType": "VALVE",
+            "standardName": "밸브",
             "spec": "SUS304 DN25",
-            "model": "VALVE-001"
+            "orderUnit": "EA",
+            "packageRule": null
           }
         ]
       },
@@ -1220,7 +1221,7 @@
       "data": {
         "draftId": "transfer-line-10",
         "versionNo": 1,
-        "payloadHash": "10702499cd548a116840df83c87498b4bb659f16475b85c64b3b18a41b4f8b07",
+        "payloadHash": "7e7fbf08bed4c99f9d897b47573761f4bb8f2ee16202ea818e9e16468014b052",
         "targets": [
           {
             "rfqVendorId": "rfq-vendor-1",
@@ -1230,6 +1231,7 @@
             "erpVendorCode": "S-001",
             "finalAmount": 90000,
             "deliveryDate": "2027-01-20",
+            "leadTimeDays": null,
             "validUntil": "2027-01-31"
           },
           {
@@ -1240,6 +1242,7 @@
             "erpVendorCode": "S-002",
             "finalAmount": 110000,
             "deliveryDate": "2027-01-20",
+            "leadTimeDays": null,
             "validUntil": "2027-01-31"
           }
         ],

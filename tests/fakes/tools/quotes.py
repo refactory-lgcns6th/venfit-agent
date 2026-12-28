@@ -439,6 +439,7 @@ def transfer(ctx: Context, line_id: Line, body: Input):
                     erpVendorCode=vendor["erpSupplierCode"],
                     finalAmount=row["finalAmount"],
                     deliveryDate=row["expectedArrivalDate"],
+                    leadTimeDays=None,
                     validUntil=row["validUntil"],
                 )
             )

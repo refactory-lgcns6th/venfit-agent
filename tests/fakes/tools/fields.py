@@ -46,6 +46,9 @@ FIELDS = {
     "confirmedFields": "이미 확인돼 바꿀 수 없는 항목",
     "items": "품목 목록",
     "unit": "ERP 주문 단위",
+    "standardName": "ERP 표준 품목명. 예: `밸브`",
+    "orderUnit": "ERP 주문 단위",
+    "packageRule": "포장 단위 규칙. 명세에 형식이 없어 목업은 항상 `null`",
     "spec": "규격",
     "specs": "규격 조건",
     "category": "품목 분류나 품목명",
@@ -119,7 +122,10 @@ FIELDS = {
     "`UNREGISTERED` ERP 미등록 · `LOOKUP_FAILED` 조회 실패",
     "T-08_transactions.status": "`FOUND` 실적 있음 · `NONE` 실적 없음 · `RESTRICTED` 거래 제한 · "
     "`LOOKUP_FAILED` 조회 실패",
-    "orderedAt": "발주일",
+    "date": "거래일",
+    "appliedAt": "거래 실적의 적용 시점(UTC). 목업은 항상 기준 시각",
+    "leadTimeDays": "납기 일수",
+    "T-22_transfer.leadTimeDays": "납기 일수. 목업 견적은 납기를 날짜로만 적어 항상 `null`",
     "qty": "거래 수량",
     "unitPrice": "단가(원)",
     # 표현과 후보 검색

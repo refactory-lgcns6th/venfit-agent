@@ -140,14 +140,14 @@ T-06에 `X-Demo-Scenario` 헤더로 `partial`(기본), `complete`, `empty`, `rev
 | 그래프(T-25) | 품목 노드 한 종류를 조건 하나로 찾는 형태만 처리 | 읽기 Cypher |
 | 로컬 전용 오류 | `LOCAL_SNAPSHOT_EXISTS`, `ALREADY_SETTLED` | 없음 |
 
-도구 명세에는 아래 배열의 세부 필드가 없다. 사용자 API에 비슷한 구조가 있지만 이름이 다르므로, 더미의 필드를 확정된 계약으로 보지 않는다.
+도구 명세에는 아래 배열의 세부 필드가 없다. 더미는 도구가 실제로 받아 오는 API의 이름을 따른다. 도구 명세에 적히기 전까지 확정된 계약으로 보지 않는다.
 
-| 도구 | 더미 | 비슷한 사용자 API |
+| 도구 | 따른 API | 남은 차이 |
 | --- | --- | --- |
-| T-02 `items` | `itemName`, `unit` | U-002 `standardName`, `orderUnit` |
-| T-05 `lines` | `itemCode` | U-021 `erpItemCode` |
-| T-08 `records` | `orderedAt`, `vendorId` | U-042 `date`, `itemName`, `leadTimeDays`, `appliedAt`. `vendorId` 없음 |
-| T-22 `targets`, `excluded` | 이름 같음 | U-095. `leadTimeDays`도 있음 |
+| T-02 `items` | A-01 | `packageRule`은 명세에 형식이 없어 항상 `null` |
+| T-05 `lines` | U-021 구매 담당자 응답의 `erpItemCode` | 다른 필드는 U-021과 맞추지 않음 |
+| T-08 `records` | A-06 | `leadTimeDays`와 `appliedAt`은 고정값 |
+| T-22 `targets`, `excluded` | U-095 | 더미 견적은 납기를 날짜로만 적어 `leadTimeDays`는 항상 `null` |
 
 ## 제품 연결과 협업
 
