@@ -1,30 +1,41 @@
 """Convert a quotation PDF to Markdown. Needs requirements-pdf.txt."""
 
 import logging
-from functools import cache
+from dataclasses import dataclass
+from functools import lru_cache
 from io import BytesIO
 from threading import Lock
 
 MAX_BYTES = 20 * 1024 * 1024
 MAX_PAGES = 20
-# Phone photos saved as PDF reach about 4,000 x 3,000 points, so four of them fit.
+# Phone photos saved as PDF reach about 4,000 x 3,000 points, so two of them fit.
 MAX_PAGE_POINTS = 4500
-MAX_TOTAL_AREA = 50_000_000
+MAX_PAGE_AREA = 12_500_000
+MAX_TOTAL_AREA = 2 * MAX_PAGE_AREA
 TIMEOUT_SECONDS = 300
 
 logger = logging.getLogger(__name__)
-# A conversion was measured at up to 4.4 GB of memory, so run one at a time.
+# A conversion was measured at up to 3.4 GB of memory, so run one at a time.
 _lock = Lock()
 
 
-@cache
-def converter():
+@dataclass(frozen=True)
+class Converted:
+    markdown: str
+    # OCR can misread digits, such as 7 for 1, with high confidence. A person must check the values.
+    scanned: bool
+
+
+# Keeps one set of models in memory. Switching between text and scanned files reloads them.
+@lru_cache(maxsize=1)
+def converter(ocr: bool):
     # Imported on first use so the server and default checks run without these large libraries.
     from docling.datamodel.base_models import InputFormat
     from docling.datamodel.pipeline_options import EasyOcrOptions, PdfPipelineOptions
     from docling.document_converter import DocumentConverter, PdfFormatOption
 
     options = PdfPipelineOptions(
+        do_ocr=ocr,
         ocr_options=EasyOcrOptions(lang=["ko", "en"], use_gpu=False),
         document_timeout=TIMEOUT_SECONDS,
         # Keep one page image in memory at a time.
@@ -39,21 +50,20 @@ def converter():
     )
 
 
-def to_markdown(content: bytes) -> str | None:
+def to_markdown(content: bytes) -> Converted | None:
     """Return None if the file could not be read or any page that is not blank gave no text.
 
-    Blocking: call it from a worker thread. OCR can still misread or miss characters on a scan,
-    such as 7 for 1, so its values need a person to check them.
+    Blocking: call it from a worker thread.
     """
     from docling.datamodel.base_models import ConversionStatus, DocumentStream
     from docling_core.types.doc import ContentLayer
 
     with _lock:
-        pages = _pages_with_content(content)
+        pages, scanned = _inspect(content)
         if not pages:
             logger.warning("PDF 변환 실패: 읽을 수 없는 파일이거나 쪽 크기 초과")
             return None
-        result = converter().convert(
+        result = converter(ocr=scanned).convert(
             DocumentStream(name="quote.pdf", stream=BytesIO(content)),
             raises_on_error=False,
             max_num_pages=MAX_PAGES,
@@ -68,9 +78,10 @@ def to_markdown(content: bytes) -> str | None:
     if not pages <= _pages_with_text(result.document, layers):
         logger.warning("PDF 변환 실패: 글자를 읽지 못한 쪽 있음")
         return None
-    return result.document.export_to_markdown(
+    markdown = result.document.export_to_markdown(
         image_placeholder="", included_content_layers=layers, traverse_pictures=True
-    ).strip()
+    )
+    return Converted(markdown.strip(), scanned)
 
 
 def _pages_with_text(document, layers) -> set[int]:
@@ -85,22 +96,36 @@ def _pages_with_text(document, layers) -> set[int]:
     return pages
 
 
-def _pages_with_content(content: bytes) -> set[int]:
-    """Numbers of the pages that are not blank. Empty when the file must not be converted."""
+def _inspect(content: bytes) -> tuple[set[int], bool]:
+    """Pages that are not blank, and whether any is a scan. No pages means do not convert."""
     from pypdfium2 import PdfDocument, PdfiumError
 
     try:
         with PdfDocument(content) as document:
             if len(document) > MAX_PAGES:
-                return set()
-            numbers, area = set(), 0
+                return set(), False
+            pages, scanned, total = set(), False, 0
             for number, page in enumerate(document, 1):
                 width, height = page.get_size()
-                area += width * height
-                if max(width, height) > MAX_PAGE_POINTS or area > MAX_TOTAL_AREA:
-                    return set()
+                area = width * height
+                total += area
+                if max(width, height) > MAX_PAGE_POINTS or area > MAX_PAGE_AREA:
+                    return set(), False
+                if total > MAX_TOTAL_AREA:
+                    return set(), False
                 if next(page.get_objects(max_depth=1), None):
-                    numbers.add(number)
-            return numbers
+                    pages.add(number)
+                    scanned = scanned or _is_scan(page, area)
+            return pages, scanned
     except PdfiumError:
-        return set()
+        return set(), False
+
+
+def _is_scan(page, area: float) -> bool:
+    from pypdfium2.raw import FPDF_PAGEOBJ_IMAGE
+
+    if not page.get_textpage().get_text_range().strip():
+        return True
+    # Scanners can add their own OCR text under the page image, so a text layer is not enough.
+    images = (image.get_bounds() for image in page.get_objects(filter=[FPDF_PAGEOBJ_IMAGE]))
+    return any((right - left) * (top - bottom) > area / 2 for left, bottom, right, top in images)

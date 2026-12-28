@@ -12,7 +12,7 @@ from docling_core.types.doc import (  # noqa: E402
     ProvenanceItem,
 )
 from PIL import Image, ImageDraw, ImageFont  # noqa: E402
-from pypdfium2 import PdfDocument  # noqa: E402
+from pypdfium2 import PdfBitmap, PdfDocument, PdfImage, PdfMatrix  # noqa: E402
 
 from venfit_agent.tools import pdf  # noqa: E402
 
@@ -63,7 +63,7 @@ def edited(content: bytes, edit) -> bytes:
 def test_header_and_footer_are_kept():
     markdown = pdf.to_markdown(
         typed(Quotation_No_Q99=815, Bolt_M10_100_EA=500, Total_346879_KRW=480, Valid_until_2027=25)
-    )
+    ).markdown
     assert all(word in markdown for word in ("Q99", "Bolt", "346879", "2027"))
 
 
@@ -78,7 +78,7 @@ def test_paragraph_continued_on_the_next_page_is_read():
     last = typed(and_the_total_is_346879_KRW=790)
     with PdfDocument(last) as document:
         content = edited(first, lambda d: d.import_pages(document))
-    assert "346879" in pdf.to_markdown(content)
+    assert "346879" in pdf.to_markdown(content).markdown
 
 
 def test_text_inside_a_picture_is_kept(monkeypatch):
@@ -90,20 +90,43 @@ def test_text_inside_a_picture_is_kept(monkeypatch):
     class Converter:
         status = ConversionStatus.SUCCESS
 
+        def __init__(self, ocr):
+            pass
+
         def convert(self, *args, **kwargs):
             self.document = document
             return self
 
     monkeypatch.setattr(pdf, "converter", Converter)
-    assert pdf.to_markdown(typed(Total=500)) == "Total 346879"
+    assert pdf.to_markdown(typed(Total=500)).markdown == "Total 346879"
+
+
+def test_only_a_scan_is_marked_for_checking(monkeypatch):
+    def with_image(width, height):
+        def edit(document):
+            image = PdfImage.new(document)
+            image.set_bitmap(PdfBitmap.from_pil(Image.new("RGB", (60, 60), "gray")))
+            image.set_matrix(PdfMatrix().scale(width, height))
+            page = document[0]
+            page.insert_obj(image)
+            page.gen_content()
+
+        return edited(typed(Total_346879=500), edit)
+
+    used_ocr = []
+    original = pdf.converter
+    monkeypatch.setattr(pdf, "converter", lambda ocr: used_ocr.append(ocr) or original(ocr))
+    files = [typed(Total=500), with_image(120, 60), with_image(595, 842), scan("TOTAL 346,879")]
+    scanned = [pdf.to_markdown(content).scanned for content in files]
+    assert scanned == used_ocr == [False, False, True, True]
 
 
 def test_blank_page_is_ignored():
     with_blank = edited(scan("TOTAL 346,879"), lambda d: d.new_page(595, 842))
-    assert "346,879" in pdf.to_markdown(with_blank)
+    assert "346,879" in pdf.to_markdown(with_blank).markdown
 
 
-@pytest.mark.parametrize("sizes", [[(14000, 100)], [(4000, 3000)] * 5])
+@pytest.mark.parametrize("sizes", [[(14000, 100)], [(4400, 4400)], [(4000, 3000)] * 3])
 def test_oversized_pages_are_rejected_before_conversion(monkeypatch, sizes):
     monkeypatch.setattr(pdf, "converter", None)
     large = edited(typed(Total=500), lambda d: [d.new_page(*size) for size in sizes])
@@ -111,7 +134,7 @@ def test_oversized_pages_are_rejected_before_conversion(monkeypatch, sizes):
 
 
 def test_scanned_pages_are_all_read():
-    markdown = pdf.to_markdown(scan("TOTAL 346,879", "VALID UNTIL 2027"))
+    markdown = pdf.to_markdown(scan("TOTAL 346,879", "VALID UNTIL 2027")).markdown
     assert "346,879" in markdown
     assert "2027" in markdown
 
@@ -133,6 +156,9 @@ def test_oversized_file_returns_none(monkeypatch):
 def test_partly_read_file_returns_none(monkeypatch):
     class Partial:
         status = ConversionStatus.PARTIAL_SUCCESS
+
+        def __init__(self, ocr):
+            pass
 
         def convert(self, *args, **kwargs):
             return self
