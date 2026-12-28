@@ -87,6 +87,9 @@ def to_markdown(content: bytes) -> Converted | None:
             image_placeholder="",
             included_content_layers=layers,
             traverse_pictures=True,
+            # Escaped values, such as "R&amp;D", would not match the same value in the mail body.
+            escape_html=False,
+            escape_underscores=False,
         )
         parts.append(f"<!-- page {number} -->\n\n{text.strip()}")
     return Converted("\n\n".join(parts), scanned)
@@ -121,7 +124,9 @@ def _inspect(content: bytes) -> tuple[set[int], bool]:
                 total += area
                 if max(width, height) > MAX_PAGE_POINTS or total > MAX_TOTAL_AREA:
                     return set(), False
-                if next(page.get_objects(max_depth=1), None):
+                # A page can hold only spaces, or glyphs that give no text, so look at the picture.
+                drawn = any(low != high for low, high in page.render().to_pil().getextrema())
+                if drawn or page.get_textpage().get_text_range().strip():
                     pages.add(number)
                     scanned = scanned or _is_scan(page, area)
             return pages, scanned

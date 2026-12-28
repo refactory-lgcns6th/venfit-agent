@@ -68,8 +68,16 @@ def test_header_and_footer_are_kept():
 
 
 def test_file_with_an_unread_page_returns_none():
-    # The second page is an image without readable text, so it is not blank.
-    assert pdf.to_markdown(scan("TOTAL 346,879", "")) is None
+    def add_line(document):
+        line = PdfImage.new(document)
+        line.set_bitmap(PdfBitmap.from_pil(Image.new("RGB", (60, 60), "gray")))
+        line.set_matrix(PdfMatrix().scale(400, 2).translate(60, 500))
+        page = document.new_page(595, 842)
+        page.insert_obj(line)
+        page.gen_content()
+
+    # The second page shows something that is not text, so it is not blank.
+    assert pdf.to_markdown(edited(scan("TOTAL 346,879"), add_line)) is None
 
 
 def test_paragraph_continued_on_the_next_page_is_read():
@@ -146,9 +154,23 @@ def test_only_a_scan_is_marked_for_checking(monkeypatch):
     assert scanned == used_ocr == [False] * 3 + [True] * 4
 
 
-def test_blank_page_is_ignored():
-    with_blank = edited(scan("TOTAL 346,879"), lambda d: d.new_page(595, 842))
-    assert "346,879" in pdf.to_markdown(with_blank).markdown
+@pytest.mark.parametrize("blank", [None, typed(_=500), scan("")], ids=["empty", "space", "scan"])
+def test_blank_page_is_ignored(blank):
+    def add_blank(document):
+        if blank is None:
+            document.new_page(595, 842)
+        else:
+            with PdfDocument(blank) as other:
+                document.import_pages(other)
+
+    result = pdf.to_markdown(edited(typed(Total_346879=500), add_blank))
+    assert "346879" in result.markdown
+    assert not result.scanned
+
+
+def test_special_characters_are_not_escaped():
+    content = typed(PLACE=500).replace(b"PLACE", b"Q_1&<")
+    assert "Q_1&<" in pdf.to_markdown(content).markdown
 
 
 @pytest.mark.parametrize("sizes", [[(14000, 100)], [(1684, 1191)] * 6])
