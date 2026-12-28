@@ -84,7 +84,10 @@ def status(ctx: Context, pr_id: PrId, request: Request):
     return {
         "status": {
             "stage": "IN_PROGRESS",
-            "lines": [ctx.require("line", k) for k in pr["lines"]],
+            "lines": [
+                {"erpItemCode" if k == "itemCode" else k: v for k, v in line.items()}
+                for line in (ctx.require("line", key) for key in pr["lines"])
+            ],
             "asOf": AS_OF,
         }
     }
@@ -140,7 +143,19 @@ def transactions(
     return dict(
         tradingStatus="TRADABLE",
         status="FOUND" if found else "NONE",
-        records=[trade] if found else [],
+        records=[
+            dict(
+                date=trade["orderedAt"],
+                itemCode=trade["itemCode"],
+                itemName=vendor["itemName"],
+                qty=trade["qty"],
+                unitPrice=trade["unitPrice"],
+                leadTimeDays=14,
+                appliedAt=AS_OF,
+            )
+        ]
+        if found
+        else [],
     )
 
 
@@ -156,7 +171,16 @@ def items(ctx: Context, name: str = "", spec: str = "", model: str = "", code: s
     ]
     return {
         "result": "MULTIPLE" if len(matches) > 1 else "SINGLE" if matches else "NONE",
-        "items": matches,
+        "items": [
+            dict(
+                itemCode=item["itemCode"],
+                standardName=item["itemName"],
+                spec=item["spec"],
+                orderUnit=item["unit"],
+                packageRule=None,
+            )
+            for item in matches
+        ],
     }
 
 
