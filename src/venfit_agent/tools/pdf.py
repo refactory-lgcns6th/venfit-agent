@@ -74,12 +74,14 @@ def to_markdown(content: bytes) -> Converted | None:
     # Quotation numbers and terms are often in the header or footer, which Docling omits by default.
     layers = {ContentLayer.BODY, ContentLayer.FURNITURE}
     # Docling reports success even when a page, such as a blurred scan, gave no text.
-    if not pages <= _pages_with_text(result.document, layers):
+    read = _pages_with_text(result.document, layers)
+    if not pages <= read:
         logger.warning("PDF 변환 실패: 글자를 읽지 못한 쪽 있음")
         return None
     # An item that spans pages is exported once, on the page where it starts.
     parts = []
-    for number in sorted(pages):
+    # A page that looked blank can still give text, such as a stamp added as an annotation.
+    for number in sorted(read):
         text = result.document.export_to_markdown(
             page_no=number,
             image_placeholder="",

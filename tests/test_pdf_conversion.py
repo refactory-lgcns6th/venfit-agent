@@ -81,11 +81,16 @@ def test_paragraph_continued_on_the_next_page_is_read():
     assert "346879" in pdf.to_markdown(content).markdown
 
 
-def test_text_inside_a_picture_is_kept(monkeypatch):
-    place = ProvenanceItem(page_no=1, bbox=BoundingBox(l=0, t=0, r=9, b=9), charspan=(0, 1))
+def test_text_inside_a_picture_or_an_annotation_is_kept(monkeypatch):
+    # The file has one page with objects, so page 2 stands for a page with only an annotation.
+    place, stamp = (
+        ProvenanceItem(page_no=number, bbox=BoundingBox(l=0, t=0, r=9, b=9), charspan=(0, 1))
+        for number in (1, 2)
+    )
     document = DoclingDocument(name="quote")
     picture = document.add_picture(prov=place)
     document.add_text(DocItemLabel.TEXT, "Total 346879", parent=picture, prov=place)
+    document.add_text(DocItemLabel.TEXT, "Valid until 2027", prov=stamp)
 
     class Converter:
         status = ConversionStatus.SUCCESS
@@ -98,7 +103,9 @@ def test_text_inside_a_picture_is_kept(monkeypatch):
             return self
 
     monkeypatch.setattr(pdf, "converter", Converter)
-    assert pdf.to_markdown(typed(Total=500)).markdown == "<!-- page 1 -->\n\nTotal 346879"
+    assert pdf.to_markdown(typed(Total=500)).markdown == (
+        "<!-- page 1 -->\n\nTotal 346879\n\n<!-- page 2 -->\n\nValid until 2027"
+    )
 
 
 def nested(content: bytes) -> bytes:
