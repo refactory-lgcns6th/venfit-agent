@@ -132,16 +132,22 @@ async def extract(
 
 
 def locate(snippet: str, text: str, source: Source) -> dict[str, str | None]:
-    """The snippet as the source spells it with its line, or without a location when absent.
+    """The whole source line that holds the snippet, or the snippet alone when no line does.
 
     The value stays in the answer either way: dropping it would hide a mail and PDF conflict
     from the backend, which marks such values UNVERIFIED.
     """
     # Models shorten the padding of table cells, and the backend accepts only the exact text.
     words = r"[^\S\n]+".join(map(re.escape, snippet.split()))
-    # shortcut: a repeated line gets its first position, let the model name the line if that matters
-    found = re.search(words, text) if words else None
-    if not found:
+    if not words:
         return {"snippet": snippet, "location": None}
-    line = text.count("\n", 0, found.start()) + 1
-    return {"snippet": found[0], "location": f"{source}:L{line}"}
+    lines = text.split("\n")
+    # shortcut: a repeated line gets its first position, let the model name the line if that matters
+    for pattern in (rf"^\s*{words}\s*$", rf"(?<!\w)(?<!\d[,.-]){words}(?![,.-]?\d)"):
+        for number, line in enumerate(lines, 1):
+            if re.search(pattern, line):
+                return {"snippet": line.strip(), "location": f"{source}:L{number}"}
+    # The snippet cuts a word or a number. The backend would accept 19,900 out of 19,900,000,
+    # so it gets the whole line to compare the value with.
+    cut = next((line.strip() for line in lines if re.search(words, line)), snippet)
+    return {"snippet": cut, "location": None}

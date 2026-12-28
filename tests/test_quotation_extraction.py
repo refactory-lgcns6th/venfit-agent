@@ -77,6 +77,31 @@ def test_snippet_with_changed_spacing_returns_as_the_source_spells_it():
     assert (field.snippet, field.location) == (row, "pdf:L2")
 
 
+@pytest.mark.parametrize(
+    ("lines", "snippet", "expected"),
+    [
+        (["최소주문수량: 20 EA", "수량: 20 EA"], "수량: 20 EA", ("수량: 20 EA", "pdf:L2")),
+        (
+            ["공급가액 합계: 19,900원", "합계: 19,900원"],
+            "합계: 19,900원",
+            ("합계: 19,900원", "pdf:L2"),
+        ),
+        (["합계금액: 19,900,000원"], "합계금액: 19,900", ("합계금액: 19,900,000원", None)),
+        (["합계 19,900,000원"], "900,000원", ("합계 19,900,000원", None)),
+        (["납기: 2027-01-15"], "납기: 2027-01", ("납기: 2027-01-15", None)),
+        (
+            ["지급은 검수 후 30일이고, 유효합니다."],
+            "검수 후 30일",
+            ("지급은 검수 후 30일이고, 유효합니다.", "pdf:L1"),
+        ),
+    ],
+)
+def test_part_of_a_line_returns_the_whole_line(lines, snippet, expected):
+    extracted, _ = ask([AMOUNT | {"snippet": snippet}], pdf="\n".join(lines))
+    field = extracted.pdf["finalAmount"]
+    assert (field.snippet, field.location) == expected
+
+
 def test_snippet_is_looked_up_only_in_its_own_source():
     extracted, _ = ask([AMOUNT | {"source": "mail"}])
     assert extracted.mail["finalAmount"].location is None and extracted.pdf == {}
