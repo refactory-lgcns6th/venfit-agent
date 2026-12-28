@@ -12,7 +12,7 @@ from .harness import RunContext, RunResult
 from .harness.permissions import PermissionDeniedError
 from .orchestration import AgentGraph
 from .roles import AgentId
-from .service import ApiError, Bearer, ErrorResponse
+from .service import ApiError, ErrorResponse, verify_caller
 
 PATH = "/agent/v1/chat"
 
@@ -42,10 +42,8 @@ class ChatExecution:
         )
 
 
-def resolve_chat(turn: ChatTurn, credentials: Bearer) -> ChatExecution:
-    # No service verifier or trusted task_run lookup is configured yet.
-    if not credentials:
-        raise ApiError(401, "AUTH_REQUIRED", "서비스 인증이 필요합니다.")
+def resolve_chat(turn: ChatTurn, caller: Annotated[None, Depends(verify_caller)]) -> ChatExecution:
+    # No trusted task_run lookup is configured yet.
     raise ApiError(503, "POLICY_UNAVAILABLE", "실행 권한을 확인할 수 없습니다.")
 
 

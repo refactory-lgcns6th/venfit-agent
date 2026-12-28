@@ -55,7 +55,9 @@ def backend(monkeypatch):
     return backend
 
 
-def test_service_fails_closed_without_a_service_verifier():
+def test_service_fails_closed_without_caller_settings(monkeypatch):
+    for name in ("CALLER_TOKEN_ISSUER", "CALLER_TOKEN_AUDIENCE", "CALLER_ALLOWED_SUBJECT"):
+        monkeypatch.delenv(name, raising=False)
     with TestClient(app) as client:
         assert client.post(PATH, json=TURN).status_code == 401
         assert client.post(PATH, json=TURN, headers=HEADERS).status_code == 503

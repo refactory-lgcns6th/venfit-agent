@@ -1,8 +1,12 @@
-"""Shared by the run APIs R-01~R-03: error envelope."""
+"""Shared by the run APIs R-01~R-03: backend caller verification and error envelope."""
 
+import logging
+import os
+from functools import lru_cache
 from typing import Annotated
 from uuid import uuid4
 
+import jwt
 from fastapi import Depends, FastAPI, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
@@ -10,6 +14,7 @@ from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
+logger = logging.getLogger(__name__)
 Bearer = Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))]
 
 
@@ -29,6 +34,54 @@ class ApiError(Exception):
         self.status = status
         self.code = code
         self.message = message
+
+
+@lru_cache
+def _key_client(issuer: str) -> jwt.PyJWKClient:
+    # The backend stops waiting for R-02 after 8 seconds; the library default is 30.
+    return jwt.PyJWKClient(f"{issuer}/keys", timeout=3)
+
+
+def _reject(status: int, reason: str) -> ApiError:
+    # Log the reason name only: library messages can quote parts of the token.
+    logger.warning("서비스 토큰 확인 실패: %s", reason)
+    if status == 401:
+        return ApiError(401, "AUTH_REQUIRED", "서비스 인증이 필요합니다.")
+    return ApiError(503, "POLICY_UNAVAILABLE", "서비스 인증을 확인할 수 없습니다.")
+
+
+# Not async: the key download blocks, so FastAPI must run this in a worker thread.
+def verify_caller(credentials: Bearer) -> None:
+    """Accept only the backend's service account token. Wrong token 401, cannot verify 503."""
+    if not credentials:
+        raise _reject(401, "토큰 없음")
+    issuer = os.getenv("CALLER_TOKEN_ISSUER")
+    audience = os.getenv("CALLER_TOKEN_AUDIENCE")
+    subject = os.getenv("CALLER_ALLOWED_SUBJECT")
+    if not (issuer and audience and subject):
+        raise _reject(503, "설정 누락")
+    token = credentials.credentials
+    try:
+        kid = jwt.get_unverified_header(token).get("kid")
+        try:
+            # An unknown kid and a broken key response raise the same error, so load keys first.
+            keys = _key_client(issuer)
+            keys.get_signing_keys()
+        except (jwt.PyJWTError, OSError, ValueError) as exc:
+            raise _reject(503, type(exc).__name__) from None
+        jwt.decode(
+            token,
+            keys.get_signing_key(kid).key,
+            algorithms=["RS256"],
+            issuer=issuer,
+            audience=audience,
+            subject=subject,
+            options={"require": ["exp", "iss", "aud", "sub"]},
+        )
+    except (jwt.PyJWKClientConnectionError, OSError, ValueError) as exc:
+        raise _reject(503, type(exc).__name__) from None
+    except jwt.PyJWTError as exc:
+        raise _reject(401, type(exc).__name__) from None
 
 
 def install_errors(app: FastAPI) -> None:

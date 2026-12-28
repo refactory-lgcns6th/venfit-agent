@@ -7,3 +7,4 @@ langchain-anthropic==1.9.3
 pydantic==2.14.4
 python-dotenv==1.2.4
 httpx==0.29.0
+PyJWT[crypto]==2.15.1
