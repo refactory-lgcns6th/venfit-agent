@@ -21,6 +21,17 @@ class FakePermissions:
 
     async def __call__(self, scope: RunContext) -> ToolGrant | None:
         run, data = self.run, self.data
+        if (
+            scope.agent_id == "requester"
+            and scope.purchase_request_id in data["other_own_requests"]
+        ):
+            # 요청자가 말한 다른 본인 요청으로 조회 대상을 바꾼 경우. 나머지 범위는 처음 실행과 같아야 한다.
+            run = run.model_copy(
+                update={
+                    "purchase_request_id": scope.purchase_request_id,
+                    "purchase_request_line_id": None,
+                }
+            )
         tools = data["actors"].get(run.actor_id, {}).get(scope.agent_id)
         if run.tenant_id != data["tenant_id"] or tools is None:
             return None
