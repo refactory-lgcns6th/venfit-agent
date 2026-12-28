@@ -37,11 +37,11 @@ python scripts/check.py
 
 ## PR 자동 검사
 
-`main`에 병합하려면 GitHub Actions에서 아래 세 검사를 모두 통과하고, 리뷰 코멘트를 모두 해결하고, 리뷰어 1명 이상의 승인을 받아야 한다.
+`main`에 병합하려면 GitHub Actions에서 아래 세 검사를 모두 통과하고, 줄 코멘트를 모두 resolve하고, 리뷰어 1명 이상의 승인을 받아야 한다.
 
 - [agent-check](../.github/workflows/check.yml)는 PR을 열거나 다시 열 때, 새 커밋을 푸시할 때, 초안을 리뷰 가능 상태로 바꿀 때 Python 3.13에서 의존성을 설치하고 `python -m pip check`와 `python scripts/check.py`를 실행한다. `main` 푸시에도 같은 검사를 실행한다.
 - [pr-rules](../.github/workflows/pr-rules.yml)는 PR을 열거나 다시 열 때, 커밋을 푸시할 때, 제목이나 본문을 수정할 때 실행한다. 저장소를 체크아웃하지 않고 PR 정보와 `Closes`로 연결된 이슈만 읽는다.
-- [self-review](../.github/workflows/self-review.yml)는 PR을 열거나 다시 열 때, 커밋을 푸시할 때, 제목이나 본문을 수정할 때, 초안을 리뷰 가능 상태로 바꿀 때 실행한다. 본문에 적은 셀프 리뷰 커밋이 현재 변경과 맞는지 확인하며, 초안에서는 건너뛴다.
+- [self-review](../.github/workflows/self-review.yml)는 PR을 열거나 다시 열 때, 커밋을 푸시할 때, 제목이나 본문을 수정할 때, 초안을 리뷰 가능 상태로 바꿀 때 실행한다. PR 작성자의 마지막 셀프 리뷰가 "리뷰 요청 가능"이고 그때 본 커밋이 현재 변경과 맞는지 확인하며, 초안에서는 건너뛴다. 셀프 리뷰를 올려도 다시 실행되지 않으므로 초안을 리뷰 가능 상태로 바꾸거나 Re-run 한다. 검사를 고치면 `bash .github/tests/self-review.sh`를 실행한다.
 
 제목이나 본문만 수정하면 `pr-rules`와 `self-review`만 다시 실행한다. PR 대상을 다른 브랜치에서 `main`으로 바꾼 뒤 `agent-check` 결과가 없으면 PR을 닫았다가 다시 열어 세 검사를 실행한다.
 
