@@ -32,6 +32,8 @@ BOUNDARIES = {
         "langchain_community.chat_models",
     ),
     "clients/backend.py": ("httpx", "requests", "aiohttp", "urllib.request", "http.client"),
+    # PyJWT downloads public keys, so it is also an outbound path.
+    "service.py": ("jwt",),
     "persistence/checkpoint.py": (
         "langgraph.checkpoint.postgres",
         "psycopg",
@@ -84,6 +86,8 @@ def restricted_imports(path: Path, source: str) -> list[str]:
         ("harness/model.py", "from langchain_community.chat_models.openai import ChatOpenAI", True),
         ("harness/model.py", "import smtplib", True),
         ("clients/backend.py", "import httpx", False),
+        ("service.py", "import jwt", False),
+        ("chat.py", "from jwt import PyJWKClient", True),
         ("clients/backend.py", "from psycopg import connect", True),
         ("persistence/checkpoint.py", "from langgraph.checkpoint import postgres", False),
         ("persistence/checkpoint.py", "from psycopg2 import connect", False),

@@ -19,12 +19,13 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from venfit_agent.chat import Bearer, ChatError, ChatExecution, ChatTurn, install_chat, resolve_chat
+from venfit_agent.chat import ChatExecution, ChatTurn, install_chat, resolve_chat
 from venfit_agent.harness import ExecutionHarness, RunContext
 from venfit_agent.harness.model import local_anthropic_model
 from venfit_agent.harness.progress import collect_content
 from venfit_agent.orchestration import AgentGraph
 from venfit_agent.roles import AGENTS
+from venfit_agent.service import ApiError, Bearer, install_errors
 
 from .fakes.backend import FakeBackend, FakePermissions, FakeReservations
 from .fakes.chat import FixedChatModel
@@ -262,10 +263,11 @@ def local_tools():
 
 def resolve_mock_chat(turn: ChatTurn, credentials: Bearer) -> ChatExecution:
     if not credentials or credentials.credentials != "local-mock":
-        raise ChatError(401, "AUTH_REQUIRED", "로컬 테스트용 인증값을 확인해 주세요.")
+        raise ApiError(401, "AUTH_REQUIRED", "로컬 테스트용 인증값을 확인해 주세요.")
     return mock_execution(turn, backend=local_tools())
 
 
+install_errors(app)
 install_chat(app)
 app.dependency_overrides[resolve_chat] = resolve_mock_chat
 
