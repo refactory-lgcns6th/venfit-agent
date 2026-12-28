@@ -24,7 +24,8 @@ class FakePermissions:
         tools = data["actors"].get(run.actor_id, {}).get(scope.agent_id)
         if run.tenant_id != data["tenant_id"] or tools is None:
             return None
-        if run.purchase_request_id != data["lines"].get(run.purchase_request_line_id):
+        pr, line = run.purchase_request_id, run.purchase_request_line_id
+        if pr != data["lines"].get(line) and (line or pr not in data["lines"].values()):
             return None
         return ToolGrant(
             scope=run.model_copy(update={"agent_id": scope.agent_id, "stage": data["stage"]}),

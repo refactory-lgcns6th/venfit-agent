@@ -47,10 +47,15 @@ class ToolPolicy:
             raise PermissionDeniedError("PERMISSION_DENIED")
         return grant.tools
 
-    async def visible(self, scope: RunContext, requested: Collection[str]) -> frozenset[str]:
+    def candidates(self, scope: RunContext, requested: Collection[str]) -> frozenset[str]:
+        """권한을 조회하기 전에 등록 여부, 역할, 품목행만으로 좁힌 도구."""
         candidates = self.registered.intersection(AGENTS[scope.agent_id].read_tools, requested)
         if scope.purchase_request_line_id is None:
             candidates = candidates.difference(LINE_TOOLS)
+        return candidates
+
+    async def visible(self, scope: RunContext, requested: Collection[str]) -> frozenset[str]:
+        candidates = self.candidates(scope, requested)
         if not candidates:
             return candidates
         allowed = candidates.intersection(await self.current(scope))
