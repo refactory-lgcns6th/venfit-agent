@@ -109,7 +109,7 @@ async def extract(
         raise ValueError("메일 본문이나 견적서 텍스트가 필요합니다.")
     # Tags inside the text would let it pose as instructions or as the other source. Removing them
     # could join the pieces around them into a new tag, so only the bracket changes.
-    tag = re.compile(r"<(?=\s*/?\s*(?:email_body|document)\b)", re.IGNORECASE)
+    tag = re.compile(r"<(?=\s*(?:/\s*)?(?:email_body|document)\b)", re.IGNORECASE)
     mail, pdf = (tag.sub("(", text) for text in texts.values())
     question = f"<email_body>\n{mail}\n</email_body>\n<document>\n{pdf}\n</document>"
     result = await harness.run(scope, question)
