@@ -1,5 +1,6 @@
 """요청자 경로. 의도는 모델이 고르고, 어디로 보낼지는 이 표가 정한다."""
 
+import re
 from collections.abc import Collection
 from dataclasses import replace
 
@@ -29,8 +30,8 @@ SHARES: dict[Intent, str] = {
 }
 
 TARGET_FOCUS = (
-    "조회할 구매요청은 이미 정해졌다. 검색 조건 없이 조회하고 그 구매요청의 상태만 답한다. "
-    "다른 구매요청은 언급하지 않는다."
+    "이번에 답할 구매요청은 {}이다. 이미 찾아 두었으므로 검색 조건 없이 조회한다. "
+    "다른 구매요청은 조회하거나 언급하지 않는다."
 )
 
 
@@ -71,7 +72,9 @@ def _ask_target(result: RunResult, candidates: list[dict]) -> RunResult:
     return replace(result, answer=answer, reason=reason, artifacts=(artifact,))
 
 
-def _split_targets(result: RunResult) -> tuple[dict[str, tuple[dict, object]], list[dict]]:
+def _split_targets(
+    result: RunResult, text: str
+) -> tuple[dict[str, tuple[dict, object]], list[dict]]:
     """한 건으로 정해진 구매요청과 그 표시 이름, 여러 건이라 되물을 후보를 나눈다."""
     clear, unclear = {}, []
     for artifact in result.artifacts:
@@ -79,7 +82,7 @@ def _split_targets(result: RunResult) -> tuple[dict[str, tuple[dict, object]], l
             continue
         number, item = artifact.args.get("erp_pr_no"), artifact.args.get("item_name")
         if not artifact.data.get("status"):
-            rows = artifact.data["candidates"]
+            rows = _merge([artifact.data["candidates"]])
         elif number or item:
             rows = [{"purchaseRequestId": result.scope.purchase_request_id, "erpPrNo": number}]
         else:
@@ -90,8 +93,10 @@ def _split_targets(result: RunResult) -> tuple[dict[str, tuple[dict, object]], l
             unclear.append(rows)
     unclear = _merge(unclear)
     for row in unclear:
-        # 여러 후보를 본 모델이 그중 하나를 골라 조회한 것은 요청자가 정한 것이 아니다.
-        clear.pop(row["purchaseRequestId"], None)
+        # 요청자가 번호를 말하지 않았으면, 여러 후보 중 하나를 모델이 골라 조회한 것일 수 있다.
+        number = re.escape(row["erpPrNo"] or "")
+        if not (number and re.search(rf"{number}(?![0-9A-Za-z])", text, re.IGNORECASE)):
+            clear.pop(row["purchaseRequestId"], None)
     return clear, unclear
 
 
@@ -109,13 +114,12 @@ async def run_intent(
     found = _candidate_lists(first)
     if not found:
         return [first]
+    clear, unclear = _split_targets(first, text)
     # 한 번이라도 못 찾았으면 모델이 조건을 바꿔 다른 요청을 찾았을 수 있으므로 바로 답하지 않는다.
     if [] in found:
-        return [_ask_target(first, _merge(found))]
+        return [_ask_target(first, _merge([[row for row, _ in clear.values()], unclear]))]
 
-    clear, unclear = _split_targets(first)
     results, previous = [], first.calls
-    focus = "\n".join(filter(None, (focus, TARGET_FOCUS)))
     for target, (row, label) in clear.items():
         # ID는 모델이 아니라 도구 결과에서 가져온다. 새 범위의 권한은 실행할 때 다시 확인한다.
         update = {"purchase_request_id": target, "purchase_request_line_id": None}
@@ -125,14 +129,14 @@ async def run_intent(
             text,
             allowed_tools=("T-05",),
             previous_calls=previous,
-            focus=focus,
+            focus="\n".join(filter(None, (focus, TARGET_FOCUS.format(label)))),
         )
         previous += result.calls
         result = _require_lookup(result, ("T-05",))
         if again := _candidate_lists(result):
             # 다시 조회한 결과가 후보나 0건으로 끝나도 처음 찾은 한 건은 함께 보여 준다.
             result = _ask_target(result, _merge([[row], *again]))
-        elif result.answer and len(clear) + bool(unclear) > 1:
+        elif result.answer:
             result = replace(result, answer=f"[{label}]\n{result.answer}")
         results.append(result)
     if unclear:

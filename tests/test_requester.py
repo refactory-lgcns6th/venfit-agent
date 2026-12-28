@@ -9,11 +9,12 @@ import pytest
 from langchain.tools import tool
 from langchain_core.messages import AIMessage
 
-from venfit_agent.harness import ExecutionHarness
+from venfit_agent.harness import ExecutionHarness, RunResult
 from venfit_agent.harness.middleware import MAX_TOOL_CALLS
+from venfit_agent.harness.state import ToolArtifact
 from venfit_agent.intent import Intent
 from venfit_agent.orchestration import AgentGraph
-from venfit_agent.requester import ROUTES, run_intent, run_turn
+from venfit_agent.requester import ROUTES, _split_targets, run_intent, run_turn
 from venfit_agent.roles import AGENTS
 
 from .fakes.backend import FakePermissions, grant_test_tools
@@ -122,7 +123,9 @@ def ask_status(*args, **kwargs):
     return result
 
 
-def ask_statuses(tmp_path, args, name="T-05", reply=None, focus="", **change):
+def ask_statuses(
+    tmp_path, args, name="T-05", reply=None, focus="", text="어디까지 됐어?", **change
+):
     """더미 도구 API를 한 번 부르고, 받은 자료를 그대로 답하는 모델로 실행한다."""
     scope = SCOPE.model_copy(
         update={"actor_id": "local-requester", "purchase_request_id": "pr-demo", **change}
@@ -136,9 +139,7 @@ def ask_statuses(tmp_path, args, name="T-05", reply=None, focus="", **change):
         api.requester_tools(),
         lookup_permissions=FakePermissions(scope),
     )
-    return asyncio.run(
-        run_intent(AgentGraph(harness), scope, "어디까지 됐어?", "STATUS", focus=focus)
-    )
+    return asyncio.run(run_intent(AgentGraph(harness), scope, text, "STATUS", focus=focus))
 
 
 def call(args, name="T-05"):
@@ -167,7 +168,9 @@ def test_single_match_is_looked_up_without_asking_back(tmp_path, args, line):
     assert (result.status, result.reason, lookups(result)) == ("DONE", None, ["T-05"] * 2)
     assert result.scope.purchase_request_id == "pr-3"
     assert result.scope.purchase_request_line_id is None
-    lines = json.loads(result.answer)["status"]["lines"]
+    label, _, data = result.answer.partition("\n")
+    lines = json.loads(data)["status"]["lines"]
+    assert label == "[PR-0003]"
     assert {line["purchaseRequestId"] for line in lines} == {"pr-3"}
     assert {record.parent_id for record in result.calls} == {s.span_id for s in result.steps}
 
@@ -212,7 +215,7 @@ def test_second_lookup_shares_the_tool_call_limit(tmp_path):
     assert len(lookups(result)) == MAX_TOOL_CALLS
 
 
-def ask_several(tmp_path, *searches, change=None):
+def ask_several(tmp_path, *searches, **change):
     """첫 실행에서 여러 조건으로 찾고, 이어지는 실행에서는 조건 없이 조회하는 모델로 실행한다."""
     prompts = []
 
@@ -224,13 +227,16 @@ def ask_several(tmp_path, *searches, change=None):
             return call(searches[len(done)]) if len(done) < len(searches) else AIMessage("섞인 답")
         return AIMessage(done[-1].text) if done else call({})
 
-    return ask_statuses(tmp_path, {}, reply=reply, **(change or {})), prompts
+    return ask_statuses(tmp_path, {}, reply=reply, **change), prompts
 
 
+@pytest.mark.parametrize("line", [None, "line-10"])
 @pytest.mark.parametrize("number", ["PR-0001", "PR-0003"])
-def test_every_named_request_is_answered_apart(tmp_path, number):
+def test_every_named_request_is_answered_apart(tmp_path, number, line):
     other = "PR-0003" if number == "PR-0001" else "PR-0001"
-    results, prompts = ask_several(tmp_path, {"erp_pr_no": number}, {"erp_pr_no": other})
+    results, prompts = ask_several(
+        tmp_path, {"erp_pr_no": number}, {"erp_pr_no": other}, purchase_request_line_id=line
+    )
     assert [(r.status, r.reason) for r in results] == [("DONE", None)] * 2
     ids = {"PR-0001": "pr-demo", "PR-0003": "pr-3"}
     for result, asked in zip(results, [number, other], strict=True):
@@ -238,22 +244,51 @@ def test_every_named_request_is_answered_apart(tmp_path, number):
         lines = json.loads(data)["status"]["lines"]
         assert label == f"[{asked}]" and result.scope.purchase_request_id == ids[asked]
         assert {line["purchaseRequestId"] for line in lines} == {ids[asked]}
-    # 첫 조회의 기록은 한 번만 남고, 이어진 실행은 조건 없이 조회하라는 지시를 받는다.
+    # 첫 조회의 기록은 한 번만 남고, 이어진 실행은 어느 건을 답할지 지시받는다.
     assert [len(lookups(r)) for r in results] == [3, 1]
     spans = [record.span_id for r in results for record in (*r.calls, *r.steps)]
     assert len(spans) == len(set(spans))
-    assert ["검색 조건 없이" in prompt for prompt in prompts] == [False] * 3 + [True] * 4
+    told = [f"이번에 답할 구매요청은 {asked}이다" for asked in (number, other)]
+    assert [[text in prompt for text in told] for prompt in prompts] == (
+        [[False, False]] * 3 + [[True, False]] * 2 + [[False, True]] * 2
+    )
 
 
 def test_same_request_found_twice_is_answered_once(tmp_path):
     results, _ = ask_several(tmp_path, {"item_name": "너트"}, {"erp_pr_no": "PR-0003"})
     assert [r.scope.purchase_request_id for r in results] == ["pr-3"]
-    assert not results[0].answer.startswith("[")
 
 
 def test_current_request_nobody_searched_for_is_left_out(tmp_path):
     results, _ = ask_several(tmp_path, {}, {"item_name": "너트"})
-    assert [r.scope.purchase_request_id for r in results] == ["pr-3"]
+    assert [r.answer.partition("\n")[0] for r in results] == ["[PR-0003]"]
+
+
+@pytest.mark.parametrize(
+    ("text", "reasons"),
+    [
+        ("PR-0001이랑 밸브 건 어떻게 됐어?", [None, "TARGET_CHOICE"]),
+        ("pr-0001, 밸브 건", [None, "TARGET_CHOICE"]),
+        ("PR-00012랑 밸브 건", ["TARGET_CHOICE"]),
+        ("지난 밸브 건 어떻게 됐어?", ["TARGET_CHOICE"]),
+    ],
+)
+def test_number_the_requester_said_is_answered_even_among_other_matches(tmp_path, text, reasons):
+    results, _ = ask_several(tmp_path, {"erp_pr_no": "PR-0001"}, {"item_name": "밸브"}, text=text)
+    assert [r.reason for r in results] == reasons
+    assert "PR-0011" in results[-1].answer
+
+
+def test_found_requests_are_listed_when_another_is_missing(tmp_path):
+    results, _ = ask_several(tmp_path, {"erp_pr_no": "PR-0001"}, {"erp_pr_no": "PR-9999"})
+    assert [(r.reason, "PR-0001" in r.answer) for r in results] == [("TARGET_CHOICE", True)]
+
+
+def test_same_match_listed_twice_is_one_request():
+    row = {"purchaseRequestId": "pr-3", "erpPrNo": "PR-0003"}
+    found = ToolArtifact("T-05", {"candidates": [row, row]}, {"item_name": "너트"})
+    result = RunResult(SCOPE, "DONE", (), (found,))
+    assert _split_targets(result, "너트 건") == ({"pr-3": (row, "PR-0003")}, [])
 
 
 def test_clear_request_is_answered_and_only_the_unclear_one_is_asked_back(tmp_path):
@@ -265,13 +300,13 @@ def test_clear_request_is_answered_and_only_the_unclear_one_is_asked_back(tmp_pa
     assert lookups(results[1]) == []
 
 
-def test_one_request_without_permission_does_not_hide_the_other(tmp_path):
-    results, _ = ask_several(tmp_path, {"item_name": "너트"}, {"erp_pr_no": "PR-0027"})
-    assert [(r.reason, r.artifacts == ()) for r in results] == [
-        (None, False),
-        ("PERMISSION_DENIED", True),
-    ]
-    assert results[0].answer.startswith("[PR-0003]\n") and results[1].answer is None
+@pytest.mark.parametrize("denied_first", [False, True])
+def test_one_request_without_permission_does_not_hide_the_other(tmp_path, denied_first):
+    searches = [{"item_name": "너트"}, {"erp_pr_no": "PR-0027"}]
+    results, _ = ask_several(tmp_path, *(searches[::-1] if denied_first else searches))
+    allowed, denied = results[::-1] if denied_first else results
+    assert allowed.reason is None and allowed.answer.startswith("[PR-0003]\n")
+    assert (denied.reason, denied.answer, denied.artifacts) == ("PERMISSION_DENIED", None, ())
 
 
 def test_match_without_a_pr_number_is_labeled_by_the_search(tmp_path):
@@ -333,12 +368,15 @@ def test_model_cannot_pick_one_of_several_matches(tmp_path, picked):
     assert len(result.artifacts) == 1 and len(result.artifacts[0].data["candidates"]) > 1
 
 
-@pytest.mark.parametrize("retry", [{}, {"erp_pr_no": "PR-0001"}])
-def test_stage_found_after_a_miss_is_not_used(tmp_path, retry):
+@pytest.mark.parametrize(
+    ("retry", "reason"),
+    [({}, "TARGET_NOT_FOUND"), ({"erp_pr_no": "PR-0001"}, "TARGET_CHOICE")],
+)
+def test_stage_found_after_a_miss_is_not_used(tmp_path, retry, reason):
     replies = iter([call({"erp_pr_no": "1번"}), call(retry), AIMessage("견적 단계입니다.")])
     result = ask_status(tmp_path, {}, reply=lambda _: next(replies))
-    assert (result.status, result.reason) == ("DONE", "TARGET_NOT_FOUND")
-    assert "다시 알려 주세요" in result.answer and "견적 단계" not in result.answer
+    assert (result.status, result.reason) == ("DONE", reason)
+    assert "알려 주세요" in result.answer and "견적 단계" not in result.answer
 
 
 def test_other_request_found_after_a_miss_is_asked_back(tmp_path):
