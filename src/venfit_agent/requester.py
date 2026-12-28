@@ -26,13 +26,16 @@ def _require_lookup(result: RunResult, tools: tuple[str, ...]) -> RunResult:
     return replace(result, status="STOPPED", answer=None, reason="LOOKUP_REQUIRED")
 
 
-def _candidates(result: RunResult) -> list[dict] | None:
-    """상태 조회가 돌려준 후보 전체. 모델이 이어서 하나를 골라 조회했어도 후보가 있으면 돌려준다."""
+def _candidate_lists(result: RunResult) -> list[list[dict]]:
+    """단계 대신 후보를 돌려준 상태 조회마다 그 후보 목록. 못 찾은 조회는 빈 목록이다."""
     data = [artifact.data for artifact in result.artifacts if artifact.tool_id == "T-05"]
-    found = [row["candidates"] for row in data if "candidates" in row]
-    if result.status != "DONE" or not found:
-        return None
-    return list({c["purchaseRequestId"]: c for rows in found for c in rows}.values())
+    if result.status != "DONE":
+        return []
+    return [row.get("candidates") or [] for row in data if not row.get("status")]
+
+
+def _merge(lists: list[list[dict]]) -> list[dict]:
+    return list({row["purchaseRequestId"]: row for rows in lists for row in rows}.values())
 
 
 def _ask_target(result: RunResult, candidates: list[dict]) -> RunResult:
@@ -61,10 +64,10 @@ async def run_intent(graph: AgentGraph, scope: RunContext, text: str, intent: In
     if not tools:
         return result
     result = _require_lookup(result, tools)
-    candidates = _candidates(result)
+    found = _candidate_lists(result)
+    candidates = _merge(found)
     # 한 번이라도 못 찾았으면 모델이 조건을 바꿔 다른 요청을 찾았을 수 있으므로 바로 답하지 않는다.
-    missed = ToolArtifact("T-05", {"candidates": []}) in result.artifacts
-    if candidates and len(candidates) == 1 and not missed:
+    if len(candidates) == 1 and [] not in found:
         # ID는 모델이 아니라 도구 결과에서 가져온다. 새 범위의 권한은 실행할 때 다시 확인한다.
         target = {"purchase_request_id": candidates[0]["purchaseRequestId"]}
         scope = scope.model_copy(update={**target, "purchase_request_line_id": None})
@@ -72,5 +75,7 @@ async def run_intent(graph: AgentGraph, scope: RunContext, text: str, intent: In
         again = _require_lookup(again, ("T-05",))
         steps = result.steps + again.steps
         result = replace(again, calls=result.calls + again.calls, steps=steps)
-        candidates = _candidates(result)
-    return result if candidates is None else _ask_target(result, candidates)
+        # 두 번째 조회가 후보나 0건으로 끝나도 처음 찾은 한 건은 버리지 않고 함께 보여 준다.
+        again_found = _candidate_lists(result)
+        found = again_found and found + again_found
+    return _ask_target(result, _merge(found)) if found else result

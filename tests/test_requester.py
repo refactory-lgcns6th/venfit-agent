@@ -235,6 +235,28 @@ def test_other_request_found_after_a_miss_is_asked_back(tmp_path):
     assert "PR-0003" in result.answer and "견적 단계" not in result.answer
 
 
+def test_match_is_kept_when_the_second_lookup_misses(tmp_path):
+    first, second = call({"item_name": "너트"}), call({"item_name": "너트 M8 건"})
+    replies = iter([first, AIMessage("찾았습니다."), second, AIMessage("없습니다.")])
+    result = ask_status(tmp_path, {}, reply=lambda _: next(replies))
+    assert (result.reason, lookups(result)) == ("TARGET_CHOICE", ["T-05"] * 2)
+    assert "PR-0003" in result.answer
+    assert [row["erpPrNo"] for row in result.artifacts[0].data["candidates"]] == ["PR-0003"]
+
+
+def test_unused_t05_fields_may_be_null(tmp_path, monkeypatch):
+    request = HttpTools.request
+
+    async def with_nulls(*args, **kwargs):
+        return {"candidates": None, "status": None} | await request(*args, **kwargs)
+
+    monkeypatch.setattr(HttpTools, "request", with_nulls)
+    assert (result := ask_status(tmp_path, {})).reason is None and "QUOTATION" in result.answer
+
+    lookup = iter([call({"item_name": "펌프씰"}), call({"item_name": "너트"}), AIMessage("견적")])
+    assert ask_status(tmp_path, {}, reply=lambda _: next(lookup)).reason == "TARGET_CHOICE"
+
+
 def test_stopped_run_stays_stopped_even_with_matches(tmp_path):
     replies = iter([call({"item_name": "볼트"}), call({}, "T-26")])
     result = ask_status(tmp_path, {}, reply=lambda _: next(replies))
