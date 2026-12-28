@@ -3,6 +3,7 @@
 import json
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import jwt
@@ -86,6 +87,7 @@ class Issuer:
 
 @pytest.fixture
 def issuer(monkeypatch):
+    service._key_client.cache_clear()  # A reused port must not bring back old keys.
     issuer = Issuer()
     monkeypatch.setenv("CALLER_TOKEN_ISSUER", issuer.url)
     monkeypatch.setenv("CALLER_TOKEN_AUDIENCE", "venfit-agent")
@@ -194,6 +196,15 @@ def test_rotated_key_is_accepted_and_an_outage_keeps_cached_keys(issuer):
     assert call(issuer.token()).status_code == 200
     service._key_client(issuer.url)._last_successful_fetch -= 31
     assert refused(call(issuer.token(kid="key-3")), 503)
+    issuer.status, issuer.body = 200, b'{"keys": []}'
+    assert refused(call(issuer.token(kid="key-3")), 503)
+
+
+def test_known_key_does_not_wait_for_an_unknown_key_lookup(issuer):
+    assert call(issuer.token()).status_code == 200
+    # PyJWT holds this lock while it downloads keys for an unknown kid.
+    with ThreadPoolExecutor() as pool, service._key_client(issuer.url)._client_lock:
+        assert pool.submit(call, issuer.token()).result(timeout=2).status_code == 200
 
 
 @pytest.mark.parametrize("status", [401, 503])
@@ -204,7 +215,8 @@ def test_token_never_leaks(issuer, caplog, capsys, status):
         issuer.status = 500
     response = call(token)
     assert refused(response, status)
-    assert "서비스 토큰 확인 실패" in caplog.text
+    [log] = [r for r in caplog.records if "서비스 토큰 확인 실패" in r.message]
+    assert log.trace_id == response.headers["x-trace-id"]
     seen = response.text + str(response.headers) + caplog.text + "".join(capsys.readouterr())
     for secret in (*token.split("."), "private-kid", "private-caller"):
         assert secret not in seen

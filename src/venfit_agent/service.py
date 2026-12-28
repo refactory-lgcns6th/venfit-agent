@@ -34,6 +34,7 @@ class ApiError(Exception):
         self.status = status
         self.code = code
         self.message = message
+        self.trace_id = uuid4().hex
 
 
 @lru_cache
@@ -43,11 +44,13 @@ def _key_client(issuer: str) -> jwt.PyJWKClient:
 
 
 def _reject(status: int, reason: str) -> ApiError:
-    # Log the reason name only: library messages can quote parts of the token.
-    logger.warning("서비스 토큰 확인 실패: %s", reason)
     if status == 401:
-        return ApiError(401, "AUTH_REQUIRED", "서비스 인증이 필요합니다.")
-    return ApiError(503, "POLICY_UNAVAILABLE", "서비스 인증을 확인할 수 없습니다.")
+        error = ApiError(401, "AUTH_REQUIRED", "서비스 인증이 필요합니다.")
+    else:
+        error = ApiError(503, "POLICY_UNAVAILABLE", "서비스 인증을 확인할 수 없습니다.")
+    # Log the reason name only: library messages can quote parts of the token.
+    logger.warning("서비스 토큰 확인 실패: %s", reason, extra={"trace_id": error.trace_id})
+    return error
 
 
 # Not async: the key download blocks, so FastAPI must run this in a worker thread.
@@ -66,19 +69,21 @@ def verify_caller(credentials: Bearer) -> None:
         try:
             # An unknown kid and a broken key response raise the same error, so load keys first.
             keys = _key_client(issuer)
-            keys.get_signing_keys()
+            key = keys.match_kid(keys.get_signing_keys(), kid)
         except (jwt.PyJWTError, OSError, ValueError) as exc:
             raise _reject(503, type(exc).__name__) from None
+        # get_signing_key locks while it downloads, so a cached key must not go through it.
+        key = key or keys.get_signing_key(kid)
         jwt.decode(
             token,
-            keys.get_signing_key(kid).key,
+            key.key,
             algorithms=["RS256"],
             issuer=issuer,
             audience=audience,
             subject=subject,
             options={"require": ["exp", "iss", "aud", "sub"]},
         )
-    except (jwt.PyJWKClientConnectionError, OSError, ValueError) as exc:
+    except (jwt.PyJWKClientConnectionError, jwt.PyJWKSetError, OSError, ValueError) as exc:
         raise _reject(503, type(exc).__name__) from None
     except jwt.PyJWTError as exc:
         raise _reject(401, type(exc).__name__) from None
@@ -87,14 +92,13 @@ def verify_caller(credentials: Bearer) -> None:
 def install_errors(app: FastAPI) -> None:
     @app.exception_handler(ApiError)
     async def api_error(request: Request, error: ApiError):
-        trace_id = uuid4().hex
-        body = ErrorResponse(
-            error=ErrorDetail(code=error.code, message=error.message, details=[], traceId=trace_id)
+        detail = ErrorDetail(
+            code=error.code, message=error.message, details=[], traceId=error.trace_id
         )
         return JSONResponse(
-            body.model_dump(by_alias=True),
+            ErrorResponse(error=detail).model_dump(by_alias=True),
             status_code=error.status,
-            headers={"X-Trace-Id": trace_id},
+            headers={"X-Trace-Id": error.trace_id},
         )
 
     @app.exception_handler(RequestValidationError)
