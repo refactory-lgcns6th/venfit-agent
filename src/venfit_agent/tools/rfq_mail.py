@@ -136,7 +136,7 @@ def flat(text: str) -> str:
 
 def problem(mail: Mail, item: str, vendor: str, others: Collection[str]) -> str | None:
     """Why the mail cannot be used. Goes back to the model, so it never names another vendor."""
-    # Models change the spacing of names, so names are compared without it.
+    # Models shorten repeated spaces and line breaks in names.
     texts = [flat(text) for text in (mail.subject, mail.greeting, mail.closing)]
     if not all(texts):
         return "세 항목을 모두 채운다."
@@ -176,7 +176,11 @@ async def draft_mails(
     """Save one draft per vendor. rfqs maps each rfqVendorId to its T-35 data."""
     ready: dict[str, Rfq] = {}
     failed: dict[str, str] = {}
+    names: set[str] = set()
     for vendor_id, data in rfqs.items():
+        match data:  # Vendors that fail validation count too.
+            case {"vendors": [{"vendorName": str(name)}]}:
+                names.add(name)
         try:
             rfq = Rfq.model_validate(data)
         except ValidationError as exc:
@@ -188,8 +192,6 @@ async def draft_mails(
             ready[vendor_id] = rfq
         else:
             failed[vendor_id] = "VENDOR_MISMATCH"
-    # Vendors that get no mail count too.
-    names = {v.get("vendorName") or "" for d in rfqs.values() for v in d.get("vendors") or ()}
 
     async def draft(vendor_id: str) -> Draft:
         if vendor_id in failed:

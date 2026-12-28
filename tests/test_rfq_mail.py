@@ -189,12 +189,21 @@ def test_missing_value_stops_that_vendor_before_the_model(run, place, field):
     assert len(asked) == len(saved) == 2
 
 
-@pytest.mark.parametrize("vendors", [None, [], [{"rfqVendorId": "rv-1", "vendorName": " "}]])
-def test_broken_response_does_not_stop_the_others(run, vendors):
-    data = rfqs()
-    data["rv-1"]["vendors"] = vendors
-    drafts, _, saved = run(data)
-    assert "vendors" in drafts[0].reason and len(saved) == 2
+@pytest.mark.parametrize(
+    "broken",
+    [
+        None,
+        [],
+        {"vendors": None},
+        {"vendors": []},
+        {"vendors": [None]},
+        {"vendors": [{"rfqVendorId": "rv-1", "vendorName": " "}]},
+        {"vendors": [{"rfqVendorId": "rv-1", "vendorName": 5}]},
+    ],
+)
+def test_broken_response_does_not_stop_the_others(run, broken):
+    drafts, _, saved = run(rfqs() | {"rv-1": broken})
+    assert drafts[0].reason.startswith("VALIDATION_FAILED") and len(saved) == 2
 
 
 def test_response_of_another_vendor_is_not_used(run):
