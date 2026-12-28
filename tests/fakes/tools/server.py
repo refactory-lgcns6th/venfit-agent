@@ -13,6 +13,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import budget, purchasing, quotes, vendors
 from .core import AS_OF, Session
+from .docs import HEALTH, describe
 from .seed import seed
 
 DB = Path(__file__).resolve().parents[3] / ".venfit-demo.sqlite3"
@@ -62,6 +63,7 @@ def create_app(path=DB, *, reset=False):
     initialize(path, reset)
     app = FastAPI(
         title="Ven:Fit local tools",
+        swagger_ui_parameters={"persistAuthorization": True},
         default_response_class=Envelope,
         generate_unique_id_function=lambda route: route.name + "_" + route.endpoint.__name__,
     )
@@ -97,17 +99,26 @@ def create_app(path=DB, *, reset=False):
             status_code=status,
         )
 
-    @app.get("/healthz")
+    @app.get("/healthz", tags=[HEALTH], summary="서버가 살아 있는지 확인")
     def health():
         return {"status": "ok"}
 
-    @app.get("/readyz")
+    @app.get("/readyz", tags=[HEALTH], summary="합성 데이터가 준비됐는지 확인")
     def ready():
         with closing(sqlite3.connect(path)) as db:
             return {"version": Session(db).require("config", "version")}
 
     for module in (budget, purchasing, quotes, vendors):
         app.include_router(module.router, prefix=PREFIX)
+
+    build = app.openapi
+
+    def openapi():
+        if not app.openapi_schema:
+            describe(build())  # build() caches the schema it returns, so edit it in place.
+        return app.openapi_schema
+
+    app.openapi = openapi
     return app
 
 
