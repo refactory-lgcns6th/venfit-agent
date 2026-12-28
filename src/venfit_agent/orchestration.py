@@ -56,6 +56,7 @@ class _Turn(TypedDict):
     root: RunState
     question: str
     text: str
+    focus: str
     allowed: frozenset[AgentId]
     handoff: AgentId | None
     path: tuple[AgentId, ...]
@@ -89,10 +90,12 @@ class AgentGraph:
         allowed_delegates: Collection[AgentId] = (),
         handoff: AgentId | None = None,
         previous_calls: tuple[CallRecord, ...] = (),
+        focus: str = "",
     ) -> RunResult:
         """다음 에이전트를 코드가 이미 정했으면 handoff로 지정한다. 첫 모델은 호출하지 않는다.
 
         같은 턴에서 이어 실행하면 previous_calls의 도구 호출도 호출 한도에 포함한다.
+        focus는 여러 부탁 중 이번에 맡을 부분을 알리는 지시로, 이어받는 에이전트에도 전달한다.
         """
         if scope.agent_id == "metadata":
             return RunResult(scope, "STOPPED", (), (), reason="DELEGATION_REQUIRED")
@@ -103,6 +106,7 @@ class AgentGraph:
             root=RunState(scope, frozenset(allowed_tools), call_ids=used),
             question=text,
             text=text,
+            focus=focus,
             allowed=frozenset(allowed_delegates) | ({handoff} if handoff else set()),
             handoff=handoff,
             path=(),
@@ -170,6 +174,8 @@ class AgentGraph:
             )
         else:
             prompt += "\n다른 에이전트에 위임하지 않는다."
+        if turn["focus"]:
+            prompt += f"\n{turn['focus']}"
 
         scope = RunContext.model_validate({**root.scope.model_dump(), "agent_id": name})
         step_id, finish = start_step(root, name, turn["text"])

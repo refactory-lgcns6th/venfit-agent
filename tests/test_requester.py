@@ -13,7 +13,7 @@ from venfit_agent.harness import ExecutionHarness
 from venfit_agent.harness.middleware import MAX_TOOL_CALLS
 from venfit_agent.intent import Intent
 from venfit_agent.orchestration import AgentGraph
-from venfit_agent.requester import ROUTES, run_intent
+from venfit_agent.requester import ROUTES, run_intent, run_turn
 from venfit_agent.roles import AGENTS
 
 from .fakes.backend import FakePermissions, grant_test_tools
@@ -116,7 +116,7 @@ def test_status_question_stops_before_the_model_when_nothing_can_be_looked_up(re
     assert (result.status, result.reason, seen) == ("STOPPED", "LOOKUP_UNAVAILABLE", [])
 
 
-def ask_status(tmp_path, args, name="T-05", reply=None, **change):
+def ask_status(tmp_path, args, name="T-05", reply=None, focus="", **change):
     """더미 도구 API를 한 번 부르고, 받은 자료를 그대로 답하는 모델로 실행한다."""
     scope = SCOPE.model_copy(
         update={"actor_id": "local-requester", "purchase_request_id": "pr-demo", **change}
@@ -130,7 +130,9 @@ def ask_status(tmp_path, args, name="T-05", reply=None, **change):
         api.requester_tools(),
         lookup_permissions=FakePermissions(scope),
     )
-    return asyncio.run(run_intent(AgentGraph(harness), scope, "어디까지 됐어?", "STATUS"))
+    return asyncio.run(
+        run_intent(AgentGraph(harness), scope, "어디까지 됐어?", "STATUS", focus=focus)
+    )
 
 
 def call(args, name="T-05"):
@@ -162,6 +164,19 @@ def test_single_match_is_looked_up_without_asking_back(tmp_path, args, line):
     lines = json.loads(result.answer)["status"]["lines"]
     assert {line["purchaseRequestId"] for line in lines} == {"pr-3"}
     assert {record.parent_id for record in result.calls} == {s.span_id for s in result.steps}
+
+
+def test_second_lookup_is_still_told_its_share(tmp_path):
+    prompts = []
+
+    def reply(messages):
+        prompts.append(messages[0].text)
+        done = messages[-1].type == "tool"
+        return AIMessage(messages[-1].text) if done else call({"item_name": "너트"})
+
+    result = ask_status(tmp_path, {}, reply=reply, focus="합성 몫")
+    assert result.scope.purchase_request_id == "pr-3" and len(prompts) == 4
+    assert all("합성 몫" in prompt for prompt in prompts)
 
 
 @pytest.mark.parametrize(
@@ -297,3 +312,104 @@ def test_work_records_open_once_the_line_is_known(tmp_path):
 
     result = ask_status(tmp_path, {}, "T-26")
     assert (result.status, result.reason) == ("STOPPED", "TOOL_NOT_ALLOWED")
+
+
+def turn(intents, reply=None, has_draft=False, lookup=grant_test_tools):
+    """섞인 말을 실행한다. 결과와, 모델 호출마다 받은 (역할, 지시문, 문장)을 돌려준다."""
+    seen = []
+
+    @tool("T-23")
+    def conversations() -> str:
+        """지난 대화 모의 조회."""
+        return "합성 대화"
+
+    def record(messages):
+        prompt = messages[0].text
+        seen.append((prompt.splitlines()[0], prompt, messages[1].text))
+        if reply:
+            return reply(messages)
+        status = "상태를 묻는" in prompt and messages[-1].type != "tool"
+        return LOOKUP if status else AIMessage(content="답변")
+
+    harness = ExecutionHarness(
+        FixedChatModel(reply=record), [conversations], lookup_permissions=lookup
+    )
+    results = asyncio.run(
+        run_turn(AgentGraph(harness), SCOPE, "합성 문장", intents, has_draft=has_draft)
+    )
+    return results, seen
+
+
+def test_mixed_message_is_handled_part_by_part_with_intake_last():
+    results, seen = turn(["NEW_REQUEST", "STATUS", "GENERAL", "NEW_REQUEST"])
+    assert [(r.status, r.path) for r in results] == [
+        ("DONE", ("requester",)),
+        ("DONE", ("requester",)),
+        ("DONE", ("requester", "intake")),
+    ]
+    assert [lookups(r) for r in results] == [[], ["T-23"], []]
+    requester, intake = AGENTS["requester"].name, AGENTS["intake"].name
+    assert [role for role, _, _ in seen] == [requester] * 3 + [intake]
+    assert {text for _, _, text in seen} == {"합성 문장"}
+
+
+def test_each_part_is_told_only_its_own_share():
+    _, seen = turn(["GENERAL", "STATUS", "NEW_REQUEST"])
+    shares = ["용어, 규격, 절차", "상태를 묻는", "상태를 묻는", "새로 사 달라는"]
+    for (_, prompt, _), mine in zip(seen, shares, strict=True):
+        assert [share for share in dict.fromkeys(shares) if share in prompt] == [mine]
+
+
+@pytest.mark.parametrize("intents", [["GENERAL"], ["GENERAL", "GENERAL"]])
+def test_single_part_gets_no_share_note(intents):
+    results, seen = turn(intents)
+    assert len(results) == len(seen) == 1 and "다음 부분만" not in seen[0][1]
+
+
+@pytest.mark.parametrize(
+    ("intents", "path"),
+    [
+        (["DRAFT_UPDATE", "NEW_REQUEST"], ("requester", "intake")),
+        (["OUT_OF_SCOPE", "GENERAL"], ("requester",)),
+    ],
+)
+def test_intents_on_the_same_route_run_once(intents, path):
+    results, seen = turn(intents, has_draft=True)
+    assert [r.path for r in results] == [path] and len(seen) == 1
+
+
+def test_one_failed_part_does_not_drop_the_others():
+    async def revoked(_):
+        return None
+
+    results, _ = turn(["GENERAL", "NEW_REQUEST"], lookup=revoked)
+    assert [(r.status, r.reason, r.answer) for r in results] == [
+        ("DONE", None, "답변"),
+        ("STOPPED", "PERMISSION_DENIED", None),
+    ]
+
+
+@pytest.mark.parametrize("purchase", ["NEW_REQUEST", "DRAFT_UPDATE"])
+def test_goods_mixed_with_out_of_scope_work_wait_for_consent(purchase):
+    results, seen = turn([purchase, "OUT_OF_SCOPE"], has_draft=True)
+    assert [(r.status, r.reason) for r in results] == [
+        ("DONE", None),
+        ("DONE", "SCOPE_CONSENT_REQUIRED"),
+    ]
+    assert "아직 접수하지 않았습니다" in results[1].answer
+    assert [role for role, _, _ in seen] == [AGENTS["requester"].name]
+
+
+def test_draft_update_without_a_draft_is_asked_back_without_the_model():
+    results, seen = turn(["DRAFT_UPDATE"])
+    assert [(r.status, r.reason) for r in results] == [("DONE", "DRAFT_NOT_FOUND")]
+    assert "작성 중인 초안이 없습니다" in results[0].answer and seen == []
+
+    results, seen = turn(["DRAFT_UPDATE", "GENERAL"])
+    assert [r.reason for r in results] == [None, "DRAFT_NOT_FOUND"] and len(seen) == 1
+
+
+def test_draft_update_without_a_draft_joins_the_new_request():
+    results, seen = turn(["NEW_REQUEST", "DRAFT_UPDATE"])
+    assert [(r.reason, r.path) for r in results] == [(None, ("requester", "intake"))]
+    assert len(seen) == 1
