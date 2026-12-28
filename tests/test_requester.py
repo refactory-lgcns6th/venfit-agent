@@ -113,19 +113,29 @@ def test_status_question_stops_before_the_model_when_nothing_can_be_looked_up(re
     assert (result.status, result.reason, seen) == ("STOPPED", "LOOKUP_UNAVAILABLE", [])
 
 
-def ask_status(tmp_path, args, name="T-05", **change):
+def ask_status(tmp_path, args, name="T-05", reply=None, **change):
     """더미 도구 API를 한 번 부르고, 받은 자료를 그대로 답하는 모델로 실행한다."""
     scope = SCOPE.model_copy(
         update={"actor_id": "local-requester", "purchase_request_id": "pr-demo", **change}
     )
     api = HttpTools(transport=httpx.ASGITransport(app=create_app(tmp_path / "demo.sqlite")))
-    call = AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": "status-1"}])
     harness = ExecutionHarness(
-        FixedChatModel(reply=lambda m: AIMessage(m[-1].text) if m[-1].type == "tool" else call),
+        FixedChatModel(
+            reply=reply
+            or (lambda m: AIMessage(m[-1].text) if m[-1].type == "tool" else call(args, name))
+        ),
         api.requester_tools(),
         lookup_permissions=FakePermissions(scope),
     )
     return asyncio.run(run_intent(AgentGraph(harness), scope, "어디까지 됐어?", "STATUS"))
+
+
+def call(args, name="T-05"):
+    return AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": f"status-{args}"}])
+
+
+def lookups(result):
+    return [record.name for record in result.calls if record.name != "model"]
 
 
 @pytest.mark.parametrize("args", [{}, {"erp_pr_no": "PR-0001"}])
@@ -139,17 +149,69 @@ def test_requester_gets_the_looked_up_stage_of_their_own_request(tmp_path, args)
     ]
 
 
+@pytest.mark.parametrize("args", [{"item_name": "너트"}, {"erp_pr_no": "PR-0003"}])
+@pytest.mark.parametrize("line", [None, "line-10"])
+def test_single_match_is_looked_up_without_asking_back(tmp_path, args, line):
+    result = ask_status(tmp_path, args, purchase_request_line_id=line)
+    assert (result.status, result.reason, lookups(result)) == ("DONE", None, ["T-05"] * 2)
+    assert result.scope.purchase_request_id == "pr-3"
+    assert result.scope.purchase_request_line_id is None
+    lines = json.loads(result.answer)["status"]["lines"]
+    assert {line["purchaseRequestId"] for line in lines} == {"pr-3"}
+
+
+@pytest.mark.parametrize(
+    ("second", "reason"),
+    [(AIMessage("견적 단계입니다."), "LOOKUP_REQUIRED"), (call({}, "T-23"), "TOOL_NOT_ALLOWED")],
+)
+def test_single_match_is_not_answered_without_its_own_status(tmp_path, second, reason):
+    replies = iter([call({"item_name": "너트"}), AIMessage("견적 단계입니다."), second])
+    result = ask_status(tmp_path, {}, reply=lambda _: next(replies))
+    assert (result.status, result.reason, result.answer) == ("STOPPED", reason, None)
+
+
+def test_single_match_is_blocked_when_its_permission_is_gone(tmp_path):
+    result = ask_status(tmp_path, {"erp_pr_no": "PR-0005"})
+    assert (result.status, result.reason) == ("STOPPED", "PERMISSION_DENIED")
+    assert (result.answer, result.artifacts) == (None, ())
+
+
+def test_several_matches_are_asked_back_with_only_my_requests(tmp_path):
+    result = ask_status(tmp_path, {"item_name": "볼트"})
+    assert (result.status, result.reason, lookups(result)) == ("DONE", "TARGET_CHOICE", ["T-05"])
+    numbers = [row["erpPrNo"] for row in result.artifacts[0].data["candidates"]]
+    assert len(numbers) > 1 and all(number in result.answer for number in numbers)
+    assert all(int(number.removeprefix("PR-")) % 2 for number in numbers)  # 더미는 홀수만 본인 요청
+
+
+@pytest.mark.parametrize("picked", [{}, {"erp_pr_no": "PR-0027"}])
+def test_model_cannot_pick_one_of_several_matches(tmp_path, picked):
+    def reply(messages):
+        looked = sum(message.type == "tool" for message in messages)
+        return [call({"item_name": "볼트"}), call(picked), AIMessage("견적 단계입니다.")][looked]
+
+    result = ask_status(tmp_path, {}, reply=reply)
+    assert (result.reason, lookups(result)) == ("TARGET_CHOICE", ["T-05"] * 2)
+    assert "견적 단계" not in result.answer
+    assert len(result.artifacts) == 1 and len(result.artifacts[0].data["candidates"]) > 1
+
+
+def test_stopped_run_stays_stopped_even_with_matches(tmp_path):
+    replies = iter([call({"item_name": "볼트"}), call({}, "T-26")])
+    result = ask_status(tmp_path, {}, reply=lambda _: next(replies))
+    assert (result.status, result.reason, result.answer) == ("STOPPED", "TOOL_NOT_ALLOWED", None)
+
+
 def test_someone_elses_request_looks_the_same_as_a_missing_one(tmp_path):
-    answers = [
-        ask_status(tmp_path, {"erp_pr_no": number}).answer for number in ("PR-0002", "PR-9999")
-    ]
-    assert [json.loads(answer) for answer in answers] == [{"candidates": []}] * 2
+    def reply(number):
+        return lambda m: (
+            AIMessage("납품 완료입니다.") if m[-1].type == "tool" else call({"erp_pr_no": number})
+        )
 
-
-def test_item_name_shared_by_several_requests_returns_only_my_candidates(tmp_path):
-    found = json.loads(ask_status(tmp_path, {"item_name": "볼트"}).answer)["candidates"]
-    numbers = [int(row["erpPrNo"].removeprefix("PR-")) for row in found]
-    assert len(numbers) > 1 and all(number % 2 for number in numbers)  # 더미는 홀수만 본인 요청
+    results = [ask_status(tmp_path, {}, reply=reply(n)) for n in ("PR-0002", "PR-9999")]
+    assert {(r.status, r.reason) for r in results} == {("DONE", "TARGET_NOT_FOUND")}
+    assert results[0].answer == results[1].answer and "납품 완료" not in results[0].answer
+    assert results[0].artifacts == results[1].artifacts
 
 
 @pytest.mark.parametrize(
