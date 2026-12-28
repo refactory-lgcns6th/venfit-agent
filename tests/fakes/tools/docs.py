@@ -513,6 +513,7 @@ def token_table():
     for agent, title in NAMES.items():
         example, other = [], []
         for key in TOOLS:
+            # Only T-17 permissions differ by method, so callers() ignores POST for the others.
             number, _, operation = key.partition("_")
             method = "GET" if operation == "latest_comparison" else "POST"
             if agent in callers(number, method):

@@ -129,7 +129,7 @@ T-06에 `X-Demo-Scenario` 헤더로 `partial`(기본), `complete`, `empty`, `rev
 | 임베딩 불일치(T-01) | 검사하지 않음 | 422 `EMBEDDING_MODEL_MISMATCH` |
 | 업체 후보 검색(T-07) | 글자만 비교. `terms`를 비우면 `category`로 찾음 | BM25와 벡터 검색. `terms`를 비운 경우는 정하지 않음 |
 | 품목행 헤더 | `X-Pr-Id`, `X-Pr-Line-Id` 항상 필요 | `X-Pr-Line-Id`는 품목행 업무에만 필요 |
-| 사용 한도 초과 | T-33에서만 429 | 모든 도구에서 429 가능 |
+| 사용 한도 초과 | T-33에서만 429 | 모든 도구에서 429 가능(추정). 공통 규칙에서 도구 호출 전 사용량 한도를 확인하고 `USAGE_LIMIT_REACHED`를 정의함 |
 | 견적 추출(T-16) | 견적번호, 납기 일수·기준·원문, 최소 주문량, 가격·결제 조건 없음 | 선택 필드로 제공 |
 | 필드 확인 상태(T-16) | 미확인은 `UNKNOWN` | `UNVERIFIED`. 담당자가 확인한 `BUYER_CONFIRMED`도 있음 |
 | 비교 포함 여부(T-17) | `INCLUDED`, `REFERENCE_ONLY` | `EXCLUDED`, `NO_REPLY`, `HOLD`도 있음 |
