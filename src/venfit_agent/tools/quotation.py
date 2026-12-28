@@ -132,7 +132,7 @@ async def extract(
 
 
 def locate(snippet: str, text: str, source: Source) -> dict[str, str | None]:
-    """The whole source line that holds the snippet, or the snippet alone when no line does.
+    """The snippet as the source spells it with its line, or without a location when absent.
 
     The value stays in the answer either way: dropping it would hide a mail and PDF conflict
     from the backend, which marks such values UNVERIFIED.
@@ -142,12 +142,14 @@ def locate(snippet: str, text: str, source: Source) -> dict[str, str | None]:
     if not words:
         return {"snippet": snippet, "location": None}
     lines = text.split("\n")
+    # A part of a line must not start inside a word or cut a number. Korean particles may follow.
+    part = rf"(?<!\d[,.-])(?:(?<!\w)|(?![\w,.-])){words}(?![,.-]?\d|\s\d{{3}}(?!\d))"
     # shortcut: a repeated line gets its first position, let the model name the line if that matters
-    for pattern in (rf"^\s*{words}\s*$", rf"(?<!\w)(?<!\d[,.-]){words}(?![,.-]?\d)"):
+    for pattern in (rf"^\s*{words}\s*$", part):
         for number, line in enumerate(lines, 1):
-            if re.search(pattern, line):
-                return {"snippet": line.strip(), "location": f"{source}:L{number}"}
-    # The snippet cuts a word or a number. The backend would accept 19,900 out of 19,900,000,
-    # so it gets the whole line to compare the value with.
-    cut = next((line.strip() for line in lines if re.search(words, line)), snippet)
-    return {"snippet": cut, "location": None}
+            if found := re.search(pattern, line):
+                return {"snippet": found[0].strip(), "location": f"{source}:L{number}"}
+    # The backend would accept 19,900 out of 19,900,000. The whole line makes it compare the full
+    # number, and a snippet over several lines has no such line, so it is left out.
+    cut = next((line.strip() for line in lines if re.search(words, line)), None)
+    return {"snippet": cut or ("" if "\n" in snippet.strip() else snippet), "location": None}

@@ -82,21 +82,20 @@ def test_snippet_with_changed_spacing_returns_as_the_source_spells_it():
     [
         (["최소주문수량: 20 EA", "수량: 20 EA"], "수량: 20 EA", ("수량: 20 EA", "pdf:L2")),
         (
-            ["공급가액 합계: 19,900원", "합계: 19,900원"],
+            ["공급가 합계: 19,900원", "합계: 19,900원"],
             "합계: 19,900원",
             ("합계: 19,900원", "pdf:L2"),
         ),
+        (["납기는 14일이고, 대금은 30영업일"], "납기는  14일", ("납기는 14일", "pdf:L1")),
+        (["합계 19,900원(부가세 별도)"], "(부가세 별도)", ("(부가세 별도)", "pdf:L1")),
         (["합계금액: 19,900,000원"], "합계금액: 19,900", ("합계금액: 19,900,000원", None)),
+        (["합계 19 900 000원"], "합계 19 900", ("합계 19 900 000원", None)),
         (["합계 19,900,000원"], "900,000원", ("합계 19,900,000원", None)),
         (["납기: 2027-01-15"], "납기: 2027-01", ("납기: 2027-01-15", None)),
-        (
-            ["지급은 검수 후 30일이고, 유효합니다."],
-            "검수 후 30일",
-            ("지급은 검수 후 30일이고, 유효합니다.", "pdf:L1"),
-        ),
+        (["견적서", "합계: 19,900,000원"], "견적서\n합계: 19,900", ("", None)),
     ],
 )
-def test_part_of_a_line_returns_the_whole_line(lines, snippet, expected):
+def test_part_of_a_line_is_accepted_only_when_nothing_is_cut(lines, snippet, expected):
     extracted, _ = ask([AMOUNT | {"snippet": snippet}], pdf="\n".join(lines))
     field = extracted.pdf["finalAmount"]
     assert (field.snippet, field.location) == expected
