@@ -52,6 +52,17 @@ python scripts/check.py
 | 구매 담당자 채팅 | [첫 구현 계획과 검수 사례](docs/plans/001-buyer-orchestrator.md) |
 | 검사, CI, 평가 데이터 | [개발 검사와 평가 기준](docs/development-checks-and-evaluation.md)과 [하네스 구축 계획](docs/plans/000-development-harness.md) |
 
+## 기준 문서
+
+요구사항·기능·API 명세, DB 설계, AI 설계안, 개발 가이드라인, 테스트케이스의 원본은 비공개 저장소 `venfit-docs`에 있다. 문서 내용과 SQL을 공개 저장소의 코드·이슈·PR·댓글·로그에 옮기지 않는다. 리뷰 근거도 항목 ID로만 적는다.
+
+- **받기:** 에이전트를 시작하면 `.agents/docs-sync.sh`가 자동으로 최신 문서를 이 저장소 옆 `venfit-docs` 폴더에 받는다. 받았다는 안내가 없으면 `bash .agents/docs-sync.sh`를 직접 실행한다. 작업 전에 이슈와 관련된 문서를 읽는다.
+- **고치기:** 작업으로 문서 내용이 달라지면 에이전트가 문서도 고쳐 올린다. 나중으로 미루거나 사용자에게 넘기지 않는다. 단, `venfit-docs`의 `AGENTS.md`가 확인받으라고 한 변경은 확인받고 올린다.
+  - API·이벤트·DB: 계약 변경 이슈에서 담당자 OK를 받은 뒤, 구현 전에 고친다.
+  - 그 밖의 설계·가이드·테스트케이스: Ready for review로 바꾸기 전에 고친다.
+  - 명세와 테스트케이스는 구글 시트, 나머지는 `venfit-docs`의 md·SQL을 고친다. 순서는 `venfit-docs`의 `AGENTS.md`를 따른다.
+- **남기기:** PR의 "다른 영역(서비스) 영향"에 고친 문서와 항목 ID를 적는다. 없으면 "문서 변경 없음"으로 적는다.
+
 ## 명세가 바뀔 때
 
 - 에이전트별 책임과 위임 관계는 [역할과 실행 경계](docs/agent-roles-and-boundaries.md)를 기본으로 유지한다. 요구사항·기능명세가 바뀌면 최신 합의본의 관련 ID와 변경된 동작을 확인하고 업무 정책, 검수 사례, 테스트를 함께 갱신한다.
