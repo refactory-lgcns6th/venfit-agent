@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import type { ChatMessage, MailText, ModelMode, ProgressEvent, ReplyTarget, RunLog, Session } from '../../shared/contract'
+import { useState, type ReactNode } from 'react'
+import type { CallLog, ChatMessage, MailText, ModelMode, ProgressEvent, ReplyTarget, RunLog, Session } from '../../shared/contract'
 import { anthropicPreapproved, phoenixLink, progressRows, stamp } from './api'
 
 export type LabSettings = {
@@ -15,34 +15,63 @@ const paidNotice = anthropicPreapproved
   : '유료 요청마다 전송 전에 확인해요. 합성 데이터만 입력해 주세요.'
 const phoenixState = { sent: '전송함', missing: '추적 누락', disabled: '사용 안 함' }
 
-function RunDetails({ log, took }: { log: RunLog; took?: number }) {
+const usd = (cost?: number | null) => cost == null ? '미집계' : `$${cost.toFixed(6)}`
+
+function TraceId({ id, name, href }: { id: string; name: string; href?: string }) {
   const [copy, setCopy] = useState('ID 복사')
-  const url = phoenixLink(log.phoenixUrl)
   const copyId = async () => {
     try {
-      await navigator.clipboard.writeText(log.traceId)
+      await navigator.clipboard.writeText(id)
       setCopy('복사됨')
     } catch {
       setCopy('ID를 선택해 복사해 주세요')
     }
   }
   return (
+    <div className="trace-id">
+      <code className="mono">{id}</code>
+      <button type="button" className="link" onClick={copyId}><span className="sr-only">{name} </span>{copy}</button>
+      {href && <a className="link" href={href} target="_blank" rel="noreferrer"><span className="sr-only">{name} </span>Phoenix 열기 ↗</a>}
+    </div>
+  )
+}
+
+function Call({ call, log, children }: { call: CallLog; log: RunLog; children?: ReactNode }) {
+  const label = call.label ?? `${call.agent_id} · ${call.name}`
+  const error = [call.http_status && `HTTP ${call.http_status}`, call.error_code].filter(Boolean).join(' · ')
+  const model = call.name === 'model'
+  return (
+    <li>
+      <div><b>{label}</b> · {call.status}{call.ms != null && ` · ${call.ms}ms`}</div>
+      {model && call.model_id && <p>{call.model_id} · 토큰 {call.input_tokens ?? '미집계'} / {call.output_tokens ?? '미집계'}{log.mode === 'anthropic' && ` · ${usd(call.cost_usd)}`}</p>}
+      {error && <p className="err">{error}</p>}
+      {call.span_id && <TraceId id={call.span_id} name={label} href={sentLink(log, 'spans', call.span_id)} />}
+      {children}
+    </li>
+  )
+}
+
+const sentLink = (log: RunLog, kind: 'traces' | 'spans', id: string) =>
+  log.phoenix === 'sent' ? phoenixLink(log.phoenixUrl, kind, id) : undefined
+
+function RunDetails({ log, took }: { log: RunLog; took?: number }) {
+  const steps = log.steps ?? []
+  const calls = (parent?: string) => log.calls
+    .filter(c => parent ? c.parent_id === parent : !steps.some(s => s.span_id === c.parent_id))
+    .map((c, i) => <Call key={c.span_id ?? i} call={c} log={log} />)
+  return (
     <div className="run-details">
       <p>{modelName[log.mode]} · {log.status}{log.partial && ' · 일부 결과'}{took != null && ` · ${took}ms`}</p>
       {log.reason && <p>{log.reason}</p>}
       {log.roles.length > 0 && <p>{log.roles.join(' → ')}</p>}
-      <p>토큰 · 입력 {log.inputTokens ?? '미집계'} / 출력 {log.outputTokens ?? '미집계'}</p>
+      {log.intent && <p>의도 {log.intent} · 허용된 도구 {log.allowedTools?.join(', ') || '없음'}</p>}
+      <p>토큰 · 입력 {log.inputTokens ?? '미집계'} / 출력 {log.outputTokens ?? '미집계'}{log.mode === 'anthropic' && ` · 비용 ${usd(log.costUsd)}`}</p>
+      <p>Phoenix · {phoenixState[log.phoenix]}</p>
+      {log.traceId && <TraceId id={log.traceId} name="실행" href={sentLink(log, 'traces', log.traceId)} />}
       <ul>
-        {log.calls.map((c, i) => <li key={i}>{c.agent_id} · {c.name} · {c.status}</li>)}
+        {steps.map(s => <Call key={s.span_id} call={s} log={log}><ul>{calls(s.span_id)}</ul></Call>)}
+        {calls()}
       </ul>
-      <p>
-        {url ? <a className="link" href={url} target="_blank" rel="noreferrer">Phoenix 열기 ↗</a> : 'Phoenix'}
-        {' · '}{phoenixState[log.phoenix]}
-      </p>
-      {log.traceId && <div className="trace-id">
-        <code className="mono">{log.traceId}</code>
-        <button type="button" className="link" onClick={copyId}>{copy}</button>
-      </div>}
     </div>
   )
 }

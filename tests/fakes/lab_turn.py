@@ -1,7 +1,6 @@
 """Resolve references only against the last displayed, authorized demo result."""
 
 import re
-from dataclasses import asdict
 from time import monotonic
 from uuid import uuid4
 
@@ -158,7 +157,7 @@ def unsupported(role, text):
 
 
 def result_message(session, result, text, vendor, mode):
-    calls = [asdict(c) for c in result["calls"]]
+    calls = result["calls"]
     lab = {
         k: result[k]
         for k in (
@@ -170,6 +169,10 @@ def result_message(session, result, text, vendor, mode):
             "roles",
             "inputTokens",
             "outputTokens",
+            "costUsd",
+            "intent",
+            "allowedTools",
+            "steps",
         )
     }
     partial = any(a.tool_id == "T-06" and a.data["meta"]["partial"] for a in result["artifacts"])

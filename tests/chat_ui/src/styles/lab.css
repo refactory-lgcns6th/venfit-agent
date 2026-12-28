@@ -38,8 +38,12 @@
 .run-details, .live-log { padding: 12px; border-radius: var(--r-md); background: var(--bg); font-size: 13px; }
 .run-details ul { margin: 0; padding: 0; list-style: none; }
 .run-details ul:empty { display: none; }
-.run-details li { margin-top: 3px; }
-.run-details .trace-id { display: flex; gap: 6px; align-items: start; flex-wrap: wrap; }
+.run-details li { padding-top: 8px; border-top: 1px solid var(--line); }
+.run-details li + li { margin-top: 8px; }
+.run-details li b { font-weight: 600; }
+.run-details li ul { margin-top: 8px; padding-left: 12px; border-left: 2px solid var(--line-strong); }
+.run-details li li:first-child { padding-top: 0; border-top: 0; }
+.run-details .trace-id { display: flex; gap: 2px 10px; align-items: baseline; flex-wrap: wrap; }
 .trace-id code { user-select: all; }
 .lab-alert { position: fixed; bottom: 16px; right: 16px; z-index: 60; max-width: calc(100vw - 32px); background: var(--canvas); color: var(--risk); padding: 10px; box-shadow: var(--shadow-float); }
 @media (max-width: 1120px) {
