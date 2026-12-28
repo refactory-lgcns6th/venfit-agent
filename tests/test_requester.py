@@ -301,6 +301,38 @@ def test_found_requests_are_listed_when_another_is_missing(tmp_path, search, lis
     assert f"\n- {listed}" in results[0].answer
 
 
+@pytest.mark.parametrize("number", ["PR-0001", "PR-0003"])
+def test_number_the_requester_said_is_answered_when_another_is_missing(tmp_path, number):
+    searches = [{"erp_pr_no": "PR-9999"}, {"erp_pr_no": number}, {"item_name": "펌프씰"}]
+    text = f"{number}이랑 PR-9999, 펌프씰 건 어떻게 됐어?"
+    results, _ = ask_several(tmp_path, *searches, text=text)
+    assert [r.reason for r in results] == [None, "TARGET_NOT_FOUND"]
+    labels = [r.answer.partition("\n")[0] for r in results]
+    assert labels == [f"[{number}]", "[PR-9999, 펌프씰]"]
+    assert [len(lookups(r)) for r in results] == [4, 0]
+
+
+def test_answer_question_and_missing_notice_come_together(tmp_path):
+    searches = [{"erp_pr_no": "PR-0003"}, {"item_name": "모터"}, {"erp_pr_no": "PR-9999"}]
+    results, _ = ask_several(tmp_path, *searches, text="PR-0003, 모터 건, PR-9999 어떻게 됐어?")
+    assert [r.reason for r in results] == [None, "TARGET_CHOICE", "TARGET_NOT_FOUND"]
+    assert "PR-0003" not in results[1].answer
+
+
+@pytest.mark.parametrize("name_first", [True, False])
+def test_known_number_labels_the_answer_instead_of_the_item(tmp_path, name_first):
+    create_app(tmp_path / "demo.sqlite")
+    with closing(sqlite3.connect(tmp_path / "demo.sqlite")) as db, db:
+        db.execute(
+            "UPDATE demo SET doc = json_set(doc, '$.itemName', '시험밸브') WHERE id = 'line-10'"
+        )
+    searches = [{"item_name": "시험밸브"}, {"erp_pr_no": "PR-0001"}, {"item_name": "너트"}]
+    if not name_first:
+        searches[:2] = searches[1::-1]
+    results, _ = ask_several(tmp_path, *searches)
+    assert [r.answer.partition("\n")[0] for r in results] == ["[PR-0001]", "[PR-0003]"]
+
+
 def test_model_cannot_pick_a_match_without_a_pr_number(tmp_path):
     create_app(tmp_path / "demo.sqlite")
     with closing(sqlite3.connect(tmp_path / "demo.sqlite")) as db, db:
@@ -317,7 +349,7 @@ def test_same_match_listed_twice_is_one_request():
     row = {"purchaseRequestId": "pr-3", "erpPrNo": "PR-0003"}
     found = ToolArtifact("T-05", {"candidates": [row, row]}, {"item_name": "너트"})
     result = RunResult(SCOPE, "DONE", (), (found,))
-    assert _split_targets(result, "너트 건") == ({"pr-3": (row, "PR-0003")}, [])
+    assert _split_targets(result, "너트 건") == ({"pr-3": (row, "PR-0003")}, [], [])
 
 
 def test_clear_request_is_answered_and_only_the_unclear_one_is_asked_back(tmp_path):

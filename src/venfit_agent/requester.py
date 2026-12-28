@@ -73,11 +73,17 @@ def _ask_target(result: RunResult, candidates: list[dict]) -> RunResult:
     return replace(result, answer=answer, reason=reason, artifacts=(artifact,))
 
 
+def _said(text: str, number: str | None) -> bool:
+    """요청자가 PR 번호를 그대로 말했는지. 다른 번호의 일부는 세지 않는다."""
+    whole = rf"(?<![0-9A-Za-z]){re.escape(number or '')}(?![0-9A-Za-z])"
+    return bool(number and re.search(whole, text, re.IGNORECASE))
+
+
 def _split_targets(
     result: RunResult, text: str
-) -> tuple[dict[str, tuple[dict, object]], list[dict]]:
-    """한 건으로 정해진 구매요청과 그 표시 이름, 여러 건이라 되물을 후보를 나눈다."""
-    clear, unclear = {}, []
+) -> tuple[dict[str, tuple[dict, str]], list[dict], list[str]]:
+    """답할 구매요청과 그 표시 이름, 되물을 후보, 찾지 못한 검색 조건을 나눈다."""
+    clear, unclear, missed = {}, [], []
     for artifact in result.artifacts:
         if artifact.tool_id != "T-05":
             continue
@@ -90,18 +96,20 @@ def _split_targets(
             rows = [{"purchaseRequestId": target, "erpPrNo": number, "itemName": item}]
         else:
             continue  # 조건 없이 조회한 지금의 구매요청은 요청자가 말한 건인지 알 수 없다.
-        if len(rows) == 1:
-            clear.setdefault(rows[0]["purchaseRequestId"], (rows[0], rows[0]["erpPrNo"] or item))
-        else:
+        if not rows:
+            missed.append(number or item or "지금 구매요청")
+        elif len(rows) > 1:
             unclear.append(rows)
-    unclear = _merge(unclear)
-    for row in unclear:
-        # 요청자가 번호를 말하지 않았으면, 여러 후보 중 하나를 모델이 골라 조회한 것일 수 있다.
-        number = row["erpPrNo"]
-        said = rf"(?<![0-9A-Za-z]){re.escape(number or '')}(?![0-9A-Za-z])"
-        if not (number and re.search(said, text, re.IGNORECASE)):
+        elif rows[0]["erpPrNo"] or rows[0]["purchaseRequestId"] not in clear:
+            clear[rows[0]["purchaseRequestId"]] = (rows[0], rows[0]["erpPrNo"] or item)
+    # 여러 후보를 봤거나 찾지 못한 뒤에는 모델이 고르거나 조건을 바꾼 것일 수 있다.
+    # 그래서 요청자가 PR 번호를 직접 말한 건만 답하고 나머지는 되묻는다.
+    doubtful = _merge([[row for row, _ in clear.values()] if missed else [], *unclear])
+    for row in doubtful:
+        if not _said(text, row["erpPrNo"]):
             clear.pop(row["purchaseRequestId"], None)
-    return clear, [row for row in unclear if row["purchaseRequestId"] not in clear]
+    unclear = [row for row in doubtful if row["purchaseRequestId"] not in clear]
+    return clear, unclear, list(dict.fromkeys(missed))
 
 
 async def run_intent(
@@ -115,14 +123,9 @@ async def run_intent(
     if not tools:
         return [first]
     first = _require_lookup(first, tools)
-    found = _candidate_lists(first)
-    if not found:
+    if not _candidate_lists(first):
         return [first]
-    clear, unclear = _split_targets(first, text)
-    # 한 번이라도 못 찾았으면 모델이 조건을 바꿔 다른 요청을 찾았을 수 있으므로 바로 답하지 않는다.
-    if [] in found:
-        return [_ask_target(first, _merge([[row for row, _ in clear.values()], unclear]))]
-
+    clear, unclear, missed = _split_targets(first, text)
     results, previous = [], first.calls
     for target, (row, label) in clear.items():
         # ID는 모델이 아니라 도구 결과에서 가져온다. 새 범위의 권한은 실행할 때 다시 확인한다.
@@ -143,8 +146,15 @@ async def run_intent(
         elif result.answer:
             result = replace(result, answer=f"[{label}]\n{result.answer}")
         results.append(result)
+    rest = replace(first, calls=(), steps=())
     if unclear:
-        results.append(_ask_target(replace(first, calls=(), steps=()), unclear))
+        results.append(_ask_target(rest, unclear))
+    if missed and (clear or not unclear):
+        result = _ask_target(rest, [])
+        if clear:
+            # 답한 건과 헷갈리지 않게 무엇을 찾지 못했는지 알린다.
+            result = replace(result, answer=f"[{', '.join(missed)}]\n{result.answer}")
+        results.append(result)
     # 처음 조회한 기록은 첫 결과에 한 번만 남긴다.
     calls, steps = first.calls + results[0].calls, first.steps + results[0].steps
     return [replace(results[0], calls=calls, steps=steps), *results[1:]]
