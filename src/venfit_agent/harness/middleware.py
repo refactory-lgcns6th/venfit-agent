@@ -129,5 +129,5 @@ class ExecutionMiddleware(AgentMiddleware):
             raise CallError("TOOL_ERROR")
         record("OK", output=result.text)
         if result.artifact is not None:
-            state.artifacts.append(ToolArtifact(name, result.artifact))
+            state.artifacts.append(ToolArtifact(name, result.artifact, request.tool_call["args"]))
         return result

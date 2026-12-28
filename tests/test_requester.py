@@ -43,7 +43,7 @@ def run(intent, reply, lookup=grant_test_tools):
     harness = ExecutionHarness(
         FixedChatModel(reply=record), [conversations], lookup_permissions=lookup
     )
-    result = asyncio.run(run_intent(AgentGraph(harness), SCOPE, "합성 문장", intent))
+    [result] = asyncio.run(run_intent(AgentGraph(harness), SCOPE, "합성 문장", intent))
     return result, seen, len(lookups)
 
 
@@ -112,11 +112,17 @@ def test_status_question_stops_before_the_model_when_nothing_can_be_looked_up(re
         [records] if registered else [],
         lookup_permissions=grant_test_tools,
     )
-    result = asyncio.run(run_intent(AgentGraph(harness), SCOPE, "어디까지 됐어?", "STATUS"))
+    [result] = asyncio.run(run_intent(AgentGraph(harness), SCOPE, "어디까지 됐어?", "STATUS"))
     assert (result.status, result.reason, seen) == ("STOPPED", "LOOKUP_UNAVAILABLE", [])
 
 
-def ask_status(tmp_path, args, name="T-05", reply=None, focus="", **change):
+def ask_status(*args, **kwargs):
+    """결과가 하나인 상태 질문."""
+    [result] = ask_statuses(*args, **kwargs)
+    return result
+
+
+def ask_statuses(tmp_path, args, name="T-05", reply=None, focus="", **change):
     """더미 도구 API를 한 번 부르고, 받은 자료를 그대로 답하는 모델로 실행한다."""
     scope = SCOPE.model_copy(
         update={"actor_id": "local-requester", "purchase_request_id": "pr-demo", **change}
@@ -204,6 +210,99 @@ def test_second_lookup_shares_the_tool_call_limit(tmp_path):
     result = ask_status(tmp_path, {}, reply=lambda _: next(replies))
     assert (result.status, result.reason, result.answer) == ("STOPPED", "TOOL_CALL_LIMIT", None)
     assert len(lookups(result)) == MAX_TOOL_CALLS
+
+
+def ask_several(tmp_path, *searches, change=None):
+    """첫 실행에서 여러 조건으로 찾고, 이어지는 실행에서는 조건 없이 조회하는 모델로 실행한다."""
+    prompts = []
+
+    def reply(messages):
+        done = [m for m in messages if m.type == "tool"]
+        first = len(prompts) <= len(searches)
+        prompts.append(messages[0].text)
+        if first:
+            return call(searches[len(done)]) if len(done) < len(searches) else AIMessage("섞인 답")
+        return AIMessage(done[-1].text) if done else call({})
+
+    return ask_statuses(tmp_path, {}, reply=reply, **(change or {})), prompts
+
+
+@pytest.mark.parametrize("number", ["PR-0001", "PR-0003"])
+def test_every_named_request_is_answered_apart(tmp_path, number):
+    other = "PR-0003" if number == "PR-0001" else "PR-0001"
+    results, prompts = ask_several(tmp_path, {"erp_pr_no": number}, {"erp_pr_no": other})
+    assert [(r.status, r.reason) for r in results] == [("DONE", None)] * 2
+    ids = {"PR-0001": "pr-demo", "PR-0003": "pr-3"}
+    for result, asked in zip(results, [number, other], strict=True):
+        label, _, data = result.answer.partition("\n")
+        lines = json.loads(data)["status"]["lines"]
+        assert label == f"[{asked}]" and result.scope.purchase_request_id == ids[asked]
+        assert {line["purchaseRequestId"] for line in lines} == {ids[asked]}
+    # 첫 조회의 기록은 한 번만 남고, 이어진 실행은 조건 없이 조회하라는 지시를 받는다.
+    assert [len(lookups(r)) for r in results] == [3, 1]
+    spans = [record.span_id for r in results for record in (*r.calls, *r.steps)]
+    assert len(spans) == len(set(spans))
+    assert ["검색 조건 없이" in prompt for prompt in prompts] == [False] * 3 + [True] * 4
+
+
+def test_same_request_found_twice_is_answered_once(tmp_path):
+    results, _ = ask_several(tmp_path, {"item_name": "너트"}, {"erp_pr_no": "PR-0003"})
+    assert [r.scope.purchase_request_id for r in results] == ["pr-3"]
+    assert not results[0].answer.startswith("[")
+
+
+def test_current_request_nobody_searched_for_is_left_out(tmp_path):
+    results, _ = ask_several(tmp_path, {}, {"item_name": "너트"})
+    assert [r.scope.purchase_request_id for r in results] == ["pr-3"]
+
+
+def test_clear_request_is_answered_and_only_the_unclear_one_is_asked_back(tmp_path):
+    results, _ = ask_several(tmp_path, {"item_name": "너트"}, {"item_name": "모터"})
+    assert [r.reason for r in results] == [None, "TARGET_CHOICE"]
+    assert results[0].answer.startswith("[PR-0003]\n")
+    assert "PR-0017" in results[1].answer and "PR-0003" not in results[1].answer
+    assert "섞인 답" not in results[0].answer + results[1].answer
+    assert lookups(results[1]) == []
+
+
+def test_one_request_without_permission_does_not_hide_the_other(tmp_path):
+    results, _ = ask_several(tmp_path, {"item_name": "너트"}, {"erp_pr_no": "PR-0027"})
+    assert [(r.reason, r.artifacts == ()) for r in results] == [
+        (None, False),
+        ("PERMISSION_DENIED", True),
+    ]
+    assert results[0].answer.startswith("[PR-0003]\n") and results[1].answer is None
+
+
+def test_match_without_a_pr_number_is_labeled_by_the_search(tmp_path):
+    create_app(tmp_path / "demo.sqlite")
+    with closing(sqlite3.connect(tmp_path / "demo.sqlite")) as db, db:
+        db.execute("UPDATE demo SET doc = json_set(doc, '$.erpPrNo', NULL) WHERE id = 'pr-3'")
+    results, _ = ask_several(tmp_path, {"item_name": "너트"}, {"erp_pr_no": "PR-0001"})
+    assert [r.answer.partition("\n")[0] for r in results] == ["[너트]", "[PR-0001]"]
+
+
+def test_several_requests_share_the_tool_call_limit(tmp_path):
+    searches = [{"erp_pr_no": "PR-0003"}, {"erp_pr_no": "PR-0001"}]
+    batch = [
+        call(args).tool_calls[0] | {"id": f"{n}-{i}"}
+        for n, args in enumerate(searches)
+        for i in range(3)
+    ]
+    batch += [call({}, "T-23").tool_calls[0] | {"id": f"talk-{i}"} for i in range(3)]
+    batch += [call({"item_name": "너트"}).tool_calls[0] | {"id": f"nut-{i}"} for i in range(2)]
+    assert len(batch) == MAX_TOOL_CALLS - 1
+    replies = iter(
+        [
+            AIMessage("", tool_calls=batch),
+            AIMessage("섞인 답"),
+            call({}),
+            AIMessage("견적"),
+            call({}),
+        ]
+    )
+    results = ask_statuses(tmp_path, {}, reply=lambda _: next(replies))
+    assert [r.reason for r in results] == [None, "TOOL_CALL_LIMIT"]
 
 
 def test_match_without_a_pr_number_is_still_listed(tmp_path):
@@ -433,3 +532,30 @@ def test_draft_update_without_a_draft_joins_the_new_request():
 
     _, seen = turn(["NEW_REQUEST", "DRAFT_UPDATE", "GENERAL"])
     assert "새로 사 달라는" in seen[-1][1] and "초안을 고치거나" in seen[-1][1]
+
+
+def test_several_requests_in_a_mixed_message_stay_separate(tmp_path):
+    def reply(messages):
+        prompt, done = messages[0].text, [m for m in messages if m.type == "tool"]
+        if "지난 요청과 대화" not in prompt or "검색 조건 없이" in prompt and done:
+            return AIMessage("답변")
+        searches = (
+            [{}]
+            if "검색 조건 없이" in prompt
+            else [{"item_name": "너트"}, {"erp_pr_no": "PR-0001"}]
+        )
+        return call(searches[len(done)]) if len(done) < len(searches) else AIMessage("섞인 답")
+
+    scope = SCOPE.model_copy(
+        update={"actor_id": "local-requester", "purchase_request_id": "pr-demo"}
+    )
+    api = HttpTools(transport=httpx.ASGITransport(app=create_app(tmp_path / "demo.sqlite")))
+    harness = ExecutionHarness(
+        FixedChatModel(reply=reply),
+        api.requester_tools(),
+        lookup_permissions=FakePermissions(scope),
+    )
+    results = asyncio.run(
+        run_turn(AgentGraph(harness), scope, "합성 문장", ["STATUS", "GENERAL"], has_draft=False)
+    )
+    assert [r.answer for r in results] == ["답변", "[PR-0003]\n답변", "[PR-0001]\n답변"]

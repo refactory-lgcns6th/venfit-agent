@@ -80,6 +80,7 @@ class CallRecord:
 class ToolArtifact:
     tool_id: str
     data: object = field(repr=False)
+    args: dict[str, object] = field(default_factory=dict, repr=False)
 
 
 @dataclass(frozen=True)
