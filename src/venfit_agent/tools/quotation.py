@@ -120,11 +120,7 @@ async def extract(
     return Extracted(
         **{
             source: {
-                f.field: Field(
-                    value=f.value,
-                    snippet=f.snippet,
-                    location=locate(f.snippet, text, source),
-                )
+                f.field: Field(value=f.value, **locate(f.snippet, text, source))
                 for f in findings
                 if f.source == source
             }
@@ -135,12 +131,17 @@ async def extract(
     ), result
 
 
-def locate(snippet: str, text: str, source: Source) -> str | None:
-    """Line of the snippet, or None when the source does not contain it.
+def locate(snippet: str, text: str, source: Source) -> dict[str, str | None]:
+    """The snippet as the source spells it with its line, or without a location when absent.
 
     The value stays in the answer either way: dropping it would hide a mail and PDF conflict
     from the backend, which marks such values UNVERIFIED.
     """
+    # Models shorten the padding of table cells, and the backend accepts only the exact text.
+    words = r"\s+".join(map(re.escape, snippet.split()))
     # shortcut: a repeated line gets its first position, let the model name the line if that matters
-    at = text.find(snippet.strip()) if snippet.strip() else -1
-    return None if at < 0 else f"{source}:L{text.count(chr(10), 0, at) + 1}"
+    found = re.search(words, text) if words else None
+    if not found:
+        return {"snippet": snippet, "location": None}
+    line = text.count("\n", 0, found.start()) + 1
+    return {"snippet": found[0], "location": f"{source}:L{line}"}

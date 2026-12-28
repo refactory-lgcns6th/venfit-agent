@@ -70,6 +70,13 @@ def test_snippet_missing_from_the_source_keeps_the_value_without_a_location(snip
     assert extracted.pdf["finalAmount"].location is None
 
 
+def test_snippet_with_changed_spacing_returns_as_the_source_spells_it():
+    row = "| 합계금액    | 19,900 |"
+    extracted, _ = ask([AMOUNT | {"snippet": "| 합계금액 | 19,900  |"}], pdf=f"# 견적서\n{row}\n")
+    field = extracted.pdf["finalAmount"]
+    assert (field.snippet, field.location) == (row, "pdf:L2")
+
+
 def test_snippet_is_looked_up_only_in_its_own_source():
     extracted, _ = ask([AMOUNT | {"source": "mail"}])
     assert extracted.mail["finalAmount"].location is None and extracted.pdf == {}
