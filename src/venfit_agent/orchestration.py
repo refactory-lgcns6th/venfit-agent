@@ -46,9 +46,9 @@ def _proposal(answer: str, options: frozenset[AgentId]) -> AgentId | None:
             return None
         target = _Proposal.model_validate(data).delegate_to
     except (ValueError, RecursionError):
-        raise RunStoppedError("INVALID_DELEGATION") from None
+        raise RunStoppedError("INVALID_AGENT_HANDOFF") from None
     if target not in options:
-        raise RunStoppedError("DELEGATION_NOT_ALLOWED")
+        raise RunStoppedError("AGENT_HANDOFF_NOT_ALLOWED")
     return target
 
 
@@ -74,7 +74,7 @@ class AgentGraph:
         self.reserve_metadata = reserve_metadata
         builder = StateGraph(_Turn)
         for name, role in AGENTS.items():
-            destinations = ("recommendation",) if name == "metadata" else role.delegates
+            destinations = ("recommendation",) if name == "metadata" else role.handoffs
             builder.add_node(name, partial(self._step, name), destinations=(*destinations, END))
         builder.add_conditional_edges(
             START, lambda turn: turn["root"].scope.agent_id, [a for a in AGENTS if a != "metadata"]
@@ -87,7 +87,7 @@ class AgentGraph:
         text: str,
         *,
         allowed_tools: Collection[str] = (),
-        allowed_delegates: Collection[AgentId] = (),
+        allowed_handoffs: Collection[AgentId] = (),
         handoff: AgentId | None = None,
         previous_calls: tuple[CallRecord, ...] = (),
         focus: str = "",
@@ -98,7 +98,7 @@ class AgentGraph:
         focus는 여러 부탁 중 이번에 맡을 부분을 알리는 지시로, 이어받는 에이전트에도 전달한다.
         """
         if scope.agent_id == "metadata":
-            return RunResult(scope, "STOPPED", (), (), reason="DELEGATION_REQUIRED")
+            return RunResult(scope, "STOPPED", (), (), reason="AGENT_HANDOFF_REQUIRED")
         if scope.agent_id in LINE_AGENTS and not scope.purchase_request_line_id:
             return RunResult(scope, "STOPPED", (), (), reason="LINE_REQUIRED")
         used = {call.span_id for call in previous_calls if call.name != "model"}
@@ -107,7 +107,7 @@ class AgentGraph:
             question=text,
             text=text,
             focus=focus,
-            allowed=frozenset(allowed_delegates) | ({handoff} if handoff else set()),
+            allowed=frozenset(allowed_handoffs) | ({handoff} if handoff else set()),
             handoff=handoff,
             path=(),
         )
@@ -118,7 +118,7 @@ class AgentGraph:
 
     async def _metadata_task(self, state: RunState) -> str:
         if self.reserve_metadata is None or state.scope.agent_id != "recommendation":
-            raise RunStoppedError("DELEGATION_NOT_ALLOWED")
+            raise RunStoppedError("AGENT_HANDOFF_NOT_ALLOWED")
         if len(state.call_ids) >= MAX_TOOL_CALLS:
             raise RunStoppedError("TOOL_CALL_LIMIT")
         line = {"purchaseRequestLineId": state.scope.purchase_request_line_id}
@@ -159,7 +159,7 @@ class AgentGraph:
         root = turn["root"]
         path = (*turn["path"], name)
         role = AGENTS[name]
-        options = turn["allowed"].intersection(role.delegates).difference(path)
+        options = turn["allowed"].intersection(role.handoffs).difference(path)
         if not root.scope.purchase_request_line_id:
             options = options.difference(LINE_AGENTS)
         if self.reserve_metadata is None:

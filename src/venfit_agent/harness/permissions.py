@@ -66,7 +66,7 @@ class ToolPolicy:
     async def require(
         self, state: RunState, names: Collection[str] = (), *, target: AgentId | None = None
     ) -> None:
-        """Check every participant, including callers that delegated without using a tool."""
+        """Check every participant, including callers that handed off without using a tool."""
         required: dict[AgentId, set[str]] = {role: set() for role in state.path}
         required.setdefault(state.scope.agent_id, set()).update(names)
         if target:

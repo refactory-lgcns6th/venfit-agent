@@ -61,7 +61,7 @@ class ExecutionMiddleware(AgentMiddleware):
                 after_tool = isinstance(request.messages[-1], ToolMessage)
                 if not after_tool:
                     state.allowed = await self.policy.visible(state.scope, state.allowed)
-                # Delegated inputs can contain targets even without a visible tool.
+                # Handed-off inputs can contain targets even without a visible tool.
                 if after_tool or len(state.path) > 1:
                     await self.policy.require(state, state.allowed)
                 tools = {t.name: t for t in request.tools if t.name in state.allowed}

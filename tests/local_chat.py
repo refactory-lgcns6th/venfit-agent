@@ -77,7 +77,7 @@ async def index():
     return FileResponse(DIST / "index.html", headers=headers)
 
 
-def delegate(name: str) -> AIMessage:
+def handoff(name: str) -> AIMessage:
     return AIMessage(content=json.dumps({"delegate_to": name}))
 
 
@@ -152,7 +152,7 @@ def mock_reply(messages, *, http=False) -> AIMessage:
     if role == AGENTS["recommendation"].name:
         if "수집 결과 재검토" in messages[0].text:
             return AIMessage(content="품질 인증 근거를 확인하지 못해 이번 추천을 보류했습니다.")
-        return delegate("metadata")
+        return handoff("metadata")
     if role == AGENTS["metadata"].name:
         return AIMessage(content="모의 업체의 품질 인증 근거 미확인")
     return buyer_reply(last.text, http)
@@ -165,7 +165,7 @@ def requester_reply(question: str) -> AIMessage:
             content="모의 환경에서 요청자 본인의 구매요청 상태 조회는 아직 지원하지 않습니다."
         )
     if "구매요청" in text or "보완" in text:
-        return delegate("intake")
+        return handoff("intake")
     return AIMessage(content="요청자 모드에서는 ‘볼트 10개 구매 요청’을 입력해 보세요.")
 
 
@@ -184,8 +184,8 @@ def buyer_reply(question: str, http=False) -> AIMessage:
         if not LINE.search(question):
             return AIMessage(content="테스트할 품목행을 지정해 주세요. 예시 품목은 10번입니다.")
         if "협상" in text:
-            return delegate("negotiation")
-        return delegate("quotation" if "견적비교" in text else "recommendation")
+            return handoff("negotiation")
+        return handoff("quotation" if "견적비교" in text else "recommendation")
     elif intent in LOOKUPS:
         name = intent
     elif intent == "BRIEFING":
@@ -220,15 +220,15 @@ def mock_execution(
         purchase_request_line_id="line-10" if line else None,
     )
     tools = set()
-    delegates = set()
+    handoffs = set()
     if not buyer:
-        delegates.add("intake")
+        handoffs.add("intake")
     elif intent == "BRIEFING":
         tools.add("T-06")
     elif intent == "HISTORY" and line:
         tools.add("T-26")
     elif intent == "LINE_TASK" and line:
-        delegates.update({"recommendation", "metadata", "quotation", "negotiation"})
+        handoffs.update({"recommendation", "metadata", "quotation", "negotiation"})
     elif intent in LOOKUPS:
         tools.add(intent)
     permissions = FakePermissions(scope)
@@ -247,7 +247,7 @@ def mock_execution(
         graph=AgentGraph(harness, reserve_metadata=backend.reserve if backend else reservations),
         intent_kind=intent,
         allowed_tools=frozenset(tools),
-        allowed_delegates=frozenset(delegates),
+        allowed_handoffs=frozenset(handoffs),
     )
 
 

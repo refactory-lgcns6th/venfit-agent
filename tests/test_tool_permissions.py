@@ -303,7 +303,7 @@ def test_return_from_quotation_rechecks_the_buyers_used_tools(revoked):
         )
     )
     result = asyncio.run(
-        graph.run(scope, "비교", allowed_tools={"T-06"}, allowed_delegates={"quotation"})
+        graph.run(scope, "비교", allowed_tools={"T-06"}, allowed_handoffs={"quotation"})
     )
     assert result.path == ("buyer", "quotation") and backend.calls == [("T-06", scope)]
     if revoked == "T-06":
@@ -334,7 +334,7 @@ def test_metadata_requires_both_roles_and_a_code_only_grant(blocked_role):
         ExecutionHarness(FixedChatModel(reply=reply), lookup_permissions=permissions),
         reserve_metadata=reservations,
     )
-    result = asyncio.run(graph.run(scope, "추천", allowed_delegates={"recommendation", "metadata"}))
+    result = asyncio.run(graph.run(scope, "추천", allowed_handoffs={"recommendation", "metadata"}))
     assert result.reason == "PERMISSION_DENIED" and not reservations.counts
 
 
@@ -356,7 +356,7 @@ def test_revoked_caller_stops_quotation_before_dispatch():
         )
     )
     result = asyncio.run(
-        graph.run(scope, "비교", allowed_tools={"T-26"}, allowed_delegates={"quotation"})
+        graph.run(scope, "비교", allowed_tools={"T-26"}, allowed_handoffs={"quotation"})
     )
     assert result.path == ("buyer", "quotation")
     assert (result.status, result.reason) == ("STOPPED", "PERMISSION_DENIED")
@@ -378,7 +378,7 @@ def test_child_cannot_inherit_buyers_line_tool():
         )
     )
     result = asyncio.run(
-        graph.run(scope, "비교", allowed_tools={"T-26"}, allowed_delegates={"quotation"})
+        graph.run(scope, "비교", allowed_tools={"T-26"}, allowed_handoffs={"quotation"})
     )
     assert result.path == ("buyer", "quotation")
     assert result.reason == "PERMISSION_DENIED" and not backend.calls
@@ -397,7 +397,7 @@ def test_child_losing_role_while_answering_cannot_return_data():
     graph = AgentGraph(
         ExecutionHarness(FixedChatModel(reply=reply), lookup_permissions=permissions)
     )
-    result = asyncio.run(graph.run(scope, "비교", allowed_delegates={"quotation"}))
+    result = asyncio.run(graph.run(scope, "비교", allowed_handoffs={"quotation"}))
     assert result.path == ("buyer", "quotation")
     assert result.reason == "PERMISSION_DENIED" and result.answer is None
 
@@ -428,7 +428,7 @@ def test_reservation_cannot_pass_targets_after_revocation(revoked):
         ExecutionHarness(FixedChatModel(reply=reply), lookup_permissions=permissions),
         reserve_metadata=reserve,
     )
-    result = asyncio.run(graph.run(scope, "추천", allowed_delegates={"recommendation", "metadata"}))
+    result = asyncio.run(graph.run(scope, "추천", allowed_handoffs={"recommendation", "metadata"}))
     assert sum(reservations.counts.values()) == 1
     assert result.path == ("buyer", "recommendation")
     assert (result.status, result.reason) == ("STOPPED", "PERMISSION_DENIED")
@@ -481,7 +481,7 @@ def test_queued_metadata_rechecks_access_before_model_input(model_queue, change)
     )
 
     async def run():
-        task = asyncio.create_task(graph.run(scope, "추천", allowed_delegates={"metadata"}))
+        task = asyncio.create_task(graph.run(scope, "추천", allowed_handoffs={"metadata"}))
         await asyncio.wait_for(waiting.wait(), timeout=3)
         roles = permissions.data["actors"]["local-buyer"]
         if change == "metadata":
