@@ -80,7 +80,7 @@ def to_markdown(content: bytes) -> Converted | None:
         return None
     # An item that spans pages is exported once, on the page where it starts.
     parts = []
-    # A page that looked blank can still give text, such as a stamp added as an annotation.
+    # A page that looked blank can still give text, such as a stamp or a form field.
     for number in sorted(read):
         text = result.document.export_to_markdown(
             page_no=number,
@@ -91,7 +91,9 @@ def to_markdown(content: bytes) -> Converted | None:
             escape_html=False,
             escape_underscores=False,
         )
-        parts.append(f"<!-- page {number} -->\n\n{text.strip()}")
+        # Text in the file must not look like a page number.
+        text = text.replace("<!--", "<! --").strip()
+        parts.append(f"<!-- page {number} -->\n\n{text}")
     return Converted("\n\n".join(parts), scanned)
 
 
@@ -110,6 +112,7 @@ def _pages_with_text(document, layers) -> set[int]:
 def _inspect(content: bytes) -> tuple[set[int], bool]:
     """Pages that are not blank, and whether any is a scan. No pages means do not convert."""
     from pypdfium2 import PdfDocument, PdfiumError
+    from pypdfium2.raw import FPDF_PAGEOBJ_IMAGE
 
     if len(content) > MAX_BYTES:
         return set(), False
@@ -117,6 +120,7 @@ def _inspect(content: bytes) -> tuple[set[int], bool]:
         with PdfDocument(content) as document:
             if len(document) > MAX_PAGES:
                 return set(), False
+            document.init_forms()  # Draws the values of form fields.
             pages, scanned, total = set(), False, 0
             for number, page in enumerate(document, 1):
                 width, height = page.get_size()
@@ -125,8 +129,12 @@ def _inspect(content: bytes) -> tuple[set[int], bool]:
                 if max(width, height) > MAX_PAGE_POINTS or total > MAX_TOTAL_AREA:
                     return set(), False
                 # A page can hold only spaces, or glyphs that give no text, so look at the picture.
-                drawn = any(low != high for low, high in page.render().to_pil().getextrema())
-                if drawn or page.get_textpage().get_text_range().strip():
+                # A broken image is drawn as white, so a page with an image is never blank.
+                if (
+                    page.get_textpage().get_text_range().strip()
+                    or next(page.get_objects(filter=[FPDF_PAGEOBJ_IMAGE]), None)
+                    or any(low != high for low, high in page.render().to_pil().getextrema())
+                ):
                     pages.add(number)
                     scanned = scanned or _is_scan(page, area)
             return pages, scanned
