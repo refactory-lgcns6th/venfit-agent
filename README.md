@@ -109,6 +109,22 @@ python -m uvicorn venfit_agent.main:app --app-dir src --timeout-graceful-shutdow
 
 서버 기동과 기본 테스트는 외부 모델을 호출하지 않습니다. 로컬에서 [`local_anthropic_model()`](src/venfit_agent/harness/model.py)로 만든 모델을 하네스에 직접 전달해 실행하면 API 비용이 발생할 수 있습니다.
 
+## 견적서 PDF 변환
+
+[변환 코드](src/venfit_agent/tools/pdf.py)는 글자가 들어 있는 PDF와 스캔 PDF를 Markdown으로 바꿉니다. Docling과 EasyOCR은 용량이 커서 [별도 의존성](requirements-pdf.txt)으로 설치합니다. 설치하지 않으면 [변환 테스트](tests/test_pdf_conversion.py)만 건너뜁니다.
+
+```sh
+python -m pip install -r requirements-pdf.txt
+python -m pytest -q tests/test_pdf_conversion.py
+```
+
+처음 변환할 때 모델 파일을 인터넷에서 받습니다. 인터넷이 막힌 환경에서는 아래 명령으로 미리 받고 `DOCLING_ARTIFACTS_PATH`에 그 폴더를 지정하세요. 첫 명령에는 한국어 모델이 들어 있지 않아 두 번째 명령도 필요합니다.
+
+```sh
+docling-tools models download layout tableformer easyocr -o models
+python -c "from pathlib import Path; from docling.models.stages.ocr.easyocr_model import EasyOcrModel; EasyOcrModel.download_models(recognition_models=['korean_g2'], local_dir=Path('models/EasyOcr'))"
+```
+
 ## 어디서 시작할까
 
 | 하려는 일 | 읽을 문서 |

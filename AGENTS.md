@@ -37,7 +37,7 @@ python -m pip check
 python scripts/check.py
 ```
 
-[서버 실행](README.md#서버-실행) 명령은 저장소 루트에서 사용한다. 실행 의존성은 [requirements.txt](requirements.txt), 개발 전용 의존성은 [requirements-dev.txt](requirements-dev.txt)에 둔다. 기본 검사와 서버 기동은 로컬 비밀값 없이 가능해야 한다.
+[서버 실행](README.md#서버-실행) 명령은 저장소 루트에서 사용한다. 실행 의존성은 [requirements.txt](requirements.txt), 개발 전용 의존성은 [requirements-dev.txt](requirements-dev.txt)에 둔다. PDF 변환 의존성은 용량이 커서 [requirements-pdf.txt](requirements-pdf.txt)에 따로 두고 기본 검사에서는 설치하지 않는다. 기본 검사와 서버 기동은 로컬 비밀값 없이 가능해야 한다.
 
 ## 작업 시작과 참고 문서
 

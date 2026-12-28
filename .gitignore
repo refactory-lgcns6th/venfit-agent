@@ -9,6 +9,7 @@ htmlcov/
 build/
 dist/
 *.egg-info/
+/models/
 .DS_Store
 .ds_store
 ds_store
