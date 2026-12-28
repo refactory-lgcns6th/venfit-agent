@@ -62,7 +62,9 @@ async def run_intent(graph: AgentGraph, scope: RunContext, text: str, intent: In
         return result
     result = _require_lookup(result, tools)
     candidates = _candidates(result)
-    if candidates and len(candidates) == 1:
+    # 한 번이라도 못 찾았으면 모델이 조건을 바꿔 다른 요청을 찾았을 수 있으므로 바로 답하지 않는다.
+    missed = ToolArtifact("T-05", {"candidates": []}) in result.artifacts
+    if candidates and len(candidates) == 1 and not missed:
         # ID는 모델이 아니라 도구 결과에서 가져온다. 새 범위의 권한은 실행할 때 다시 확인한다.
         target = {"purchase_request_id": candidates[0]["purchaseRequestId"]}
         scope = scope.model_copy(update={**target, "purchase_request_line_id": None})

@@ -181,8 +181,10 @@ def test_single_match_is_blocked_when_its_permission_is_gone(tmp_path):
 
 
 def test_second_lookup_shares_the_tool_call_limit(tmp_path):
-    batch = [call({"erp_pr_no": f"PR-9{i:03}"}).tool_calls[0] for i in range(MAX_TOOL_CALLS - 1)]
-    batch += call({"item_name": "너트"}).tool_calls
+    name, number = {"item_name": "너트"}, {"erp_pr_no": "PR-0003"}
+    found = [call(args) for args in (name, number, name | number)] + [call({}, "T-23")]
+    batch = [m.tool_calls[0] | {"id": f"{i}-{n}"} for n, m in enumerate(found) for i in range(3)]
+    assert len(batch) == MAX_TOOL_CALLS
     replies = iter([AIMessage("", tool_calls=batch), AIMessage("견적 단계입니다."), call({})])
     result = ask_status(tmp_path, {}, reply=lambda _: next(replies))
     assert (result.status, result.reason, result.answer) == ("STOPPED", "TOOL_CALL_LIMIT", None)
@@ -223,6 +225,14 @@ def test_stage_found_after_a_miss_is_not_used(tmp_path, retry):
     result = ask_status(tmp_path, {}, reply=lambda _: next(replies))
     assert (result.status, result.reason) == ("DONE", "TARGET_NOT_FOUND")
     assert "다시 알려 주세요" in result.answer and "견적 단계" not in result.answer
+
+
+def test_other_request_found_after_a_miss_is_asked_back(tmp_path):
+    tries = [call({"item_name": "펌프씰"}), call({"item_name": "너트"})]
+    replies = iter([*tries, AIMessage("견적 단계입니다."), call({}), AIMessage("견적 단계입니다.")])
+    result = ask_status(tmp_path, {}, reply=lambda _: next(replies))
+    assert (result.reason, lookups(result)) == ("TARGET_CHOICE", ["T-05"] * 2)
+    assert "PR-0003" in result.answer and "견적 단계" not in result.answer
 
 
 def test_stopped_run_stays_stopped_even_with_matches(tmp_path):
