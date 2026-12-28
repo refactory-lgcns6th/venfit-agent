@@ -18,7 +18,7 @@ ROUTES: dict[Intent, tuple[tuple[str, ...], AgentId | None]] = {
 
 
 async def run_intent(graph: AgentGraph, scope: RunContext, text: str, intent: Intent) -> RunResult:
-    """조회가 필요한 의도는 조회에 성공한 답변만 돌려준다. 모델이 지어낸 상태를 막는다."""
+    """조회가 필요한 의도는 조회에 성공한 답변만 돌려준다. 조회 내용과 답변이 맞는지는 보지 않는다."""
     tools, handoff = ROUTES[intent]
     if tools and not graph.harness.policy.candidates(scope, tools):
         return RunResult(scope, "STOPPED", (), (), reason="LOOKUP_UNAVAILABLE")

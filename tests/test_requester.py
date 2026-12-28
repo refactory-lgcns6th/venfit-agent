@@ -152,11 +152,19 @@ def test_item_name_shared_by_several_requests_returns_only_my_candidates(tmp_pat
     assert len(numbers) > 1 and all(number % 2 for number in numbers)  # 더미는 홀수만 본인 요청
 
 
-@pytest.mark.parametrize("change", [{"purchase_request_id": "pr-2"}, {"actor_id": "revoked"}])
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"purchase_request_id": "pr-2"},
+        {"purchase_request_line_id": "line-20"},
+        {"actor_id": "revoked"},
+    ],
+)
 def test_status_of_a_request_outside_my_permission_is_blocked(tmp_path, change):
     result = ask_status(tmp_path, {}, **change)
     assert (result.status, result.reason) == ("STOPPED", "PERMISSION_DENIED")
     assert (result.answer, result.artifacts) == (None, ())
+    assert all(call.status == "BLOCKED" for call in result.calls)
 
 
 def test_work_records_open_once_the_line_is_known(tmp_path):
