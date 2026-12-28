@@ -40,10 +40,14 @@ def _ask_target(result: RunResult, candidates: list[dict]) -> RunResult:
     if candidates:
         reason = "TARGET_CHOICE"
         question = "해당하는 구매요청이 아래와 같습니다. 어느 건인지 PR 번호로 알려 주세요."
-        answer = "\n- ".join([question, *(row["erpPrNo"] for row in candidates)])
+        answer = "\n- ".join([question, *(row["erpPrNo"] or "PR 번호 없음" for row in candidates)])
     else:
         reason = "TARGET_NOT_FOUND"
-        answer = "본인의 구매요청에서 찾지 못했습니다. PR 번호나 품목명을 확인해 주세요."
+        # 모델이 조건을 바꿔 다시 조회했을 수 있으므로 요청이 없다고 단정하지 않는다.
+        answer = (
+            "말씀하신 내용으로는 본인의 구매요청을 찾지 못했습니다. "
+            "PR 번호나 품목명을 다시 알려 주세요."
+        )
     artifact = ToolArtifact("T-05", {"candidates": candidates})
     return replace(result, answer=answer, reason=reason, artifacts=(artifact,))
 
@@ -62,8 +66,9 @@ async def run_intent(graph: AgentGraph, scope: RunContext, text: str, intent: In
         # ID는 모델이 아니라 도구 결과에서 가져온다. 새 범위의 권한은 실행할 때 다시 확인한다.
         target = {"purchase_request_id": candidates[0]["purchaseRequestId"]}
         scope = scope.model_copy(update={**target, "purchase_request_line_id": None})
-        again = await graph.run(scope, text, allowed_tools=("T-05",))
+        again = await graph.run(scope, text, allowed_tools=("T-05",), previous_calls=result.calls)
         again = _require_lookup(again, ("T-05",))
-        result = replace(again, calls=result.calls + again.calls)
+        steps = result.steps + again.steps
+        result = replace(again, calls=result.calls + again.calls, steps=steps)
         candidates = _candidates(result)
     return result if candidates is None else _ask_target(result, candidates)

@@ -1,5 +1,7 @@
 import asyncio
 import json
+import sqlite3
+from contextlib import closing
 from typing import get_args
 
 import httpx
@@ -8,6 +10,7 @@ from langchain.tools import tool
 from langchain_core.messages import AIMessage
 
 from venfit_agent.harness import ExecutionHarness
+from venfit_agent.harness.middleware import MAX_TOOL_CALLS
 from venfit_agent.intent import Intent
 from venfit_agent.orchestration import AgentGraph
 from venfit_agent.requester import ROUTES, run_intent
@@ -158,6 +161,7 @@ def test_single_match_is_looked_up_without_asking_back(tmp_path, args, line):
     assert result.scope.purchase_request_line_id is None
     lines = json.loads(result.answer)["status"]["lines"]
     assert {line["purchaseRequestId"] for line in lines} == {"pr-3"}
+    assert {record.parent_id for record in result.calls} == {s.span_id for s in result.steps}
 
 
 @pytest.mark.parametrize(
@@ -174,6 +178,23 @@ def test_single_match_is_blocked_when_its_permission_is_gone(tmp_path):
     result = ask_status(tmp_path, {"erp_pr_no": "PR-0005"})
     assert (result.status, result.reason) == ("STOPPED", "PERMISSION_DENIED")
     assert (result.answer, result.artifacts) == (None, ())
+
+
+def test_second_lookup_shares_the_tool_call_limit(tmp_path):
+    batch = [call({"erp_pr_no": f"PR-9{i:03}"}).tool_calls[0] for i in range(MAX_TOOL_CALLS - 1)]
+    batch += call({"item_name": "너트"}).tool_calls
+    replies = iter([AIMessage("", tool_calls=batch), AIMessage("견적 단계입니다."), call({})])
+    result = ask_status(tmp_path, {}, reply=lambda _: next(replies))
+    assert (result.status, result.reason, result.answer) == ("STOPPED", "TOOL_CALL_LIMIT", None)
+    assert len(lookups(result)) == MAX_TOOL_CALLS
+
+
+def test_match_without_a_pr_number_is_still_listed(tmp_path):
+    create_app(tmp_path / "demo.sqlite")
+    with closing(sqlite3.connect(tmp_path / "demo.sqlite")) as db, db:
+        db.execute("UPDATE demo SET doc = json_set(doc, '$.erpPrNo', NULL) WHERE id = 'pr-27'")
+    result = ask_status(tmp_path, {"item_name": "볼트"})
+    assert result.reason == "TARGET_CHOICE" and "\n- PR 번호 없음" in result.answer
 
 
 def test_several_matches_are_asked_back_with_only_my_requests(tmp_path):
@@ -194,6 +215,14 @@ def test_model_cannot_pick_one_of_several_matches(tmp_path, picked):
     assert (result.reason, lookups(result)) == ("TARGET_CHOICE", ["T-05"] * 2)
     assert "견적 단계" not in result.answer
     assert len(result.artifacts) == 1 and len(result.artifacts[0].data["candidates"]) > 1
+
+
+@pytest.mark.parametrize("retry", [{}, {"erp_pr_no": "PR-0001"}])
+def test_stage_found_after_a_miss_is_not_used(tmp_path, retry):
+    replies = iter([call({"erp_pr_no": "1번"}), call(retry), AIMessage("견적 단계입니다.")])
+    result = ask_status(tmp_path, {}, reply=lambda _: next(replies))
+    assert (result.status, result.reason) == ("DONE", "TARGET_NOT_FOUND")
+    assert "다시 알려 주세요" in result.answer and "견적 단계" not in result.answer
 
 
 def test_stopped_run_stays_stopped_even_with_matches(tmp_path):

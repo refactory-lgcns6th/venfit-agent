@@ -120,8 +120,8 @@ TOOLS = {
         "pr.status.get",
         "구매요청 진행 상태",
         "품목행별 진행 단계를 돌려줌. `erpPrNo`나 `itemName`으로 찾은 구매요청이 여러 건이거나 "
-        "경로의 구매요청과 다르면 `status` 대신 `candidates`만 돌려줌. 임의로 하나를 고르지 않고 "
-        "사용자에게 되물어야 함. 맞는 구매요청이 없으면 `candidates`가 빈 배열임.",
+        "경로의 구매요청과 다르면 `status` 대신 `candidates`만 돌려줌. 여러 건이면 임의로 "
+        "고르지 않고 사용자에게 되물어야 함. 맞는 구매요청이 없으면 `candidates`가 빈 배열임.",
         query=("erpPrNo", "itemName"),
     ),
     "T-08_transactions": Tool(

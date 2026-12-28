@@ -15,7 +15,7 @@ from .harness import ExecutionHarness, RunContext, RunResult
 from .harness.middleware import MAX_TOOL_CALLS, CallError
 from .harness.permissions import PermissionDeniedError, RunStoppedError
 from .harness.progress import start_call, start_step
-from .harness.state import RunState
+from .harness.state import CallRecord, RunState
 from .roles import AGENTS, AgentId
 
 type Id = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -88,14 +88,19 @@ class AgentGraph:
         allowed_tools: Collection[str] = (),
         allowed_delegates: Collection[AgentId] = (),
         handoff: AgentId | None = None,
+        previous_calls: tuple[CallRecord, ...] = (),
     ) -> RunResult:
-        """다음 에이전트를 코드가 이미 정했으면 handoff로 지정한다. 첫 모델은 호출하지 않는다."""
+        """다음 에이전트를 코드가 이미 정했으면 handoff로 지정한다. 첫 모델은 호출하지 않는다.
+
+        같은 턴에서 이어 실행하면 previous_calls의 도구 호출도 호출 한도에 포함한다.
+        """
         if scope.agent_id == "metadata":
             return RunResult(scope, "STOPPED", (), (), reason="DELEGATION_REQUIRED")
         if scope.agent_id in LINE_AGENTS and not scope.purchase_request_line_id:
             return RunResult(scope, "STOPPED", (), (), reason="LINE_REQUIRED")
+        used = {call.span_id for call in previous_calls if call.name != "model"}
         turn = _Turn(
-            root=RunState(scope, frozenset(allowed_tools)),
+            root=RunState(scope, frozenset(allowed_tools), call_ids=used),
             question=text,
             text=text,
             allowed=frozenset(allowed_delegates) | ({handoff} if handoff else set()),
