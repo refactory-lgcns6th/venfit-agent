@@ -109,6 +109,28 @@ python -m uvicorn venfit_agent.main:app --app-dir src --timeout-graceful-shutdow
 
 서버 기동과 기본 테스트는 외부 모델을 호출하지 않습니다. 로컬에서 [`local_anthropic_model()`](src/venfit_agent/harness/model.py)로 만든 모델을 하네스에 직접 전달해 실행하면 API 비용이 발생할 수 있습니다.
 
+## 견적서 PDF 변환
+
+[변환 코드](src/venfit_agent/tools/pdf.py)는 글자가 들어 있는 PDF와 스캔 PDF를 Markdown으로 바꿉니다. Docling과 EasyOCR은 용량이 커서 [별도 의존성](requirements-pdf.txt)으로 설치합니다. 설치하지 않으면 [변환 테스트](tests/test_pdf_conversion.py)만 건너뜁니다.
+
+```sh
+python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+python -m pip install -r requirements-pdf.txt
+python -m pytest -q tests/test_pdf_conversion.py
+```
+
+첫 줄은 GPU가 없는 환경에서 쓰지 않는 GPU용 파일을 빼기 위한 것입니다. 생략하면 설치 용량이 약 6.3GB로 늘어납니다.
+
+처음 변환할 때 모델 파일을 인터넷에서 받습니다. 인터넷이 막힌 환경에서는 아래 명령으로 미리 받고 `DOCLING_ARTIFACTS_PATH`에 그 폴더를 지정하세요. EasyOCR이 홈 폴더에 파일을 쓰므로 읽기 전용 환경에서는 `HOME`을 `/tmp`처럼 쓸 수 있는 폴더로 지정합니다.
+
+```sh
+docling-tools models download layout tableformer easyocr --easyocr-lang ko --easyocr-lang en -o models
+```
+
+20MB나 20쪽을 넘거나 A2보다 큰 쪽이 있는 파일은 메모리를 지키기 위해 변환하지 않습니다. A3처럼 큰 쪽이 섞이면 전체 넓이가 A4 20쪽을 넘지 않아야 합니다.
+
+글자가 들어 있는 PDF에는 OCR을 쓰지 않으므로 그림 속 글자는 결과에 나오지 않습니다. 글자가 없는 쪽이나 그림이 절반을 넘게 덮은 쪽이 있으면 스캔 PDF로 보고 OCR로 읽습니다. OCR은 숫자를 잘못 읽거나 빠뜨릴 수 있으므로 결과의 `scanned`가 `True`이면 사람이 원본과 대조해야 합니다. 빈 쪽이 아닌데 글자를 읽지 못한 쪽이 있으면 파일 전체를 실패로 처리합니다. 쪽마다 앞에 `<!-- page 2 -->`처럼 원본 PDF의 쪽 번호를 넣습니다. 다음 쪽으로 이어진 문단은 시작한 쪽에 모두 나옵니다.
+
 ## 어디서 시작할까
 
 | 하려는 일 | 읽을 문서 |
