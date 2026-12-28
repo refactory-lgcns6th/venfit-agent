@@ -11,7 +11,7 @@
       "recommendation": ["T-10"],
       "metadata": []
     },
-    "local-requester": {"requester": [], "intake": []},
+    "local-requester": {"requester": ["T-05", "T-23", "T-26"], "intake": []},
     "revoked": {}
   }
 }
