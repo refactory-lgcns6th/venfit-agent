@@ -101,14 +101,28 @@ def test_text_inside_a_picture_is_kept(monkeypatch):
     assert pdf.to_markdown(typed(Total=500)).markdown == "Total 346879"
 
 
+def nested(content: bytes) -> bytes:
+    """Put the page inside one form, drawn at half its size on an equally smaller page."""
+    buffer = BytesIO()
+    with PdfDocument(content) as source, PdfDocument.new() as document:
+        form = source.page_as_xobject(0, document).as_pageobject()
+        form.set_matrix(PdfMatrix().scale(0.5, 0.5))
+        page = document.new_page(297, 421)
+        page.insert_obj(form)
+        page.gen_content()
+        document.save(buffer)
+    return buffer.getvalue()
+
+
 def test_only_a_scan_is_marked_for_checking(monkeypatch):
-    def with_image(width, height):
+    def with_images(width, height, count=1):
         def edit(document):
-            image = PdfImage.new(document)
-            image.set_bitmap(PdfBitmap.from_pil(Image.new("RGB", (60, 60), "gray")))
-            image.set_matrix(PdfMatrix().scale(width, height))
             page = document[0]
-            page.insert_obj(image)
+            for number in range(count):
+                image = PdfImage.new(document)
+                image.set_bitmap(PdfBitmap.from_pil(Image.new("RGB", (60, 60), "gray")))
+                image.set_matrix(PdfMatrix().scale(width, height).translate(0, number * height))
+                page.insert_obj(image)
             page.gen_content()
 
         return edited(typed(Total_346879=500), edit)
@@ -116,9 +130,10 @@ def test_only_a_scan_is_marked_for_checking(monkeypatch):
     used_ocr = []
     original = pdf.converter
     monkeypatch.setattr(pdf, "converter", lambda ocr: used_ocr.append(ocr) or original(ocr))
-    files = [typed(Total=500), with_image(120, 60), with_image(595, 842), scan("TOTAL 346,879")]
+    logo, full_page, strips = with_images(120, 60), with_images(595, 842), with_images(595, 105, 8)
+    files = [typed(Total=500), logo, full_page, strips, nested(full_page), scan("TOTAL 346,879")]
     scanned = [pdf.to_markdown(content).scanned for content in files]
-    assert scanned == used_ocr == [False, False, True, True]
+    assert scanned == used_ocr == [False, False, True, True, True, True]
 
 
 def test_blank_page_is_ignored():
@@ -126,7 +141,7 @@ def test_blank_page_is_ignored():
     assert "346,879" in pdf.to_markdown(with_blank).markdown
 
 
-@pytest.mark.parametrize("sizes", [[(14000, 100)], [(4400, 4400)], [(4000, 3000)] * 3])
+@pytest.mark.parametrize("sizes", [[(14000, 100)], [(1684, 1191)] * 6])
 def test_oversized_pages_are_rejected_before_conversion(monkeypatch, sizes):
     monkeypatch.setattr(pdf, "converter", None)
     large = edited(typed(Total=500), lambda d: [d.new_page(*size) for size in sizes])

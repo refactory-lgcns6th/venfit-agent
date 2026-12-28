@@ -2,20 +2,20 @@
 
 import logging
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import cache
 from io import BytesIO
 from threading import Lock
 
 MAX_BYTES = 20 * 1024 * 1024
 MAX_PAGES = 20
-# Phone photos saved as PDF reach about 4,000 x 3,000 points, so two of them fit.
-MAX_PAGE_POINTS = 4500
-MAX_PAGE_AREA = 12_500_000
-MAX_TOTAL_AREA = 2 * MAX_PAGE_AREA
+# Points: a page up to A2 and 20 A4 pages in total. OCR enlarges a page threefold, so larger
+# files would not fit the pod's memory.
+MAX_PAGE_POINTS = 1700
+MAX_TOTAL_AREA = 10_500_000
 TIMEOUT_SECONDS = 300
 
 logger = logging.getLogger(__name__)
-# A conversion was measured at up to 3.4 GB of memory, so run one at a time.
+# A conversion was measured at up to 3.8 GB of memory, so run one at a time.
 _lock = Lock()
 
 
@@ -26,8 +26,7 @@ class Converted:
     scanned: bool
 
 
-# Keeps one set of models in memory. Switching between text and scanned files reloads them.
-@lru_cache(maxsize=1)
+@cache
 def converter(ocr: bool):
     # Imported on first use so the server and default checks run without these large libraries.
     from docling.datamodel.base_models import InputFormat
@@ -109,9 +108,7 @@ def _inspect(content: bytes) -> tuple[set[int], bool]:
                 width, height = page.get_size()
                 area = width * height
                 total += area
-                if max(width, height) > MAX_PAGE_POINTS or area > MAX_PAGE_AREA:
-                    return set(), False
-                if total > MAX_TOTAL_AREA:
+                if max(width, height) > MAX_PAGE_POINTS or total > MAX_TOTAL_AREA:
                     return set(), False
                 if next(page.get_objects(max_depth=1), None):
                     pages.add(number)
@@ -126,6 +123,14 @@ def _is_scan(page, area: float) -> bool:
 
     if not page.get_textpage().get_text_range().strip():
         return True
-    # Scanners can add their own OCR text under the page image, so a text layer is not enough.
-    images = (image.get_bounds() for image in page.get_objects(filter=[FPDF_PAGEOBJ_IMAGE]))
-    return any((right - left) * (top - bottom) > area / 2 for left, bottom, right, top in images)
+    # Scanners can add their own OCR text or a fax header, so a text layer is not enough.
+    # They can also split the page into strips or nest them in a form, so add up the outer objects.
+    covered, outer = 0, None
+    for item in page.get_objects():
+        if item.level == 0:
+            outer = item
+        if item.type == FPDF_PAGEOBJ_IMAGE and outer:
+            left, bottom, right, top = outer.get_bounds()
+            covered += (right - left) * (top - bottom)
+            outer = None
+    return covered > area / 2
