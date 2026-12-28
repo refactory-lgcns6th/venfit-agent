@@ -85,7 +85,7 @@ field
 않으면 UNKNOWN.
 - deliveryRaw: 납기를 적은 글자 그대로.
 - moq: 최소주문수량의 숫자.
-- priceTerms: 부가세, 배송비 포함 여부 같은 가격 조건.
+- priceTerms: 부가세, 배송비 포함 여부 같은 가격 조건. 여러 줄로 나뉘어 있으면 부가세가 적힌 줄만 적는다.
 - paymentTerms: 결제 조건, 지급 조건, Payment 칸의 글자.
 - validUntil: 견적 유효기한 날짜.
 
@@ -107,8 +107,10 @@ async def extract(
     texts: dict[Source, str] = {"mail": mail_body or "", "pdf": markdown or ""}
     if not any(text.strip() for text in texts.values()):
         raise ValueError("메일 본문이나 견적서 텍스트가 필요합니다.")
-    # Tags inside the text would let it pose as instructions or as the other source.
-    mail, pdf = (re.sub(r"</?(?:email_body|document)>", "", text) for text in texts.values())
+    # Tags inside the text would let it pose as instructions or as the other source. Removing them
+    # could join the pieces around them into a new tag, so only the bracket changes.
+    tag = re.compile(r"<(?=\s*/?\s*(?:email_body|document)\b)", re.IGNORECASE)
+    mail, pdf = (tag.sub("(", text) for text in texts.values())
     question = f"<email_body>\n{mail}\n</email_body>\n<document>\n{pdf}\n</document>"
     result = await harness.run(scope, question)
     if result.status != "DONE":
