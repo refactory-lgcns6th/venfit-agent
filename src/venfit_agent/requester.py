@@ -1,5 +1,6 @@
 """요청자 경로. 의도는 모델이 고르고, 어디로 보낼지는 이 표가 정한다."""
 
+from collections.abc import Collection
 from dataclasses import replace
 
 from .harness import RunContext, RunResult
@@ -9,12 +10,22 @@ from .orchestration import AgentGraph
 from .roles import AGENTS, AgentId
 
 # 의도: (요청자가 조회할 수 있는 도구, 이어받을 에이전트)
+# 섞인 말은 이 순서로 답한다. 조건을 되묻는 요청 접수가 마지막이다.
 ROUTES: dict[Intent, tuple[tuple[str, ...], AgentId | None]] = {
-    "NEW_REQUEST": ((), "intake"),
-    "DRAFT_UPDATE": ((), "intake"),
-    "STATUS": (AGENTS["requester"].read_tools, None),
     "GENERAL": ((), None),
     "OUT_OF_SCOPE": ((), None),
+    "STATUS": (AGENTS["requester"].read_tools, None),
+    "NEW_REQUEST": ((), "intake"),
+    "DRAFT_UPDATE": ((), "intake"),
+}
+
+# 섞인 말에서 경로마다 맡을 부분을 모델에 알리는 표현
+SHARES: dict[Intent, str] = {
+    "GENERAL": "용어, 규격, 절차를 묻는 말과 업무와 상관없는 말",
+    "OUT_OF_SCOPE": "접수하지 않는 일을 해 달라는 말",
+    "STATUS": "이미 낸 요청의 상태를 묻거나 지난 요청과 대화를 찾는 말",
+    "NEW_REQUEST": "부품이나 소모품을 새로 사 달라는 말",
+    "DRAFT_UPDATE": "초안을 고치거나 채우거나 취소하거나 등록하려는 말",
 }
 
 
@@ -55,12 +66,14 @@ def _ask_target(result: RunResult, candidates: list[dict]) -> RunResult:
     return replace(result, answer=answer, reason=reason, artifacts=(artifact,))
 
 
-async def run_intent(graph: AgentGraph, scope: RunContext, text: str, intent: Intent) -> RunResult:
+async def run_intent(
+    graph: AgentGraph, scope: RunContext, text: str, intent: Intent, *, focus: str = ""
+) -> RunResult:
     """의도에 맞는 경로로 실행한다. 상태 질문의 대상이 하나로 정해지지 않으면 되묻는다."""
     tools, handoff = ROUTES[intent]
     if tools and not graph.harness.policy.candidates(scope, tools):
         return RunResult(scope, "STOPPED", (), (), reason="LOOKUP_UNAVAILABLE")
-    result = await graph.run(scope, text, allowed_tools=tools, handoff=handoff)
+    result = await graph.run(scope, text, allowed_tools=tools, handoff=handoff, focus=focus)
     if not tools:
         return result
     result = _require_lookup(result, tools)
@@ -71,7 +84,9 @@ async def run_intent(graph: AgentGraph, scope: RunContext, text: str, intent: In
         # ID는 모델이 아니라 도구 결과에서 가져온다. 새 범위의 권한은 실행할 때 다시 확인한다.
         target = {"purchase_request_id": candidates[0]["purchaseRequestId"]}
         scope = scope.model_copy(update={**target, "purchase_request_line_id": None})
-        again = await graph.run(scope, text, allowed_tools=("T-05",), previous_calls=result.calls)
+        again = await graph.run(
+            scope, text, allowed_tools=("T-05",), previous_calls=result.calls, focus=focus
+        )
         again = _require_lookup(again, ("T-05",))
         steps = result.steps + again.steps
         result = replace(again, calls=result.calls + again.calls, steps=steps)
@@ -79,3 +94,46 @@ async def run_intent(graph: AgentGraph, scope: RunContext, text: str, intent: In
         again_found = _candidate_lists(result)
         found = again_found and found + again_found
     return _ask_target(result, _merge(found)) if found else result
+
+
+async def run_turn(
+    graph: AgentGraph,
+    scope: RunContext,
+    text: str,
+    intents: Collection[Intent],
+    *,
+    has_draft: bool,
+) -> list[RunResult]:
+    """섞인 말을 경로별로 한 번씩 처리한다. 한 경로가 중단돼도 나머지 답변은 남긴다."""
+    parts: dict[tuple[tuple[str, ...], AgentId | None], list[Intent]] = {}
+    for intent, route in ROUTES.items():
+        if intent in intents:
+            parts.setdefault(route, []).append(intent)
+
+    def ask(reason: str, answer: str) -> RunResult:
+        return RunResult(scope, "DONE", (), (), answer=answer, reason=reason)
+
+    results = []
+    for (_, handoff), part in parts.items():
+        # 새 요청이 함께 있으면 고칠 대상이 그 요청이므로 초안이 없어도 접수로 넘긴다.
+        if part == ["DRAFT_UPDATE"] and not has_draft:
+            answer = (
+                "작성 중인 초안이 없습니다. 새로 요청하시려면 품목과 수량을 알려 주세요. "
+                "이미 등록한 요청은 고칠 수 없고 ERP에서 삭제해야 합니다."
+            )
+            results.append(ask("DRAFT_NOT_FOUND", answer))
+        elif handoff == "intake" and "OUT_OF_SCOPE" in intents:
+            # shortcut: 뺄 일을 짚어 주지 않고 다시 말하게 한다. 용역 제외 동의를 만들면 바꾼다.
+            answer = (
+                "접수할 수 없는 일이 함께 있어 새 요청이나 초안을 아직 처리하지 않았습니다. "
+                "진행하시려면 부품·자재나 초안에 관한 내용만 다시 알려 주세요."
+            )
+            results.append(ask("SCOPE_CONSENT_REQUIRED", answer))
+        else:
+            share = ", ".join(SHARES[intent] for intent in part)
+            focus = f"다음 부분만 처리하고 나머지는 언급하지 않는다: {share}"
+            # 도구를 여는 경로가 STATUS뿐이라 호출 한도를 경로끼리 합쳐 세지 않는다.
+            results.append(
+                await run_intent(graph, scope, text, part[0], focus=focus if len(parts) > 1 else "")
+            )
+    return results
