@@ -698,7 +698,7 @@
           "round": 1,
           "isRequired": true,
           "verdict": "MET",
-          "judgedBy": "recommendation",
+          "judgedBy": "LLM",
           "reason": "ISO 9001 확인",
           "evidenceIds": [
             "e2c30b67-8e05-5877-8b82-4457d4e11764"

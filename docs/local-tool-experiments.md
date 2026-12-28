@@ -86,7 +86,7 @@ python scripts/local.py review evals/reports/run-EXAMPLE.json r01 1 pm pass "회
 
 [API v0.6](backend-and-chat-contracts.md) 기준 T-04는 없고 T-17은 POST와 GET이 있어 33개 도구, 34개 HTTP 동작이다. `serve` 실행 중 [스웨거](http://127.0.0.1:18081/docs)에서 바로 호출할 수 있다. 인증과 ID는 이 더미 서버에서만 쓰는 합성 값이다.
 
-1. 도구를 펼쳐 **예시의 인증값**을 확인하고 **Authorize**에 넣는다. 호출하는 에이전트가 바뀌면 인증값도 바꾼다.
+1. 맨 위 **인증값** 표에서 도구에 맞는 값을 찾아 **Authorize**에 넣는다. 호출하는 에이전트가 바뀌면 인증값도 바꾼다.
 2. **먼저 호출**에 적힌 도구가 있으면 순서대로 실행한다.
 3. **Try it out**, **Execute**를 차례로 누른다. 예시값은 초기 데이터 기준이다. 저장 도구를 쓴 뒤 버전이 어긋나면 서버를 끄고 `python scripts/local.py reset`을 실행한다.
 
@@ -118,23 +118,35 @@ T-06에 `X-Demo-Scenario` 헤더로 `partial`(기본), `complete`, `empty`, `rev
 
 ### API 명세와 다른 점
 
-2026-12-28에 API 명세 v0.6(12/26)의 도구 33개와 대조했다. 경로, 메서드, 호출 주체, 요청 필드 이름은 같다. 아래 차이는 더미에만 해당하므로 에이전트가 이 값에 의존하지 않는다.
+2026-12-28에 API 명세 v0.6(12/26)의 도구 33개와 대조했다. 명세에 값이 적혀 있지 않은 상태값은 DB v5.6으로 확인했다. 경로, 메서드, 호출 주체, 요청 필드 이름은 같다. 아래 차이는 더미에만 해당하므로 에이전트가 이 값에 의존하지 않는다.
 
 | 항목 | 더미 | 명세 |
 | --- | --- | --- |
 | ID | `line-10`, `vendor-1` 같은 문자열 | UUID. `vendorId`는 십진 문자열 |
-| 진행 단계(T-05·26) | `IN_PROGRESS`, `QUOTATION`, `WAITING` | `RECOMMEND`, `RFQ`, `REPLY`, `COMPARE`, `ERP_TRANSFER` |
+| 진행 단계(T-05·26) | `IN_PROGRESS`, `QUOTATION`, `WAITING`, `DRAFT` | `RECOMMEND`, `RFQ`, `REPLY`, `COMPARE`, `ERP_TRANSFER` |
 | 기록 종류(T-26) | `STATUS` | `STATUS_CHANGED` 등 |
-| 요청 수량(T-05) | 숫자 `10` | 소수 3자리 문자열 `"10.000"` |
+| 요청 수량(T-05) | 숫자 `10`. T-03으로 저장한 행만 문자열 | 소수 3자리 문자열 `"10.000"` |
+| 임베딩 불일치(T-01) | 검사하지 않음 | 422 `EMBEDDING_MODEL_MISMATCH` |
+| 업체 후보 검색(T-07) | 글자만 비교. `terms`를 비우면 `category`로 찾음 | BM25와 벡터 검색. `terms`를 비운 경우는 정하지 않음 |
 | 품목행 헤더 | `X-Pr-Id`, `X-Pr-Line-Id` 항상 필요 | `X-Pr-Line-Id`는 품목행 업무에만 필요 |
 | 사용 한도 초과 | T-33에서만 429 | 모든 도구에서 429 가능 |
-| 견적 추출(T-16) | 견적번호, 납기 일수, 최소 주문량, 가격·결제 조건 없음 | 선택 필드로 제공 |
+| 견적 추출(T-16) | 견적번호, 납기 일수·기준·원문, 최소 주문량, 가격·결제 조건 없음 | 선택 필드로 제공 |
+| 필드 확인 상태(T-16) | 미확인은 `UNKNOWN` | `UNVERIFIED`. 담당자가 확인한 `BUYER_CONFIRMED`도 있음 |
+| 비교 포함 여부(T-17) | `INCLUDED`, `REFERENCE_ONLY` | `EXCLUDED`, `NO_REPLY`, `HOLD`도 있음 |
+| 납기 종류(T-17) | `DELIVERY_DATE`, `UNKNOWN` | `FIXED_DATE`, `LEAD_DAYS`, `UNKNOWN` |
 | 비교표(T-17) | 최소 주문량, 가격·결제 조건 없음 | 선택 필드로 제공 |
 | 목표 범위(T-29) | 납기 근거 `LEAD_TIME` 없음 | 근거 종류에 포함 |
-| 그래프(T-25) | 품목 노드 한 개를 찾는 형태만 처리 | 읽기 Cypher |
+| 그래프(T-25) | 품목 노드 한 종류를 조건 하나로 찾는 형태만 처리 | 읽기 Cypher |
 | 로컬 전용 오류 | `LOCAL_SNAPSHOT_EXISTS`, `ALREADY_SETTLED` | 없음 |
 
-T-02의 `items`, T-05의 `lines`, T-08의 `records`, T-22의 `targets`는 명세에 세부 필드가 없다. 더미의 필드는 확정된 계약이 아니다.
+도구 명세에는 아래 배열의 세부 필드가 없다. 사용자 API에 비슷한 구조가 있지만 이름이 다르므로, 더미의 필드를 확정된 계약으로 보지 않는다.
+
+| 도구 | 더미 | 비슷한 사용자 API |
+| --- | --- | --- |
+| T-02 `items` | `itemName`, `unit` | U-002 `standardName`, `orderUnit` |
+| T-05 `lines` | `itemCode` | U-021 `erpItemCode` |
+| T-08 `records` | `orderedAt`, `vendorId` | U-042 `date`, `itemName`, `appliedAt`. `vendorId` 없음 |
+| T-22 `targets`, `excluded` | 이름 같음 | U-095. `leadTimeDays`도 있음 |
 
 ## 제품 연결과 협업
 

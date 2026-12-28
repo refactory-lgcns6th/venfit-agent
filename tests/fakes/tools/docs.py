@@ -12,11 +12,18 @@ from .seed import FIXTURES
 GUIDE = """에이전트 개발용 목업입니다. 데이터는 모두 합성이며 실제 ERP, 메일, 웹에 연결하지 않습니다.
 
 **실행 방법**
-1. 도구를 펼쳐 **인증값**을 확인하고 **Authorize**에 넣습니다. `Bearer`는 빼고 넣습니다.
+1. 아래 표에서 도구에 맞는 인증값을 찾아 **Authorize**에 넣습니다. `Bearer`는 빼고 넣습니다.
 2. **먼저 호출**에 적힌 도구가 있으면 순서대로 실행합니다.
 3. **Try it out → Execute**를 누릅니다. 예시값은 처음 설치한 데이터 기준입니다.
 
 저장 도구를 쓰면 데이터가 바뀝니다. 서버를 끄고 `python scripts/local.py reset`을 실행하면 처음으로 돌아갑니다.
+
+**인증값**
+
+{tokens}
+
+다른 값으로 바꿀 때는 **Authorize → Logout**을 누른 뒤 새로 넣습니다.
+마지막 열의 도구를 부를 때는 `X-Agent-Id`도 같은 에이전트로 바꿉니다.
 
 **읽는 방법**
 - 경로, 요청, 오류 코드는 API 명세 v0.6을 따릅니다. **목업 전용**이라고 적힌 것은 실제 백엔드에 없습니다.
@@ -36,6 +43,7 @@ STEPS = {
 }
 
 CODE_CALLERS = {"event": "이벤트 처리기", "erp": "ERP 전송 준비 워크플로", "harness": "하네스"}
+NAMES = {k: role.name for k, role in AGENTS.items()} | CODE_CALLERS
 
 # Every tool can return these. The rest are listed per tool.
 COMMON = {
@@ -110,7 +118,7 @@ TOOLS = {
         "구매요청 진행 상태",
         "품목행별 진행 단계를 돌려줌. `erpPrNo`나 `itemName`으로 찾은 구매요청이 여러 건이거나 "
         "경로의 구매요청과 다르면 `status` 대신 `candidates`만 돌려줌. 임의로 하나를 고르지 않고 "
-        "사용자에게 되물어야 함.",
+        "사용자에게 되물어야 함. 맞는 구매요청이 없으면 `candidates`가 빈 배열임.",
         query=("erpPrNo", "itemName"),
     ),
     "T-08_transactions": Tool(
@@ -127,9 +135,10 @@ TOOLS = {
         LOOKUP,
         "vendor.meta.get",
         "업체의 확인된 정보와 근거",
-        "인증 같은 업체 정보를 유효기간, 근거와 함께 돌려줌. 유효기간이 지난 값은 빠짐. "
+        "인증 같은 업체 정보를 유효기간, 근거와 함께 돌려줌. 유효기간이 지났거나 없는 값은 빠짐. "
         "모델이나 사업장에 한정된 값은 `productModelRef`, `siteRef`까지 같아야 나옴. "
         "메타데이터 에이전트는 T-10으로 지정된 업체와 항목만 조회할 수 있음.",
+        {"VALIDATION_FAILED": "`metaCodes`가 없거나 비어 있음"},
     ),
     "T-23_sessions": Tool(
         LOOKUP,
@@ -162,6 +171,8 @@ TOOLS = {
         "부른 뒤에는 받은 `llmUsageId`와 실제 사용량으로 정산함. 비용을 모르면 0이 아니라 "
         "`null`을 보냄. 그러면 예상 비용으로 계산함.",
         {
+            "ACTION_NOT_ALLOWED": COMMON["ACTION_NOT_ALLOWED"]
+            + ". 다른 실행의 `llmUsageId`로 정산할 때도 같음",
             "ALREADY_SETTLED": "**목업 전용**. 이미 정산한 `llmUsageId`임",
             "USAGE_LIMIT_REACHED": "예약하면 구매요청의 한도를 넘음",
             "VALIDATION_FAILED": INVALID,
@@ -192,7 +203,8 @@ TOOLS = {
         "주문 단위 환산",
         "요청 수량을 ERP 주문 단위로 바꾼 미리보기. 저장하지 않음.",
         {
-            "CONVERSION_UNKNOWN": "환산할 근거가 없음. 포장당 수량 등을 요청자에게 되물음",
+            "CONVERSION_UNKNOWN": "요청 단위가 ERP 주문 단위와 다르거나, `itemCode`가 품목행의 품목과 "
+            "다름. 품목 코드가 아직 없는 행도 같음",
             "VALIDATION_FAILED": INVALID,
         },
     ),
@@ -204,6 +216,8 @@ TOOLS = {
         "저장할 때마다 `versionNo`가 1 늘어나므로 다음 호출에는 응답으로 받은 값을 "
         "`versionNo`와 `If-Match`에 넣음.",
         {
+            "NOT_FOUND": COMMON["NOT_FOUND"]
+            + ". `purchaseRequestLineId`와 `lineNo`가 서로 다른 행일 때도 같음",
             "VERSION_MISMATCH": "`versionNo`나 `If-Match`가 현재 초안과 다르거나, "
             "이미 확인된 품목명·단위를 바꾸려 함",
             "VALIDATION_FAILED": f"{INVALID}. `lineNo`가 겹칠 때도 같음",
@@ -222,7 +236,8 @@ TOOLS = {
         "vendors.candidates",
         "업체 후보 검색",
         "품목을 다루는 업체를 모두 돌려줌. 휴업·폐업 업체도 빼지 않으므로 적격성은 T-13에서 판정함. "
-        "`terms`를 쓰면 1024차원 임베딩이 필요함. 예시는 `terms`를 비우고 `category`로 찾음.",
+        "`terms`를 쓰면 1024차원 임베딩이 필요함. "
+        "**목업 전용**으로 `terms`를 비우면 `category`로 찾으며, 예시가 이 방식임.",
         {
             "EMBEDDING_MODEL_MISMATCH": "임베딩 모델이 다르거나 1024차원이 아님",
             "VALIDATION_FAILED": INVALID,
@@ -245,7 +260,8 @@ TOOLS = {
         RECOMMEND,
         "web.search",
         "공개 웹 검색",
-        "T-10으로 지정된 업체의 합성 자료에서만 찾음. 실제 웹에 접속하지 않음.",
+        "T-10으로 지정된 업체의 합성 자료에서만 찾음. 실제 웹에 접속하지 않음. "
+        "목업은 검색어 전체가 자료에 그대로 있어야 찾음.",
         {"VALIDATION_FAILED": INVALID},
         after=("T-10_collect",),
     ),
@@ -263,7 +279,8 @@ TOOLS = {
         "observation.save",
         "수집한 근거 저장",
         "찾았으면 `FOUND`와 값, 출처, 발췌를 보내고, 못 찾았으면 `UNRESOLVED`와 "
-        "`unresolvedReason`을 보냄. 발췌는 원문에 그대로 있어야 함.",
+        "`unresolvedReason`을 보냄. 발췌는 원문에 그대로 있어야 함. 목업에서는 `validUntil`이 "
+        "없어도 저장되지만, T-09에 나오지 않고 T-13의 근거로도 쓸 수 없음.",
         {
             "EVIDENCE_REQUIRED": "`FOUND`인데 값, 출처, 발췌가 없거나 원문과 다름",
             "VALIDATION_FAILED": f"{INVALID}. `UNRESOLVED`인데 사유가 없을 때도 같음",
@@ -279,7 +296,7 @@ TOOLS = {
         {
             "LOCAL_SNAPSHOT_EXISTS": "**목업 전용**. 이미 평가를 저장한 업체이거나 지난 추천임. "
             "다시 저장하는 방식은 백엔드와 정하지 않음",
-            "EVIDENCE_REQUIRED": "근거 ID가 없거나, 유효하지 않거나, 적용 범위가 다름",
+            "EVIDENCE_REQUIRED": "근거 ID가 없거나, 유효기간이 지났거나 없거나, 적용 범위가 다름",
             "VALIDATION_FAILED": f"{INVALID}. 사업자번호나 영업 상태가 업체 정보와 다르거나, "
             "추천할 수 없는 업체를 추천할 때도 같음",
         },
@@ -378,7 +395,8 @@ TOOLS = {
         "금액이나 납기가 빠져도 저장되며, 이때는 담당자가 조건을 채워야 함.",
         {
             "SUPERSEDED": STALE,
-            "EVIDENCE_REQUIRED": "`basis`가 비었거나 T-29의 결과와 다름",
+            "EVIDENCE_REQUIRED": "`basis`에 T-29의 결과와 다른 항목이 있거나, "
+            "금액이나 납기를 넣고 `basis`를 비움",
             "VALIDATION_FAILED": INVALID,
         },
         after=("T-17_compare",),
@@ -410,11 +428,12 @@ TOOLS = {
         TRANSFER,
         "final-review.prepare",
         "최종 검토판 저장",
-        "순위는 코드가 정하고 에이전트는 설명만 보냄. 설명에 쓴 금액과 날짜는 비교표와 같아야 함.",
+        "순위는 코드가 정하고 에이전트는 설명만 보냄. 목업에서는 설명에 그 업체의 최종 금액, 단가, "
+        "예상 입고일만 숫자로 쓸 수 있음. 순위, 수량, 인증 번호 같은 다른 숫자는 거절함.",
         {
             "SUPERSEDED": STALE,
             "EVIDENCE_REQUIRED": "근거 ID가 없거나 그 업체의 견적이 아님",
-            "VALIDATION_FAILED": f"{INVALID}. 설명의 숫자나 날짜가 비교표와 다를 때도 같음",
+            "VALIDATION_FAILED": f"{INVALID}. 설명에 허용하지 않는 숫자나 날짜가 있을 때도 같음",
         },
         after=("T-17_compare",),
     ),
@@ -439,7 +458,7 @@ HEADERS = {
 SCENARIOS = ["partial", "complete", "empty", "revoked", "unavailable", "graph-offline"]
 SCENARIO = (
     "**목업 전용**. 상황 재현. `partial`(기본)·`complete`·`empty`는 T-06의 응답을 바꾸고, "
-    "`graph-offline`은 T-25의 검증 보류를 만듦. `revoked`(권한 철회, 404)와 "
+    "`graph-offline`은 T-25에만 쓰며 검증 보류를 만듦. `revoked`(권한 철회, 404)와 "
     "`unavailable`(503)은 모든 도구에 적용됨"
 )
 
@@ -457,10 +476,18 @@ def error(code):
     }
 
 
+# Keyed by field name, so the shared field descriptions would be wrong inside them.
+MAPS = {"fieldStatus", "sourceLocations"}
+
+
+def keyed():
+    return {"type": "object", "additionalProperties": {"type": "string"}}
+
+
 def shape(value, owner):
     """Field names and types of one example, with the shared descriptions."""
     if isinstance(value, dict):
-        fields = {k: shape(v, owner) for k, v in value.items()}
+        fields = {k: keyed() if k in MAPS else shape(v, owner) for k, v in value.items()}
         describe_fields(fields, owner)
         return {"type": "object", "properties": fields}
     if isinstance(value, list):
@@ -475,8 +502,26 @@ def describe_fields(properties, owner):
             node["description"] = text
 
 
+def token_table():
+    rows = [
+        "| 넣을 값 | 에이전트 | 예시 그대로 실행 | 그 밖에 호출 가능 |",
+        "| --- | --- | --- | --- |",
+    ]
+    for agent, title in NAMES.items():
+        example, other = [], []
+        for key in TOOLS:
+            number, _, operation = key.partition("_")
+            method = "GET" if operation == "latest_comparison" else "POST"
+            if agent in callers(number, method):
+                label = f"{number}({method})" if number == "T-17" else number
+                (example if EXAMPLES[key]["agent"] == agent else other).append(label)
+        cells = [", ".join(sorted(tools)) or "-" for tools in (example, other)]
+        rows.append(f"| `local-only-{agent}` | {title} | {cells[0]} | {cells[1]} |")
+    return "\n".join(rows)
+
+
 def describe(schema):
-    schema["info"]["description"] = GUIDE
+    schema["info"]["description"] = GUIDE.format(tokens=token_table())
     schema["tags"] = [dict(name=name, description=text) for name, text in STEPS.items()]
     parts = schema["components"]
     parts["securitySchemes"] = {
@@ -502,7 +547,6 @@ def describe_tool(op, method):
     number = key.split("_")[0]
     example = EXAMPLES[key]
     allowed = callers(number, method)
-    names = {**{k: role.name for k, role in AGENTS.items()}, **CODE_CALLERS}
     op["tags"] = [tool.step]
     op["summary"] = f"{number} {tool.name} · {tool.title}"
     op["security"] = [{"agentToken": []}]
@@ -510,7 +554,7 @@ def describe_tool(op, method):
         tool.use,
         "",
         "- **호출할 수 있는 에이전트**: "
-        + ", ".join(f"{names[k]}(`{k}`)" for k in names if k in allowed),
+        + ", ".join(f"{NAMES[k]}(`{k}`)" for k in NAMES if k in allowed),
         f"- **예시의 인증값**: `local-only-{example['agent']}`",
     ]
     if tool.after:
@@ -530,7 +574,7 @@ def describe_tool(op, method):
     for name, text in HEADERS.items():
         node = {"type": "string"}
         if name == "X-Agent-Id":
-            node["enum"] = [k for k in names if k in allowed]
+            node["enum"] = [k for k in NAMES if k in allowed]
         params.append(
             dict({"in": "header"}, name=name, required=True, description=text, schema=node)
         )

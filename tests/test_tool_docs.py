@@ -1,19 +1,16 @@
 """Swagger must be enough to call every tool. Each documented example is really sent."""
 
+import inspect
 import json
 import re
-from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+from .fakes.tools import budget, purchasing, quotes, vendors
 from .fakes.tools.docs import TOOLS
 from .fakes.tools.server import create_app
 
-SOURCES = "".join(
-    (Path(__file__).parent / "fakes" / "tools" / name).read_text(encoding="utf-8")
-    for name in ("budget.py", "core.py", "purchasing.py", "quotes.py", "vendors.py")
-)
 UUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
 
 
@@ -89,11 +86,39 @@ def test_every_field_is_described(schema, operations):
     assert not gaps
 
 
-def test_docs_cover_codes_and_queries_in_source(operations):
-    documented = json.dumps([op for _, _, op in operations.values()], ensure_ascii=False)
-    assert all(code in documented for code in re.findall(r'fail\(\d+, "([A-Z_]+)"\)', SOURCES))
-    queries = {p["name"] for _, _, op in operations.values() for p in op["parameters"]}
-    assert set(re.findall(r'(?:\bq|query_params)\.get\("(\w+)"[,)]', SOURCES)) <= queries
+def source(function, seen):
+    """Source of a route and of every local tool function it calls."""
+    if function in seen:
+        return ""
+    seen.add(function)
+    text = inspect.getsource(function)
+    module = inspect.getmodule(function)
+    called = [getattr(module, name, None) for name in re.findall(r"\b(\w+)\(", text)]
+    return text + "".join(
+        source(f, seen)
+        for f in called
+        if inspect.isfunction(f) and f.__module__.startswith(module.__package__)
+    )
+
+
+def test_each_tool_documents_its_own_codes_and_queries(operations):
+    routes = [r for m in (budget, purchasing, quotes, vendors) for r in m.router.routes]
+    assert len(routes) == len(operations)
+    for route in routes:
+        name = f"{route.name}_{route.endpoint.__name__}"
+        op = operations[name][2]
+        text = source(route.endpoint, set())
+        for status, code in re.findall(r'fail\((\d+), "([A-Z_]+)"\)', text):
+            assert f"`{code}`" in op["responses"].get(status, {}).get("description", ""), (
+                name,
+                code,
+            )
+        query = {p["name"]: p.get("required") for p in op["parameters"] if p["in"] == "query"}
+        assert set(re.findall(r'(?:\bq|query_params)\.get\("(\w+)"[,)]', text)) <= query.keys(), (
+            name
+        )
+        if "requestBody" in op or any(query.values()):
+            assert "422" in op["responses"], name
 
 
 @pytest.mark.parametrize("name", TOOLS)
