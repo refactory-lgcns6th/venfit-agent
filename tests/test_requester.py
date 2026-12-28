@@ -328,7 +328,7 @@ def turn(intents, reply=None, has_draft=False, lookup=grant_test_tools):
         seen.append((prompt.splitlines()[0], prompt, messages[1].text))
         if reply:
             return reply(messages)
-        status = "상태를 묻는" in prompt and messages[-1].type != "tool"
+        status = "지난 요청과 대화" in prompt and messages[-1].type != "tool"
         return LOOKUP if status else AIMessage(content="답변")
 
     harness = ExecutionHarness(
@@ -355,7 +355,7 @@ def test_mixed_message_is_handled_part_by_part_with_intake_last():
 
 def test_each_part_is_told_only_its_own_share():
     _, seen = turn(["GENERAL", "STATUS", "NEW_REQUEST"])
-    shares = ["용어, 규격, 절차", "상태를 묻는", "상태를 묻는", "새로 사 달라는"]
+    shares = ["용어, 규격, 절차", "지난 요청과 대화", "지난 요청과 대화", "새로 사 달라는"]
     for (_, prompt, _), mine in zip(seen, shares, strict=True):
         assert [share for share in dict.fromkeys(shares) if share in prompt] == [mine]
 
@@ -388,24 +388,32 @@ def test_one_failed_part_does_not_drop_the_others():
         ("STOPPED", "PERMISSION_DENIED", None),
     ]
 
+    # 조회하지 않은 상태 답변은 버리지만, 뒤의 요청 접수는 이어서 처리한다.
+    results, _ = turn(["STATUS", "NEW_REQUEST"], lambda _: AIMessage(content="답변"))
+    assert [(r.reason, r.answer) for r in results] == [("LOOKUP_REQUIRED", None), (None, "답변")]
 
-@pytest.mark.parametrize("purchase", ["NEW_REQUEST", "DRAFT_UPDATE"])
-def test_goods_mixed_with_out_of_scope_work_wait_for_consent(purchase):
-    results, seen = turn([purchase, "OUT_OF_SCOPE"], has_draft=True)
+
+@pytest.mark.parametrize(
+    ("purchase", "has_draft"),
+    [("NEW_REQUEST", False), ("NEW_REQUEST", True), ("DRAFT_UPDATE", True)],
+)
+def test_goods_mixed_with_out_of_scope_work_wait_for_consent(purchase, has_draft):
+    results, seen = turn([purchase, "OUT_OF_SCOPE"], has_draft=has_draft)
     assert [(r.status, r.reason) for r in results] == [
         ("DONE", None),
         ("DONE", "SCOPE_CONSENT_REQUIRED"),
     ]
-    assert "아직 접수하지 않았습니다" in results[1].answer
+    assert "아직 처리하지 않았습니다" in results[1].answer
     assert [role for role, _, _ in seen] == [AGENTS["requester"].name]
 
 
-def test_draft_update_without_a_draft_is_asked_back_without_the_model():
+@pytest.mark.parametrize("other", ["GENERAL", "OUT_OF_SCOPE"])
+def test_draft_update_without_a_draft_is_asked_back_without_the_model(other):
     results, seen = turn(["DRAFT_UPDATE"])
     assert [(r.status, r.reason) for r in results] == [("DONE", "DRAFT_NOT_FOUND")]
     assert "작성 중인 초안이 없습니다" in results[0].answer and seen == []
 
-    results, seen = turn(["DRAFT_UPDATE", "GENERAL"])
+    results, seen = turn(["DRAFT_UPDATE", other])
     assert [r.reason for r in results] == [None, "DRAFT_NOT_FOUND"] and len(seen) == 1
 
 
@@ -413,3 +421,6 @@ def test_draft_update_without_a_draft_joins_the_new_request():
     results, seen = turn(["NEW_REQUEST", "DRAFT_UPDATE"])
     assert [(r.reason, r.path) for r in results] == [(None, ("requester", "intake"))]
     assert len(seen) == 1
+
+    _, seen = turn(["NEW_REQUEST", "DRAFT_UPDATE", "GENERAL"])
+    assert "새로 사 달라는" in seen[-1][1] and "초안을 고치거나" in seen[-1][1]
