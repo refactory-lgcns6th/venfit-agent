@@ -11,7 +11,7 @@ export type LabSettings = {
 
 const modelName = { mock: '모의 모델', anthropic: 'Anthropic · 유료' }
 const paidNotice = anthropicPreapproved
-  ? '질문과 이전 대화가 Anthropic에 바로 전송돼요. 합성 데이터만 입력해 주세요.'
+  ? '질문과 이전 대화, 견적요청 메일의 품목명과 업체 이름이 Anthropic에 바로 전송돼요. 합성 데이터만 입력해 주세요.'
   : '유료 요청마다 전송 전에 확인해요. 합성 데이터만 입력해 주세요.'
 const phoenixState = { sent: '전송함', missing: '추적 누락', disabled: '사용 안 함' }
 

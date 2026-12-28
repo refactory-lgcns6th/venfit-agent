@@ -361,6 +361,152 @@ def test_sample_restores_mail_per_vendor_and_rejects_duplicates(api, monkeypatch
     assert post(api, url + "/reset").json()["targets"] == []
 
 
+def rfq_sample(api):
+    url = new(api)
+    ask(api, url, "견적 요청 준비해줘")
+    fork = post(api, url + "/sample").json()
+    return SESSIONS + "/" + fork["id"], fork["messages"][-1]["cards"][0]["id"]
+
+
+def select(api, url, card, *codes, **fields):
+    payload = {"selected": codes}
+    return post(api, url + "/act", cardId=card, action="rfq", payload=payload, **fields)
+
+
+def last_mails(api, url):
+    message = api.get(url).json()["messages"][-1]
+    return {c["code"]: c for c in message["cards"]}, message["text"]
+
+
+def test_rfq_button_writes_the_sample_values_into_each_draft(api):
+    url, card = rfq_sample(api)
+    assert select(api, url, card, "vendor-1", "vendor-2").is_success
+    mails, _ = last_mails(api, url)
+    assert list(mails) == ["vendor-1", "vendor-2"]
+    for code, name in (("vendor-1", "가온정밀"), ("vendor-2", "나래기공")):
+        assert mails[code]["subject"] == "밸브 견적 요청드립니다"
+        assert name in mails[code]["body"]
+        for row in (
+            "- 품목: 밸브",
+            "- 품목코드: ITEM-001",
+            "SUS304 DN25",
+            "- 수량: 10 EA",
+            "- 희망 입고일: 2027-01-25",
+            "- 회신 기한: 2027-01-08 18:00 (한국 시간)",
+        ):
+            assert row in mails[code]["body"]
+
+
+def test_failed_draft_keeps_the_others_and_can_be_written_again(api, monkeypatch):
+    url, card = rfq_sample(api)
+    good = local_chat.mock_mail
+
+    def broken(messages):
+        return AIMessage(content="{}") if "나래기공" in messages[-1].text else good(messages)
+
+    monkeypatch.setattr(local_chat, "mock_mail", broken)
+    assert select(api, url, card, "vendor-1", "vendor-2").is_success
+    mails, text = last_mails(api, url)
+    assert list(mails) == ["vendor-1"] and "나래기공" in text
+    monkeypatch.setattr(local_chat, "mock_mail", good)
+    assert select(api, url, card, "vendor-1", "vendor-2").is_success
+    assert list(last_mails(api, url)[0]) == ["vendor-2"]
+
+
+def test_refused_or_repeated_selection_never_reaches_the_model(api, monkeypatch):
+    url, card = rfq_sample(api)
+    monkeypatch.setattr(local_chat, "mock_mail", lambda _: pytest.fail("model"))
+    monkeypatch.setattr(local_chat, "paid_model", lambda: pytest.fail("paid"))
+    assert select(api, url, card, "missing").status_code == 409
+    assert select(api, url, card, "vendor-1", mode="anthropic").status_code == 400
+    calls = []
+
+    async def draft(session, vendors, mode):
+        calls.append(list(vendors))
+        await asyncio.sleep(0.05)
+        return dict.fromkeys(vendors, "MODEL_ERROR")
+
+    monkeypatch.setattr(local_chat, "draft_rfq", draft)
+    body = dict(revision=0, cardId=card, action="rfq", payload={"selected": ["vendor-1"]})
+
+    async def twice():
+        transport = httpx.ASGITransport(app=local_chat.app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url=URL, headers={"Origin": URL, **BUYER}
+        ) as client:
+            return await asyncio.gather(*(client.post(url + "/act", json=body) for _ in "12"))
+
+    assert sorted(r.status_code for r in asyncio.run(twice())) == [200, 409]
+    assert calls == [["vendor-1"]]
+
+
+def test_stopping_cancels_the_model_and_keeps_the_saved_chat(api, monkeypatch):
+    url, card = rfq_sample(api)
+    states = []
+    body = dict(revision=0, cardId=card, action="rfq", payload={"selected": ["vendor-1"]})
+
+    async def stop():
+        started = asyncio.Event()
+
+        async def draft(*args):
+            started.set()
+            try:
+                await asyncio.sleep(5)
+                states.append("finished")
+            except asyncio.CancelledError:
+                states.append("cancelled")
+                raise
+
+        monkeypatch.setattr(local_chat, "draft_rfq", draft)
+        incoming = [{"type": "http.request", "body": json.dumps(body).encode()}]
+
+        async def receive():
+            if incoming:
+                return incoming.pop()
+            await started.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(_):
+            pass
+
+        headers = {"Host": URL[7:], "Origin": URL, "Content-Type": "application/json", **BUYER}
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": url + "/act",
+            "query_string": b"",
+            "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()],
+        }
+        await local_chat.app(scope, receive, send)
+
+    original = local_chat.draft_rfq
+    asyncio.run(stop())
+    monkeypatch.setattr(local_chat, "draft_rfq", original)
+    assert states == ["cancelled"] and api.get(url).json()["revision"] == 0
+    assert select(api, url, card, "vendor-1").is_success
+    assert len(last_mails(api, url)[0]) == 1
+
+
+def test_confirmed_paid_draft_sends_only_the_item_and_the_vendor(api, monkeypatch, tmp_path):
+    url, card = rfq_sample(api)
+    seen = []
+
+    def respond(messages):
+        seen.append(json.loads(messages[-1].text))
+        return local_chat.mock_mail(messages)
+
+    paid(monkeypatch, tmp_path, respond, calls=2)
+    fields = dict(mode="anthropic", confirmed=True)
+    assert select(api, url, card, "vendor-1", "vendor-2", **fields).is_success
+    assert len(last_mails(api, url)[0]) == 2
+    assert sorted(seen, key=str) == [
+        {"품목명": "밸브", "업체 이름": name} for name in ("가온정밀", "나래기공")
+    ]
+
+
 def test_access_revoked_on_restoration_and_late_answer_cannot_undo_reset(api, monkeypatch):
     url = new(api)
     ask(api, url, "견적 요청 준비해줘")
@@ -434,6 +580,21 @@ def test_metadata_has_one_live_reservation(api):
     assert [e["state"] for e in events if e.get("name") == "T-10"] == ["start", "end"]
 
 
+def paid(monkeypatch, tmp_path, respond, calls):
+    monkeypatch.setattr(local_chat, "load_dotenv", lambda *_: None)
+    monkeypatch.setattr(local_chat, "local_anthropic_model", lambda: FixedChatModel(reply=respond))
+    monkeypatch.setattr(metered, "LEDGER", tmp_path / "paid.sqlite")
+    monkeypatch.setenv("LLM_MODEL_DEFAULT", "fake")
+    for name, value in {
+        "MAX_CALLS": str(calls),
+        "MAX_TOKENS": "100000",
+        "MAX_USD": "1",
+        "INPUT_USD_PER_M": "1",
+        "OUTPUT_USD_PER_M": "5",
+    }.items():
+        monkeypatch.setenv("VENFIT_" + name, value)
+
+
 def test_only_confirmed_turn_passes_its_own_history_to_metered_model(
     api, exported, monkeypatch, tmp_path
 ):
@@ -450,18 +611,7 @@ def test_only_confirmed_turn_passes_its_own_history_to_metered_model(
             usage_metadata={"input_tokens": 5, "output_tokens": 2, "total_tokens": 7},
         )
 
-    monkeypatch.setattr(local_chat, "load_dotenv", lambda *_: None)
-    monkeypatch.setattr(local_chat, "local_anthropic_model", lambda: FixedChatModel(reply=respond))
-    monkeypatch.setattr(metered, "LEDGER", tmp_path / "paid.sqlite")
-    monkeypatch.setenv("LLM_MODEL_DEFAULT", "fake")
-    for name, value in {
-        "MAX_CALLS": "1",
-        "MAX_TOKENS": "100000",
-        "MAX_USD": "1",
-        "INPUT_USD_PER_M": "1",
-        "OUTPUT_USD_PER_M": "5",
-    }.items():
-        monkeypatch.setenv("VENFIT_" + name, value)
+    paid(monkeypatch, tmp_path, respond, calls=1)
     r = post(api, first + "/messages", text="후속 질문", mode="anthropic", confirmed=True)
     assert r.is_success and len(seen) == 1
     assert [text for kind, text in seen[0] if kind == "human"] == ["앞선 합성 질문", "후속 질문"]

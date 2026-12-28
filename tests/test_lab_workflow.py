@@ -4,7 +4,7 @@ from copy import deepcopy
 
 import pytest
 
-from .fakes.lab_workflow import act, reply, respond, start
+from .fakes.lab_workflow import act, fill, reply, respond, start, unwritten
 
 
 def sample(role="buyer", text=None):
@@ -39,7 +39,22 @@ def drafts():
     vendors = cards(s, "vendors")[0]
     codes = [row["code"] for row in vendors["rows"]]
     click(s, vendors, "rfq", selected=codes)
+    fill(s, {code: {"subject": "견적 요청", "body": "본문"} for code in codes})
     return s, cards(s, "mail")
+
+
+def test_vendor_without_a_draft_can_be_selected_again():
+    s = sample()
+    vendors = cards(s, "vendors")[0]
+    a, b = (row["code"] for row in vendors["rows"])
+    click(s, vendors, "rfq", selected=[a, b])
+    assert [c["code"] for c in unwritten(s)] == [a, b]
+    fill(s, {a: {"subject": "제목", "body": "본문"}, b: "MAIL_CHECK_FAILED"})
+    assert [(c["code"], c["body"]) for c in cards(s, "mail")] == [(a, "본문")]
+    assert "나래기공" in s["messages"][-1]["text"] and not unwritten(s)
+    assert "MAIL_CHECK_FAILED" in s["messages"][-1]["text"]
+    click(s, vendors, "rfq", selected=[a, b])
+    assert [c["code"] for c in unwritten(s)] == [b]
 
 
 def test_only_the_address_of_the_selected_vendor_can_be_approved():
