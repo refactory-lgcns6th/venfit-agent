@@ -7,20 +7,10 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from ..harness.state import RunContext
+from ..harness.state import RunContext, ToolError
 
 # T-25 reports verification=PENDING only after the backend's own 10-second query limit.
 TIMEOUT = 15.0
-
-
-class ToolError(Exception):
-    """Backend failure. Callers branch on code because one HTTP status covers several cases."""
-
-    def __init__(self, status, code=None, trace_id=None):
-        super().__init__(f"{status} {code}")
-        self.status = status
-        self.code = code
-        self.trace_id = trace_id
 
 
 async def send(url, method, path, headers, *, transport=None, payload=None, params=None):

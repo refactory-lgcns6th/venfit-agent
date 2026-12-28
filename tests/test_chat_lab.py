@@ -7,6 +7,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
+from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 
 from venfit_agent.main import app as product
 
@@ -14,6 +15,7 @@ from . import local_chat
 from .fakes import lab, lab_store, metered
 from .fakes.chat import FixedChatModel
 from .fakes.http_tools import HttpTools
+from .fakes.phoenix import Phoenix
 from .fakes.tools.server import create_app
 
 URL = "http://127.0.0.1:8010"
@@ -70,7 +72,8 @@ def test_local_only_and_account_isolation(api):
     assert post(api, url + "/sample").status_code == 409
 
 
-def test_live_briefing_and_trace(api):
+def test_live_briefing_and_trace(api, monkeypatch):
+    monkeypatch.setattr(local_chat, "collect_content", lambda: pytest.fail("Phoenix is off"))
     url = new(api)
     events = ask(api, url, "오늘 할 일 보여줘")
     progress = [e for e in events if e["type"] == "progress" and e["kind"] == "tool"]
@@ -431,7 +434,9 @@ def test_metadata_has_one_live_reservation(api):
     assert [e["state"] for e in events if e.get("name") == "T-10"] == ["start", "end"]
 
 
-def test_only_confirmed_turn_passes_its_own_history_to_metered_model(api, monkeypatch, tmp_path):
+def test_only_confirmed_turn_passes_its_own_history_to_metered_model(
+    api, exported, monkeypatch, tmp_path
+):
     first = new(api)
     ask(api, first, "앞선 합성 질문")
     other = new(api)
@@ -463,5 +468,160 @@ def test_only_confirmed_turn_passes_its_own_history_to_metered_model(api, monkey
     assert any(kind == "ai" for kind, text in seen[0]) and "별개 대화" not in str(seen)
     result = api.get(first).json()["messages"][-1]
     assert result["lab"]["inputTokens"] == 5 and result["lab"]["outputTokens"] == 2
+    [call] = result["lab"]["calls"]
+    assert call["model_id"] == "fake"
+    assert call["cost_usd"] == result["lab"]["costUsd"] == pytest.approx(0.000015)
+    root, _, model = decoded(exported[-1])
+    assert root["metadata"]["costUsd"] == call["cost_usd"] and "cost" not in str(model)
+    sent = [(m["role"], m["content"]) for m in model["input.value"]]
+    assert sent == seen[0]
+    # Phoenix sums tokens over the trace, so only the model span reports them.
+    assert model["llm.token_count.prompt"] == 5 and "llm.token_count.prompt" not in root
     assert post(api, first + "/messages", text="다음", mode="anthropic").status_code == 400
     assert len(seen) == 1
+
+
+def decoded(request):
+    """Unwrap JSON values too, because escaped Korean would hide content from a text search."""
+    spans = []
+    for span in request.resource_spans[0].scope_spans[0].spans:
+        values = {}
+        for a in span.attributes:
+            kind = a.value.WhichOneof("value")
+            values[a.key] = getattr(a.value, kind)
+        for key in ("input", "output"):
+            if values.get(key + ".mime_type") == "application/json":
+                values[key + ".value"] = json.loads(values[key + ".value"])
+        if "metadata" in values:
+            values["metadata"] = json.loads(values["metadata"])
+        spans.append(
+            dict(
+                id=span.span_id.hex(),
+                trace=span.trace_id.hex(),
+                parent=span.parent_span_id.hex(),
+                name=span.name,
+                ok=span.status.code == span.status.STATUS_CODE_OK,
+                message=span.status.message,
+                **values,
+            )
+        )
+    return spans
+
+
+@pytest.fixture
+def exported(api, monkeypatch):
+    requests = []
+
+    def capture(req):
+        requests.append(ExportTraceServiceRequest.FromString(req.content))
+        return httpx.Response(200)
+
+    px = Phoenix(transport=httpx.MockTransport(capture))
+    monkeypatch.setattr(local_chat, "local_phoenix", lambda: px)
+    return requests
+
+
+def last_run(api, url):
+    return api.get(url).json()["messages"][-1]["lab"]
+
+
+def test_screen_and_phoenix_share_ids_parents_and_order(api, exported):
+    url = new(api)
+    ask(api, url, "10번 품목 업체 추천해줘")
+    ask(api, url, "안녕하세요")
+    assert len(exported) == 2
+    spans, later = map(decoded, exported)
+    root, *children = spans
+    log = api.get(url).json()["messages"][1]["lab"]
+
+    assert (root["name"], root["parent"]) == ("채팅 · LINE_TASK", "")
+    assert {s["trace"] for s in spans} == {log["traceId"]} != {later[0]["trace"]}
+    assert {s["session.id"] for s in (*spans, *later)} == {url.split("/")[-1]}
+    assert root["input.value"] == "10번 품목 업체 추천해줘"
+    assert root["output.value"] == api.get(url).json()["messages"][1]["text"].split("\n")[0]
+    assert root["metadata"]["intent"] == log["intent"] == "LINE_TASK"
+    assert root["metadata"]["allowedTools"] == log["allowedTools"] == []
+
+    shown = [(s["span_id"], root["id"], s["label"]) for s in log["steps"]]
+    shown += [(c["span_id"], c["parent_id"], c["label"]) for c in log["calls"]]
+    assert [(s["id"], s["parent"], s["name"]) for s in children] == shown
+    tree = [
+        (step["label"], [c["label"] for c in log["calls"] if c["parent_id"] == step["span_id"]])
+        for step in log["steps"]
+    ]
+    assert tree == [
+        ("구매 담당자 오케스트레이터", ["모델"]),
+        ("업체 추천 에이전트", ["모델", "T-10 업체 근거 수집 예약"]),
+        ("메타데이터 에이전트", ["모델"]),
+        ("업체 추천 에이전트", ["모델"]),
+    ]
+    assert all({"input.value", "output.value"} <= s.keys() for s in spans)
+    agent = next(s for s in children if s["name"] == "업체 추천 에이전트")
+    assert agent["output.value"] == {"delegate_to": "metadata"}
+    model = next(s for s in children if s["parent"] == agent["id"])
+    assert model["openinference.span.kind"] == "LLM" and model["llm.model_name"] == "fixed"
+    assert [m["role"] for m in model["input.value"]] == ["system", "human"]
+    reservation = next(s for s in children if s["name"].startswith("T-10"))
+    assert reservation["output.value"]["targets"] == {"vendor-1": ["QUALITY_CERT"]}
+    assert reservation["tool.name"] == "T-10"
+
+
+def test_failed_and_blocked_runs_export_codes_without_credentials(api, exported):
+    url = new(api)
+    ask(api, url, "오늘 할 일 보여줘")
+    done = last_run(api, url)
+    local_chat.local_tools().scenario = "unavailable"
+    ask(api, url, "오늘 할 일 보여줘")
+    failed = last_run(api, url)
+    ask(api, url, "견적 메일 보내줘")
+    blocked = last_run(api, url)
+    ok, error, stop = map(decoded, exported)
+
+    assert done["allowedTools"] == ["T-06"] and done["calls"][1]["http_status"] is None
+    lookup = next(s for s in ok if s["name"] == "T-06 오늘 할 일 조회")
+    assert lookup["output.value"]["groups"] and all(s["ok"] and not s["message"] for s in ok)
+
+    call = failed["calls"][-1]
+    assert (call["status"], call["http_status"], call["error_code"]) == (
+        "ERROR",
+        503,
+        "POLICY_UNAVAILABLE",
+    )
+    assert error[-1]["id"] == call["span_id"]
+    assert error[-1]["message"] == "503 POLICY_UNAVAILABLE"
+    assert error[-1]["output.value"] == {"status": 503, "code": "POLICY_UNAVAILABLE"}
+    assert [(s["ok"], s["message"]) for s in error[:2]] == [(False, "TOOL_ERROR")] * 2
+    assert not any("output.value" in s for s in error[:2])
+
+    assert blocked["calls"][0]["status"] == "BLOCKED" and blocked["calls"][0]["http_status"] is None
+    assert [s["message"] for s in stop] == ["TOOL_NOT_ALLOWED", "TOOL_NOT_ALLOWED", "BLOCKED"]
+    assert not any("output.value" in s for s in stop)
+    everything = str([ok, error, stop])
+    assert "회신" in everything
+    assert "local-only" not in everything and "Bearer" not in everything
+
+
+def test_content_never_reaches_saved_chats_product_route_or_logs(
+    api, exported, monkeypatch, caplog
+):
+    url = new(api)
+    events = ask(api, url, "오늘 할 일 보여줘")
+    log = json.dumps(last_run(api, url), ensure_ascii=False)
+    assert "purchaseRequestId" not in log and "오늘 할 일 보여줘" not in log
+    assert "벤핏 로컬 테스트다" not in str(events) + api.get(url).text + caplog.text
+
+    monkeypatch.setattr(local_chat, "collect_content", lambda: pytest.fail("product route"))
+    turn = dict(taskRunId="r", conversationId="c", turnId="t", channel="BUYER", text="오늘 할 일")
+    headers = {"Authorization": "Bearer local-mock"}
+    response = api.post("/agent/v1/chat", json=turn, headers=headers)
+    assert response.is_success and len(exported) == 1
+    assert "event: message.delta" in response.text
+    assert "groups" not in response.text and "span" not in response.text
+
+
+def test_external_phoenix_address_stops_before_running(api, monkeypatch):
+    monkeypatch.setenv("VENFIT_LOCAL_PHOENIX", "http://phoenix.example.test:6006")
+    monkeypatch.setattr(local_chat.ChatExecution, "run", lambda *_: pytest.fail("ran"))
+    response = post(api, (url := new(api)) + "/messages", text="오늘 할 일")
+    assert json.loads(response.text.splitlines()[-1])["type"] == "error"
+    assert not api.get(url).json()["messages"]

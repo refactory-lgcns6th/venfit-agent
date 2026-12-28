@@ -101,6 +101,23 @@ export type Card =
 
 export type ModelMode = 'mock' | 'anthropic'
 
+// 호출 또는 에이전트 단계 하나. 선택 필드는 예전에 저장한 대화에 없다.
+export type CallLog = {
+  name: string
+  status: string
+  agent_id: string
+  label?: string
+  span_id?: string
+  parent_id?: string | null
+  ms?: number
+  input_tokens?: number | null
+  output_tokens?: number | null
+  model_id?: string | null
+  cost_usd?: number | null
+  http_status?: number | null
+  error_code?: string | null
+}
+
 export type RunLog = {
   mode: ModelMode
   status: string
@@ -111,7 +128,11 @@ export type RunLog = {
   phoenixUrl?: string
   inputTokens: number | null
   outputTokens: number | null
-  calls: { name: string; status: string; agent_id: string }[]
+  calls: CallLog[]
+  steps?: CallLog[]
+  intent?: string
+  allowedTools?: string[]
+  costUsd?: number | null
   partial: boolean
 }
 

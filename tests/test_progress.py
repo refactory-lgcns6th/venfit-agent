@@ -1,11 +1,14 @@
 import asyncio
+import re
+from time import time_ns
 
 import pytest
 from langchain.tools import tool
 from langchain_core.messages import AIMessage, ToolMessage
 
-from venfit_agent.harness import ExecutionHarness, RunContext
-from venfit_agent.harness.progress import observe
+from venfit_agent.clients.backend import ToolError
+from venfit_agent.harness import ExecutionHarness, RunContext, progress
+from venfit_agent.harness.progress import collect_content, observe
 from venfit_agent.orchestration import AgentGraph
 
 from .fakes.backend import FakeReservations, grant_test_tools
@@ -161,6 +164,9 @@ def test_parallel_tools_report_separate_calls_for_the_same_name(monkeypatch):
     tools = [e for e in events if e["name"] == "T-06"]
     assert [e["state"] for e in tools] == ["start", "start", "end", "end"]
     assert sum(e["ms"] for e in tools) == (6 + 10) - (2 + 3)
+    calls = [c for c in result.calls if c.name == "T-06"]
+    assert len({c.span_id for c in calls}) == 2
+    assert [(c.end_ns - c.start_ns) // 1_000_000 for c in calls] == [e["ms"] for e in tools[2:]]
 
 
 @pytest.mark.parametrize(
@@ -178,3 +184,116 @@ def test_model_label_never_forwards_a_wrapped_model(model_id, expected):
     with observe(events.append):
         asyncio.run(ExecutionHarness(model).run(scope(), "조회"))
     assert [e["name"] for e in events] == [expected, expected]
+
+
+def recommend(messages):
+    if messages[-1].text == "비공개 추천":
+        return AIMessage(content='{"delegate_to":"metadata"}')
+    return AIMessage(content="비공개 보류")
+
+
+def recommendation(reserve=None):
+    harness = ExecutionHarness(FixedChatModel(reply=recommend), lookup_permissions=grant_test_tools)
+    graph = AgentGraph(harness, reserve_metadata=reserve or FakeReservations())
+    return graph.run(scope("recommendation"), "비공개 추천", allowed_delegates={"metadata"})
+
+
+def test_revisited_agent_keeps_its_own_calls_without_a_listener():
+    before = time_ns()
+    result = asyncio.run(recommendation())
+
+    assert [s.agent_id for s in result.steps] == list(result.path)
+    assert result.path == ("recommendation", "metadata", "recommendation")
+    children = [[c for c in result.calls if c.parent_id == s.span_id] for s in result.steps]
+    assert [[c.name for c in calls] for calls in children] == [
+        ["model", "T-10"],
+        ["model"],
+        ["model"],
+    ]
+    records = [*result.steps, *result.calls]
+    assert len({r.span_id for r in records}) == len(records) == 7
+    assert all(re.fullmatch("[0-9a-f]{16}", r.span_id) for r in records)
+    for step, calls in zip(result.steps, children, strict=True):
+        assert before <= step.start_ns
+        assert all(step.start_ns <= c.start_ns <= c.end_ns for c in calls)
+
+    direct = asyncio.run(
+        ExecutionHarness(FixedChatModel(reply=recommend)).run(scope(), "비공개 질문")
+    )
+    assert not direct.steps and direct.calls[0].span_id and direct.calls[0].parent_id is None
+
+
+@pytest.mark.parametrize(
+    ("code", "saved"),
+    [
+        ("POLICY_UNAVAILABLE", "POLICY_UNAVAILABLE"),
+        ("A" * 65, None),
+        ("private text", None),
+        ("CODE\n", None),
+        (None, None),
+        (503, None),
+    ],
+)
+def test_tool_failure_keeps_status_and_well_formed_code(code, saved):
+    @tool("T-06")
+    async def briefing() -> str:
+        """백엔드 오류를 재현한다."""
+        raise ToolError(503, code)
+
+    async def reserve(run):
+        raise ToolError(503, code)
+
+    def ask(_):
+        return AIMessage(content="", tool_calls=[{"name": "T-06", "args": {}, "id": "1"}])
+
+    harness = ExecutionHarness(
+        FixedChatModel(reply=ask), [briefing], lookup_permissions=grant_test_tools
+    )
+    with collect_content() as content:
+        read = asyncio.run(harness.run(scope(), "조회", allowed_tools={"T-06"}))
+        reservation = asyncio.run(recommendation(reserve))
+    for result, name in ((read, "T-06"), (reservation, "T-10")):
+        call = result.calls[-1]
+        assert (result.status, result.reason) == ("FAILED", "TOOL_ERROR")
+        assert (call.name, call.status, call.http_status) == (name, "ERROR", 503)
+        assert call.error_code == saved
+        assert "output" not in content[call.span_id]
+    assert (reservation.steps[-1].status, reservation.steps[-1].error_code) == (
+        "ERROR",
+        "TOOL_ERROR",
+    )
+
+
+def test_content_collection_is_off_by_default():
+    seen = []
+
+    def reply(_):
+        seen.append(progress._content.get())
+        return AIMessage(content="답변")
+
+    asyncio.run(ExecutionHarness(FixedChatModel(reply=reply)).run(scope(), "질문"))
+    assert seen == [None]
+
+
+def test_collected_content_belongs_to_one_run_and_stays_out_of_results():
+    events = []
+
+    async def run():
+        with observe(events.append):
+            silent, (content, result) = await asyncio.gather(recommendation(), collected())
+        return silent, content, result
+
+    async def collected():
+        with collect_content() as content:
+            return content, await recommendation()
+
+    silent, content, result = asyncio.run(run())
+    assert content.keys() == {r.span_id for r in (*result.steps, *result.calls)}
+    assert not content.keys() & {r.span_id for r in (*silent.steps, *silent.calls)}
+    first = content[result.steps[0].span_id]
+    assert first == {"input": "비공개 추천", "output": '{"delegate_to":"metadata"}'}
+    assert content[result.steps[-1].span_id]["output"] == "비공개 보류"
+    reservation = content[next(c.span_id for c in result.calls if c.name == "T-10")]
+    assert reservation["input"] == {"purchaseRequestLineId": "line-10"}
+    assert reservation["output"]["targets"] and "scope" not in reservation["output"]
+    assert "비공개" not in repr(result) + str(result.calls) + str(result.steps) + str(events)

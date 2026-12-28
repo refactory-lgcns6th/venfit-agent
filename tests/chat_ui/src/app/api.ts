@@ -29,12 +29,12 @@ export const setUserId = (id: string) => sessionStorage.setItem(KEY, id)
 export const logout = () => { sessionStorage.removeItem(KEY); location.hash = '#/login' }
 export const toChat = (id: string) => { location.hash = `#/c/${encodeURIComponent(id)}` }
 
-export function phoenixLink(url?: string) {
-  if (!url) return
+export function phoenixLink(url: string | undefined, kind: 'traces' | 'spans', id?: string) {
+  if (!url || !id || !/^[0-9a-f]+$/.test(id)) return
   try {
     const parsed = new URL(url)
     if (parsed.username || parsed.password) return
-    if (parsed.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname)) return parsed.href
+    if (parsed.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname)) return new URL(`/redirects/${kind}/${id}`, parsed).href
   } catch { return }
 }
 

@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field, StringConstraints
 from .harness import ExecutionHarness, RunContext, RunResult
 from .harness.middleware import MAX_TOOL_CALLS, CallError
 from .harness.permissions import PermissionDeniedError, RunStoppedError
-from .harness.progress import start_call
+from .harness.progress import start_call, start_step
 from .harness.state import RunState
 from .roles import AGENTS, AgentId
 
@@ -105,14 +105,15 @@ class AgentGraph:
         output = await self.graph.ainvoke(
             turn, config={"configurable": {"thread_id": scope.thread_id}}
         )
-        return output["result"]
+        return replace(output["result"], steps=tuple(turn["root"].steps))
 
     async def _metadata_task(self, state: RunState) -> str:
         if self.reserve_metadata is None or state.scope.agent_id != "recommendation":
             raise RunStoppedError("DELEGATION_NOT_ALLOWED")
         if len(state.call_ids) >= MAX_TOOL_CALLS:
             raise RunStoppedError("TOOL_CALL_LIMIT")
-        record = start_call(state, "T-10")
+        line = {"purchaseRequestLineId": state.scope.purchase_request_line_id}
+        record = start_call(state, "T-10", content=line)
         try:
             await self.harness.policy.require(state, {"T-10"})
         except PermissionDeniedError:
@@ -124,8 +125,8 @@ class AgentGraph:
         except RunStoppedError:
             record("BLOCKED")
             raise
-        except Exception:
-            record("ERROR")
+        except Exception as exc:
+            record("ERROR", error=exc)
             raise CallError("TOOL_ERROR") from None
         if grant is None:
             record("BLOCKED")
@@ -133,7 +134,8 @@ class AgentGraph:
         if not isinstance(grant, MetadataGrant) or not grant.scope.same_run(state.scope):
             record("BLOCKED")
             raise RunStoppedError("METADATA_SCOPE_MISMATCH")
-        record("OK")
+        reserved = {"evalRunId": grant.eval_run_id, "callNo": grant.call_no}
+        record("OK", output=reserved | {"targets": grant.targets})
         return grant.model_dump_json(include={"targets"})
 
     async def _handoff(self, state: RunState, target: AgentId, task: str) -> Command:
@@ -165,7 +167,8 @@ class AgentGraph:
             prompt += "\n다른 에이전트에 위임하지 않는다."
 
         scope = RunContext.model_validate({**root.scope.model_dump(), "agent_id": name})
-        state = replace(root, scope=scope, path=path)
+        step_id, finish = start_step(root, name, turn["text"])
+        state = replace(root, scope=scope, path=path, step_id=step_id)
         if turn["handoff"] and not turn["path"]:
             # 모델의 위임 제안과 같은 형식으로 만들어 아래의 역할·권한 검사를 그대로 거친다.
             answer = json.dumps({"delegate_to": turn["handoff"]})
@@ -174,6 +177,7 @@ class AgentGraph:
             step = await self.harness.run_agent(state, turn["text"], instructions=prompt)
         result = replace(step, scope=root.scope)
         if result.status != "DONE" or not result.answer:
+            finish(result)
             return Command(goto=END, update={"result": result})
         try:
             target = _proposal(result.answer, options)
@@ -183,9 +187,12 @@ class AgentGraph:
                 target = "recommendation"
                 task = json.dumps({"question": task, "evidence": result.answer}, ensure_ascii=False)
             if target:
-                return await self._handoff(state, target, task)
+                command = await self._handoff(state, target, task)
+                finish(result)
+                return command
             if turn["path"]:
                 await self.harness.policy.require(state)
         except (RunStoppedError, CallError) as exc:
             result = await self.harness.failure_result(replace(root, path=path), exc)
+        finish(result)
         return Command(goto=END, update={"result": result})

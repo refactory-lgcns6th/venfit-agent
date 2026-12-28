@@ -55,7 +55,7 @@ class ExecutionMiddleware(AgentMiddleware):
 
     async def awrap_model_call(self, request: ModelRequest, handler):
         state: RunState = request.runtime.context
-        record = start_call(state, "model", model=request.model)
+        record = start_call(state, "model", model=request.model, content=request.messages)
         try:
             async with self._model_slots:
                 after_tool = isinstance(request.messages[-1], ToolMessage)
@@ -102,7 +102,7 @@ class ExecutionMiddleware(AgentMiddleware):
         except RunStoppedError:
             record("BLOCKED", *tokens)
             raise
-        record("OK", *tokens)
+        record("OK", *tokens, output=message)
         return response
 
     async def awrap_tool_call(self, request: ToolCallRequest, handler):
@@ -110,7 +110,7 @@ class ExecutionMiddleware(AgentMiddleware):
         name = request.tool_call["name"]
         if name not in state.allowed or request.tool is None or request.tool.return_direct:
             raise PermissionDeniedError("TOOL_NOT_ALLOWED")
-        record = start_call(state, name)
+        record = start_call(state, name, content=request.tool_call["args"])
         try:
             await self.policy.require(state, {name})
         except PermissionDeniedError:
@@ -121,13 +121,13 @@ class ExecutionMiddleware(AgentMiddleware):
         except RunStoppedError:
             record("BLOCKED")
             raise
-        except Exception:
-            record("ERROR")
+        except Exception as exc:
+            record("ERROR", error=exc)
             raise CallError("TOOL_ERROR") from None
         if not isinstance(result, ToolMessage) or result.status == "error":
             record("ERROR")
             raise CallError("TOOL_ERROR")
-        record("OK")
+        record("OK", output=result.text)
         if result.artifact is not None:
             state.artifacts.append(ToolArtifact(name, result.artifact))
         return result

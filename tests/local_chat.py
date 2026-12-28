@@ -3,6 +3,8 @@
 import json
 import os
 import re
+from contextlib import nullcontext
+from dataclasses import asdict
 from functools import partial
 from pathlib import Path
 from time import time_ns
@@ -20,6 +22,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from venfit_agent.chat import Bearer, ChatError, ChatExecution, ChatTurn, install_chat, resolve_chat
 from venfit_agent.harness import ExecutionHarness, RunContext
 from venfit_agent.harness.model import local_anthropic_model
+from venfit_agent.harness.progress import collect_content
 from venfit_agent.orchestration import AgentGraph
 from venfit_agent.roles import AGENTS
 
@@ -29,7 +32,7 @@ from .fakes.http_tools import LOOKUPS, HttpTools, summary
 from .fakes.lab import install_lab, same_origin
 from .fakes.lab_turn import asks_definition, requester_lookup, requests_write
 from .fakes.metered import metered
-from .fakes.phoenix import local_phoenix
+from .fakes.phoenix import local_phoenix, span_name
 
 app = FastAPI(openapi_url=None)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
@@ -273,6 +276,18 @@ async def chat(question: Question, request: Request):
     return await execute(question)
 
 
+def call_row(record, model=None):
+    """The same record Phoenix receives, without nanoseconds that JavaScript cannot represent."""
+    row = asdict(record)
+    row["ms"] = (row.pop("end_ns") - row.pop("start_ns")) // 1_000_000
+    tokens = (record.input_tokens, record.output_tokens)
+    paid = model and None not in tokens
+    return row | {
+        "label": span_name(record),
+        "cost_usd": float(model.cost(*tokens)) if paid else None,
+    }
+
+
 async def execute(question, session=None, vendor_id=None):
     model = None
     backend = local_tools()
@@ -299,20 +314,46 @@ async def execute(question, session=None, vendor_id=None):
         text=question.text,
     )
     execution = mock_execution(turn, model, backend=backend, vendor_id=vendor_id)
-    start = time_ns()
-    result = await execution.run(turn.text)
-    end = time_ns()
+    phoenix = local_phoenix()
+    # Only this function opts in. The R-01 route and experiments never collect content.
+    with collect_content() if phoenix else nullcontext() as content:
+        start = time_ns()
+        result = await execution.run(turn.text)
+        end = time_ns()
+    calls = [call_row(c, model) for c in result.calls]
 
-    def tokens(key):
-        values = [getattr(c, key) for c in result.calls if c.name == "model"]
+    def total(key):
+        values = [c[key] for c in calls if c["name"] == "model"]
         return sum(values) if values and None not in values else None
 
-    usage = dict(inputTokens=tokens("input_tokens"), outputTokens=tokens("output_tokens"))
-    phoenix = local_phoenix()
+    usage = dict(
+        inputTokens=total("input_tokens"),
+        outputTokens=total("output_tokens"),
+        costUsd=total("cost_usd"),
+        intent=execution.intent_kind,
+        allowedTools=sorted(execution.allowed_tools),
+    )
+    answer = result.answer
+    if result.reason == "MODEL_ERROR":
+        for item in result.artifacts:
+            if item.tool_id == "T-06":
+                answer = (
+                    briefing_text(item.data) + "\nAI 요약을 완료하지 못해 확인된 업무만 표시합니다."
+                )
     trace = "disabled"
     if phoenix:
+        root = uuid4().hex[:16]
+        content[root] = {"input": turn.text} | ({"output": answer} if answer else {})
+        if model and session:
+            # Metered adds earlier turns after the harness has recorded its own messages.
+            for call in calls:
+                if call["name"] == "model":
+                    kept = content[call["span_id"]]
+                    system, *rest = kept["input"]
+                    kept["input"] = [system, *model.history, *rest]
         trace = await phoenix.trace(
             dict(
+                spanId=root,
                 case="chat",
                 traceId=execution.scope.trace_id,
                 startNs=start,
@@ -323,15 +364,11 @@ async def execute(question, session=None, vendor_id=None):
                 model=question.mode,
                 latencyMs=round((end - start) / 1e6, 2),
                 **usage,
-            )
+            ),
+            session=turn.conversation_id,
+            records=[*result.steps, *result.calls],
+            content=content,
         )
-    answer = result.answer
-    if result.reason == "MODEL_ERROR":
-        for item in result.artifacts:
-            if item.tool_id == "T-06":
-                answer = (
-                    briefing_text(item.data) + "\nAI 요약을 완료하지 못해 확인된 업무만 표시합니다."
-                )
     return {
         **usage,
         "phoenix": trace,
@@ -342,7 +379,8 @@ async def execute(question, session=None, vendor_id=None):
         "status": result.status,
         "answer": answer,
         "reason": result.reason,
-        "calls": result.calls,
+        "steps": [call_row(s) for s in result.steps],
+        "calls": calls,
         "artifacts": result.artifacts,
     }
 
