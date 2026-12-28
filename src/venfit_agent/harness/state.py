@@ -48,13 +48,32 @@ class RunContext(
         return self.conversation_id or self.task_run_id
 
 
+class ToolError(Exception):
+    """Backend failure. Callers branch on code because one HTTP status covers several cases."""
+
+    def __init__(self, status, code=None, trace_id=None):
+        super().__init__(f"{status} {code}")
+        self.status = status
+        self.code = code
+        self.trace_id = trace_id
+
+
 @dataclass(frozen=True)
 class CallRecord:
+    """One model or tool call, or one agent step. Never holds prompts, arguments or results."""
+
     agent_id: AgentId
     name: str
     status: Literal["OK", "ERROR", "BLOCKED"]
+    span_id: str
+    start_ns: int
+    end_ns: int
+    parent_id: str | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
+    model_id: str | None = None
+    http_status: int | None = None
+    error_code: str | None = None
 
 
 @dataclass(frozen=True)
@@ -72,6 +91,7 @@ class RunResult:
     answer: str | None = field(default=None, repr=False)
     reason: str | None = None
     path: tuple[AgentId, ...] = ()
+    steps: tuple[CallRecord, ...] = ()
 
 
 @dataclass
@@ -85,14 +105,5 @@ class RunState:
     repetitions: Counter[tuple[str, str]] = field(default_factory=Counter, repr=False)
     call_ids: set[str] = field(default_factory=set, repr=False)
     path: tuple[AgentId, ...] = ()
-
-    def record(
-        self,
-        name: str,
-        status: Literal["OK", "ERROR", "BLOCKED"],
-        input_tokens: int | None = None,
-        output_tokens: int | None = None,
-    ) -> None:
-        self.calls.append(
-            CallRecord(self.scope.agent_id, name, status, input_tokens, output_tokens)
-        )
+    steps: list[CallRecord] = field(default_factory=list)
+    step_id: str | None = None
