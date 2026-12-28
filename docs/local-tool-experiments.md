@@ -136,6 +136,7 @@ T-06에 `X-Demo-Scenario` 헤더로 `partial`(기본), `complete`, `empty`, `rev
 | 납기 종류(T-17) | `DELIVERY_DATE`, `UNKNOWN` | `FIXED_DATE`, `LEAD_DAYS`, `UNKNOWN` |
 | 비교표(T-17) | 최소 주문량, 가격·결제 조건 없음 | 선택 필드로 제공 |
 | 목표 범위(T-29) | 납기 근거 `LEAD_TIME` 없음 | 근거 종류에 포함 |
+| 최종 검토 설명(T-21) | 최종 금액, 단가, 예상 입고일만 숫자로 허용 | 수치와 날짜를 비교표와 대조 |
 | 그래프(T-25) | 품목 노드 한 종류를 조건 하나로 찾는 형태만 처리 | 읽기 Cypher |
 | 로컬 전용 오류 | `LOCAL_SNAPSHOT_EXISTS`, `ALREADY_SETTLED` | 없음 |
 
@@ -145,7 +146,7 @@ T-06에 `X-Demo-Scenario` 헤더로 `partial`(기본), `complete`, `empty`, `rev
 | --- | --- | --- |
 | T-02 `items` | `itemName`, `unit` | U-002 `standardName`, `orderUnit` |
 | T-05 `lines` | `itemCode` | U-021 `erpItemCode` |
-| T-08 `records` | `orderedAt`, `vendorId` | U-042 `date`, `itemName`, `appliedAt`. `vendorId` 없음 |
+| T-08 `records` | `orderedAt`, `vendorId` | U-042 `date`, `itemName`, `leadTimeDays`, `appliedAt`. `vendorId` 없음 |
 | T-22 `targets`, `excluded` | 이름 같음 | U-095. `leadTimeDays`도 있음 |
 
 ## 제품 연결과 협업

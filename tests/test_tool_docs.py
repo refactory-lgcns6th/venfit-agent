@@ -7,7 +7,7 @@ import re
 import pytest
 from fastapi.testclient import TestClient
 
-from .fakes.tools import budget, purchasing, quotes, vendors
+from .fakes.tools import budget, core, purchasing, quotes, vendors
 from .fakes.tools.docs import TOOLS
 from .fakes.tools.server import create_app
 
@@ -104,10 +104,12 @@ def source(function, seen):
 def test_each_tool_documents_its_own_codes_and_queries(operations):
     routes = [r for m in (budget, purchasing, quotes, vendors) for r in m.router.routes]
     assert len(routes) == len(operations)
+    # Runs before every tool as a FastAPI dependency.
+    shared = inspect.getsource(core.Session) + inspect.getsource(core.session)
     for route in routes:
         name = f"{route.name}_{route.endpoint.__name__}"
         op = operations[name][2]
-        text = source(route.endpoint, set())
+        text = shared + source(route.endpoint, set())
         for status, code in re.findall(r'fail\((\d+), "([A-Z_]+)"\)', text):
             assert f"`{code}`" in op["responses"].get(status, {}).get("description", ""), (
                 name,
@@ -119,6 +121,24 @@ def test_each_tool_documents_its_own_codes_and_queries(operations):
         )
         if "requestBody" in op or any(query.values()):
             assert "422" in op["responses"], name
+
+
+def test_token_table_matches_tools(schema, operations):
+    row = r"\| `local-only-(\w+)` \| [^|]+ \| ([^|]+) \| ([^|]+) \|"
+    table = {
+        (agent, tool): as_is
+        for agent, example, other in re.findall(row, schema["info"]["description"])
+        for as_is, cell in ((True, example), (False, other))
+        for tool in cell.split(", ")
+        if tool != "-"
+    }
+    expected = {}
+    for name, (method, _, op) in operations.items():
+        tool = name.split("_")[0] + (f"({method.upper()})" if name.startswith("T-17") else "")
+        header = next(p for p in op["parameters"] if p["name"] == "X-Agent-Id")
+        for agent in header["schema"]["enum"]:
+            expected[agent, tool] = agent == header["example"]
+    assert table == expected
 
 
 @pytest.mark.parametrize("name", TOOLS)
