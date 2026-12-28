@@ -1,5 +1,6 @@
 """Transport boundary for trusted tool adapters. The model never supplies a URL or credentials."""
 
+import asyncio
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,6 +12,7 @@ from ..harness.state import RunContext, ToolError
 
 # T-25 reports verification=PENDING only after the backend's own 10-second query limit.
 TIMEOUT = 15.0
+FINISH_RETRY_DELAYS = (1, 3)
 
 
 async def send(url, method, path, headers, *, transport=None, payload=None, params=None):
@@ -29,7 +31,8 @@ async def send(url, method, path, headers, *, transport=None, payload=None, para
         if (
             not isinstance(envelope, dict)
             or "data" not in envelope
-            or not isinstance(envelope.get("meta"), dict)
+            # The backend omits meta when there is nothing to report.
+            or not isinstance(envelope.get("meta", {}), dict)
         ):
             raise ValueError("도구 응답 형식을 확인하세요.")
         return envelope
@@ -41,13 +44,7 @@ class ToolClient:
     token_file: Path
     transport: httpx.AsyncBaseTransport | None = None
 
-    @classmethod
-    def configured(cls):
-        return cls(os.environ["TOOL_API_URL"].rstrip("/"), Path(os.environ["TOOL_API_TOKEN_FILE"]))
-
-    async def request(
-        self, scope: RunContext, method, path, *, payload=None, params=None, idempotency_key=None
-    ):
+    def __post_init__(self):
         uri = urlsplit(self.url)
         if (
             uri.scheme not in {"http", "https"}
@@ -57,24 +54,55 @@ class ToolClient:
             or uri.fragment
             or uri.path != "/tools/v1"
             or uri.port == 18081
-            or not scope.stage
         ):
-            raise ValueError("도구 API 주소와 실행 범위를 확인하세요.")
+            raise ValueError("도구 API 주소를 확인하세요.")
+
+    @classmethod
+    def configured(cls):
+        client = cls(
+            os.environ["TOOL_API_URL"].rstrip("/"), Path(os.environ["TOOL_API_TOKEN_FILE"])
+        )
+        client._token()
+        return client
+
+    def _token(self) -> str:
         token = self.token_file.read_text(encoding="utf-8").strip()
         if not token or any(c.isspace() for c in token):
             raise ValueError("서비스 토큰이 없습니다.")
-        headers = {
-            "Authorization": "Bearer " + token,
-            "X-Agent-Id": scope.agent_id,
-            "X-Stage": scope.stage,
-            "X-Run-Id": scope.task_run_id,
-        }
+        return token
+
+    async def request(
+        self, scope: RunContext, method, path, *, payload=None, params=None, idempotency_key=None
+    ):
+        if not scope.stage:
+            raise ValueError("실행 범위를 확인하세요.")
+        headers = {"X-Stage": scope.stage}
         if scope.purchase_request_id:
             headers["X-Pr-Id"] = scope.purchase_request_id
-        if scope.purchase_request_line_id:
-            headers["X-Pr-Line-Id"] = scope.purchase_request_line_id
         if idempotency_key:
             headers["Idempotency-Key"] = str(idempotency_key)
+        return await self.call(
+            method,
+            path,
+            agent_id=scope.agent_id,
+            run_id=scope.task_run_id,
+            line_id=scope.purchase_request_line_id,
+            headers=headers,
+            payload=payload,
+            params=params,
+        )
+
+    async def call(
+        self, method, path, *, agent_id, run_id, line_id, headers=None, payload=None, params=None
+    ):
+        """For R-02 runs, which carry no user, purchase request or stage to build a scope from."""
+        headers = {
+            "Authorization": "Bearer " + self._token(),
+            "X-Agent-Id": agent_id,
+            "X-Run-Id": run_id,
+        } | (headers or {})
+        if line_id:
+            headers["X-Pr-Line-Id"] = line_id
         return await send(
             self.url,
             method,
@@ -84,3 +112,21 @@ class ToolClient:
             payload=payload,
             params=params,
         )
+
+    async def finish(self, *, agent_id, run_id, line_id, status, reason=None):
+        """T-34. Retried because a lost report leaves the run RUNNING in the backend."""
+        for delay in (*FINISH_RETRY_DELAYS, None):
+            try:
+                await self.call(
+                    "POST",
+                    f"/runs/{run_id}/finish",
+                    agent_id=agent_id,
+                    run_id=run_id,
+                    line_id=line_id,
+                    payload={"status": status, "reason": reason},
+                )
+                return
+            except (ToolError, httpx.TransportError) as exc:
+                if delay is None or (isinstance(exc, ToolError) and exc.status < 500):
+                    raise
+            await asyncio.sleep(delay)
