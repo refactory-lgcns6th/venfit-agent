@@ -55,6 +55,30 @@ def test_tracing_uses_allowlist_and_never_exports_answers(tmp_path):
         Phoenix("http://external.invalid:6006")
 
 
+def test_repeated_experiments_export_one_span_without_content(tmp_path):
+    seen = []
+
+    def capture(req):
+        seen.append(ExportTraceServiceRequest.FromString(req.content))
+        return httpx.Response(200)
+
+    px = Phoenix(transport=httpx.MockTransport(capture))
+    px.start = px.record = lambda *_: asyncio.sleep(0, "sent")
+    asyncio.run(experiments.run(tmp_path / "report.json", selected=["r01", "r04"], phoenix=px))
+    assert len(seen) == 2
+    for request in seen:
+        [span] = request.resource_spans[0].scope_spans[0].spans
+        assert {a.key for a in span.attributes} == {
+            "openinference.span.kind",
+            "metadata",
+            "venfit.tools",
+            "llm.token_count.prompt",
+            "llm.token_count.completion",
+        }
+        metadata = next(a.value.string_value for a in span.attributes if a.key == "metadata")
+        assert not {"answer", "path", "usage"} & json.loads(metadata).keys()
+
+
 def test_phoenix_outage_does_not_change_scores_or_chat(tmp_path, monkeypatch):
     def offline(req):
         raise httpx.ConnectError("private")

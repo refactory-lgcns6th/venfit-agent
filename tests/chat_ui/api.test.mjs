@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { runnerImport } from 'vite'
 import { api, confirmTurn, readStream, phoenixLink, progressRows } from './src/app/api.ts'
 
@@ -35,11 +37,60 @@ test('종료 신호 없는 응답과 서버 오류는 성공으로 처리하지 
   await assert.rejects(readStream(new Response('{"type":"error","text":"재확인"}\n{"type":"done"}'), () => {}), /재확인/)
 })
 
-test('Phoenix 링크는 로컬 HTTP 주소로 제한한다', () => {
-  assert.ok(phoenixLink('http://127.0.0.1:6006'))
+test('Phoenix 링크는 로컬 HTTP 주소와 16진수 ID로 제한한다', () => {
+  assert.equal(phoenixLink('http://127.0.0.1:6006', 'traces', 'ab12'), 'http://127.0.0.1:6006/redirects/traces/ab12')
+  assert.equal(phoenixLink('http://localhost:6006/', 'spans', '0f'), 'http://localhost:6006/redirects/spans/0f')
   for (const url of ['https://example.org/', 'http://localhost@example.org/', 'http://user@localhost/', 'javascript:alert(1)', undefined]) {
-    assert.equal(phoenixLink(url), undefined)
+    assert.equal(phoenixLink(url, 'traces', 'ab12'), undefined)
   }
+  for (const id of ['', undefined, '../spans', 'ab12?x=1', 'AB\n', 'ab12\n']) {
+    assert.equal(phoenixLink('http://127.0.0.1:6006', 'spans', id), undefined)
+  }
+})
+
+const run = {
+  mode: 'mock', status: 'FAILED', reason: 'TOOL_ERROR', roles: ['구매 담당자 오케스트레이터'], partial: false,
+  traceId: 'ab'.repeat(16), phoenix: 'sent', phoenixUrl: 'http://127.0.0.1:6006', inputTokens: null, outputTokens: null,
+  intent: 'BRIEFING', allowedTools: ['T-06'],
+  steps: [{ name: 'agent', agent_id: 'buyer', label: '구매 담당자 오케스트레이터', status: 'ERROR', span_id: '01', parent_id: null, ms: 9, error_code: 'TOOL_ERROR' }],
+  calls: [
+    { name: 'model', agent_id: 'buyer', label: '모델', status: 'OK', span_id: '02', parent_id: '01', ms: 4, model_id: 'fixed', input_tokens: 7, output_tokens: 3 },
+    { name: 'T-06', agent_id: 'buyer', label: 'T-06 오늘 할 일 조회', status: 'ERROR', span_id: '03', parent_id: '01', ms: 5, http_status: 503, error_code: 'POLICY_UNAVAILABLE' },
+  ],
+}
+
+async function render(lab) {
+  const { module } = await runnerImport(`${import.meta.dirname}/src/app/Lab.tsx`)
+  const session = { title: '대화', messages: [{ id: 'm', role: 'assistant', text: '', cards: [], at: '2026-12-28T00:00:00Z', lab }] }
+  return renderToStaticMarkup(createElement(module.SessionLab, { session, progress: [], busy: false, buyer: true, error: '' }))
+}
+
+test('실행과 호출은 전송에 성공했을 때만 해당 Phoenix 화면으로 연결한다', async () => {
+  const html = await render(run)
+  const links = [...html.matchAll(/href="([^"]+)"/g)].map(m => m[1].replace('http://127.0.0.1:6006/redirects/', ''))
+  assert.deepEqual(links, ['traces/' + run.traceId, 'spans/01', 'spans/02', 'spans/03'])
+  for (const text of ['의도 BRIEFING · 허용된 도구 T-06', 'fixed · 토큰 7 / 3', 'HTTP 503 · POLICY_UNAVAILABLE', '5ms']) assert.ok(html.includes(text), text)
+  assert.ok(!html.includes('$') && !html.includes('비용'))
+
+  for (const [phoenix, label] of [['missing', '추적 누락'], ['disabled', '사용 안 함']]) {
+    const html = await render({ ...run, phoenix })
+    assert.ok(!html.includes('href=') && html.includes(label) && html.includes(run.traceId))
+  }
+})
+
+test('유료 모델은 실행과 호출의 비용을 표시한다', async () => {
+  const [model, tool] = run.calls
+  const html = await render({ ...run, mode: 'anthropic', costUsd: 0.0002, calls: [{ ...model, model_id: 'claude-test', cost_usd: 0.0002 }, tool] })
+  assert.ok(html.includes('비용 $0.000200') && html.includes('claude-test · 토큰 7 / 3 · $0.000200'))
+  assert.ok((await render({ ...run, mode: 'anthropic' })).includes('비용 미집계'))
+})
+
+test('새 필드가 없는 예전 실행 기록도 표시한다', async () => {
+  const { steps, intent, allowedTools, ...old } = run
+  const calls = [{ agent_id: 'buyer', name: 'T-06', status: 'OK', input_tokens: null, output_tokens: null }]
+  const html = await render({ ...old, calls })
+  assert.ok(html.includes('buyer · T-06') && html.includes('traces/' + run.traceId))
+  assert.ok(!html.includes('undefined') && !html.includes('spans/') && !html.includes('의도'))
 })
 
 test('기본 설정에서는 유료 요청만 매번 동의를 받는다', () => {
