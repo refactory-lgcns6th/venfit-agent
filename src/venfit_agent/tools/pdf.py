@@ -1,18 +1,19 @@
 """Convert a quotation PDF to Markdown. Needs requirements-pdf.txt."""
 
 import logging
-from functools import cache, partial
+from functools import cache
 from io import BytesIO
 from threading import Lock
 
 MAX_BYTES = 20 * 1024 * 1024
 MAX_PAGES = 20
-# Phone photos saved as PDF reach about 4,000 points. Far larger pages used over 7 GB of memory.
+# Phone photos saved as PDF reach about 4,000 x 3,000 points, so four of them fit.
 MAX_PAGE_POINTS = 4500
+MAX_TOTAL_AREA = 50_000_000
 TIMEOUT_SECONDS = 300
 
 logger = logging.getLogger(__name__)
-# A conversion was measured at about 3 GB of memory, so run one at a time.
+# A conversion was measured at up to 4.4 GB of memory, so run one at a time.
 _lock = Lock()
 
 
@@ -26,6 +27,11 @@ def converter():
     options = PdfPipelineOptions(
         ocr_options=EasyOcrOptions(lang=["ko", "en"], use_gpu=False),
         document_timeout=TIMEOUT_SECONDS,
+        # Keep one page image in memory at a time.
+        ocr_batch_size=1,
+        layout_batch_size=1,
+        table_batch_size=1,
+        queue_max_size=1,
     )
     return DocumentConverter(
         allowed_formats=[InputFormat.PDF],
@@ -57,32 +63,42 @@ def to_markdown(content: bytes) -> str | None:
         logger.warning("PDF 변환 실패: %s", result.status.value)
         return None
     # Quotation numbers and terms are often in the header or footer, which Docling omits by default.
-    export = partial(
-        result.document.export_to_markdown,
-        image_placeholder="",
-        included_content_layers={ContentLayer.BODY, ContentLayer.FURNITURE},
-    )
+    layers = {ContentLayer.BODY, ContentLayer.FURNITURE}
     # Docling reports success even when a page, such as a blurred scan, gave no text.
-    if not all(export(page_no=page).strip() for page in pages):
+    if not pages <= _pages_with_text(result.document, layers):
         logger.warning("PDF 변환 실패: 글자를 읽지 못한 쪽 있음")
         return None
-    return export().strip()
+    return result.document.export_to_markdown(
+        image_placeholder="", included_content_layers=layers
+    ).strip()
 
 
-def _pages_with_content(content: bytes) -> list[int]:
+def _pages_with_text(document, layers) -> set[int]:
+    # One item can span pages, so exporting page by page would miss its later pages.
+    pages = set()
+    for item, _ in document.iterate_items(included_content_layers=layers, traverse_pictures=True):
+        cells = item.data.table_cells if item.label == "table" else [item]
+        if any(getattr(cell, "text", "").strip() for cell in cells):
+            pages.update(place.page_no for place in item.prov)
+    return pages
+
+
+def _pages_with_content(content: bytes) -> set[int]:
     """Numbers of the pages that are not blank. Empty when the file must not be converted."""
     from pypdfium2 import PdfDocument, PdfiumError
 
     try:
         with PdfDocument(content) as document:
             if len(document) > MAX_PAGES:
-                return []
-            numbers = []
+                return set()
+            numbers, area = set(), 0
             for number, page in enumerate(document, 1):
-                if max(page.get_size()) > MAX_PAGE_POINTS:
-                    return []
+                width, height = page.get_size()
+                area += width * height
+                if max(width, height) > MAX_PAGE_POINTS or area > MAX_TOTAL_AREA:
+                    return set()
                 if next(page.get_objects(max_depth=1), None):
-                    numbers.append(number)
+                    numbers.add(number)
             return numbers
     except PdfiumError:
-        return []
+        return set()

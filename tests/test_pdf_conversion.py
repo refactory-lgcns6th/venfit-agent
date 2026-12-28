@@ -66,15 +66,25 @@ def test_file_with_an_unread_page_returns_none():
     assert pdf.to_markdown(scan("TOTAL 346,879", "")) is None
 
 
+def test_paragraph_continued_on_the_next_page_is_read():
+    line = "The_price_covers_delivery_to_the_plant_and_unloading_by_the_supplier_at_step"
+    first = typed(**{f"{height}_{line}": height for height in range(790, 40, -15)})
+    last = typed(and_the_total_is_346879_KRW=790)
+    with PdfDocument(last) as document:
+        content = edited(first, lambda d: d.import_pages(document))
+    assert "346879" in pdf.to_markdown(content)
+
+
 def test_blank_page_is_ignored():
     with_blank = edited(scan("TOTAL 346,879"), lambda d: d.new_page(595, 842))
     assert "346,879" in pdf.to_markdown(with_blank)
 
 
-def test_huge_page_is_rejected_before_conversion(monkeypatch):
+@pytest.mark.parametrize("sizes", [[(14000, 100)], [(4000, 3000)] * 5])
+def test_oversized_pages_are_rejected_before_conversion(monkeypatch, sizes):
     monkeypatch.setattr(pdf, "converter", None)
-    huge = edited(typed(Total=500), lambda d: d.new_page(14000, 100))
-    assert pdf.to_markdown(huge) is None
+    large = edited(typed(Total=500), lambda d: [d.new_page(*size) for size in sizes])
+    assert pdf.to_markdown(large) is None
 
 
 def test_scanned_pages_are_all_read():
