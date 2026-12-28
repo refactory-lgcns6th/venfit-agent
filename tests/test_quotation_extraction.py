@@ -63,7 +63,7 @@ def test_values_come_back_per_source_with_their_line():
     assert seen[0] == INSTRUCTIONS and MAIL in seen[1] and PDF in seen[1]
 
 
-@pytest.mark.parametrize("snippet", ["합계금액: 99,900원", " "])
+@pytest.mark.parametrize("snippet", ["합계금액: 99,900원", "# 견적서 | 가상 밸브", " "])
 def test_snippet_missing_from_the_source_keeps_the_value_without_a_location(snippet):
     extracted, _ = ask([AMOUNT | {"snippet": snippet}])
     assert extracted.pdf["finalAmount"].value == "19900"

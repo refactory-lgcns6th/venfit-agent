@@ -138,7 +138,7 @@ def locate(snippet: str, text: str, source: Source) -> dict[str, str | None]:
     from the backend, which marks such values UNVERIFIED.
     """
     # Models shorten the padding of table cells, and the backend accepts only the exact text.
-    words = r"\s+".join(map(re.escape, snippet.split()))
+    words = r"[^\S\n]+".join(map(re.escape, snippet.split()))
     # shortcut: a repeated line gets its first position, let the model name the line if that matters
     found = re.search(words, text) if words else None
     if not found:
