@@ -21,6 +21,7 @@ _lock = Lock()
 
 @dataclass(frozen=True)
 class Converted:
+    # Each page starts with "<!-- page N -->", so a value can be traced back to its PDF page.
     markdown: str
     # OCR can misread digits, such as 7 for 1, with high confidence. A person must check the values.
     scanned: bool
@@ -60,13 +61,12 @@ def to_markdown(content: bytes) -> Converted | None:
     with _lock:
         pages, scanned = _inspect(content)
         if not pages:
-            logger.warning("PDF 변환 실패: 읽을 수 없는 파일이거나 쪽 크기 초과")
+            logger.warning("PDF 변환 실패: 읽을 수 없는 파일이거나 크기 초과")
             return None
         result = converter(ocr=scanned).convert(
             DocumentStream(name="quote.pdf", stream=BytesIO(content)),
             raises_on_error=False,
             max_num_pages=MAX_PAGES,
-            max_file_size=MAX_BYTES,
         )
     if result.status != ConversionStatus.SUCCESS:
         logger.warning("PDF 변환 실패: %s", result.status.value)
@@ -77,10 +77,17 @@ def to_markdown(content: bytes) -> Converted | None:
     if not pages <= _pages_with_text(result.document, layers):
         logger.warning("PDF 변환 실패: 글자를 읽지 못한 쪽 있음")
         return None
-    markdown = result.document.export_to_markdown(
-        image_placeholder="", included_content_layers=layers, traverse_pictures=True
-    )
-    return Converted(markdown.strip(), scanned)
+    # An item that spans pages is exported once, on the page where it starts.
+    parts = []
+    for number in sorted(pages):
+        text = result.document.export_to_markdown(
+            page_no=number,
+            image_placeholder="",
+            included_content_layers=layers,
+            traverse_pictures=True,
+        )
+        parts.append(f"<!-- page {number} -->\n\n{text.strip()}")
+    return Converted("\n\n".join(parts), scanned)
 
 
 def _pages_with_text(document, layers) -> set[int]:
@@ -99,6 +106,8 @@ def _inspect(content: bytes) -> tuple[set[int], bool]:
     """Pages that are not blank, and whether any is a scan. No pages means do not convert."""
     from pypdfium2 import PdfDocument, PdfiumError
 
+    if len(content) > MAX_BYTES:
+        return set(), False
     try:
         with PdfDocument(content) as document:
             if len(document) > MAX_PAGES:
@@ -124,13 +133,12 @@ def _is_scan(page, area: float) -> bool:
     if not page.get_textpage().get_text_range().strip():
         return True
     # Scanners can add their own OCR text or a fax header, so a text layer is not enough.
-    # They can also split the page into strips or nest them in a form, so add up the outer objects.
-    covered, outer = 0, None
-    for item in page.get_objects():
-        if item.level == 0:
-            outer = item
-        if item.type == FPDF_PAGEOBJ_IMAGE and outer:
-            left, bottom, right, top = outer.get_bounds()
-            covered += (right - left) * (top - bottom)
-            outer = None
+    # They can also split the page into strips or nest them in forms, so add up every image.
+    covered = 0
+    for image in page.get_objects(filter=[FPDF_PAGEOBJ_IMAGE]):
+        bounds, form = image.get_bounds(), image.container
+        while form:
+            bounds, form = form.get_matrix().on_rect(*bounds), form.container
+        left, bottom, right, top = bounds
+        covered += (right - left) * (top - bottom)
     return covered > area / 2

@@ -98,7 +98,7 @@ def test_text_inside_a_picture_is_kept(monkeypatch):
             return self
 
     monkeypatch.setattr(pdf, "converter", Converter)
-    assert pdf.to_markdown(typed(Total=500)).markdown == "Total 346879"
+    assert pdf.to_markdown(typed(Total=500)).markdown == "<!-- page 1 -->\n\nTotal 346879"
 
 
 def nested(content: bytes) -> bytes:
@@ -115,6 +115,8 @@ def nested(content: bytes) -> bytes:
 
 
 def test_only_a_scan_is_marked_for_checking(monkeypatch):
+    wide = "Total_346879_KRW_including_delivery_to_the_plant_and_unloading_by_the_supplier"
+
     def with_images(width, height, count=1):
         def edit(document):
             page = document[0]
@@ -125,15 +127,16 @@ def test_only_a_scan_is_marked_for_checking(monkeypatch):
                 page.insert_obj(image)
             page.gen_content()
 
-        return edited(typed(Total_346879=500), edit)
+        return edited(typed(**{wide: 800}), edit)
 
     used_ocr = []
     original = pdf.converter
     monkeypatch.setattr(pdf, "converter", lambda ocr: used_ocr.append(ocr) or original(ocr))
     logo, full_page, strips = with_images(120, 60), with_images(595, 842), with_images(595, 105, 8)
-    files = [typed(Total=500), logo, full_page, strips, nested(full_page), scan("TOTAL 346,879")]
-    scanned = [pdf.to_markdown(content).scanned for content in files]
-    assert scanned == used_ocr == [False, False, True, True, True, True]
+    not_scans = [typed(Total=500), logo, nested(logo)]
+    scans = [full_page, strips, nested(full_page), scan("TOTAL 346,879")]
+    scanned = [pdf.to_markdown(content).scanned for content in not_scans + scans]
+    assert scanned == used_ocr == [False] * 3 + [True] * 4
 
 
 def test_blank_page_is_ignored():
@@ -150,8 +153,17 @@ def test_oversized_pages_are_rejected_before_conversion(monkeypatch, sizes):
 
 def test_scanned_pages_are_all_read():
     markdown = pdf.to_markdown(scan("TOTAL 346,879", "VALID UNTIL 2027")).markdown
-    assert "346,879" in markdown
-    assert "2027" in markdown
+    first, second = markdown.removeprefix("<!-- page 1 -->").split("<!-- page 2 -->")
+    assert "346,879" in first
+    assert "2027" in second
+
+
+def test_page_numbers_count_blank_pages():
+    content = typed(Total_346879=500)
+    with PdfDocument(typed(Valid_until_2027=500)) as last:
+        content = edited(content, lambda d: (d.new_page(595, 842), d.import_pages(last)))
+    markdown = pdf.to_markdown(content).markdown
+    assert "2027" in markdown.split("<!-- page 3 -->")[1]
 
 
 @pytest.mark.parametrize(
@@ -165,6 +177,7 @@ def test_unreadable_file_returns_none(content):
 
 def test_oversized_file_returns_none(monkeypatch):
     monkeypatch.setattr(pdf, "MAX_BYTES", 100)
+    monkeypatch.setattr(pdf, "converter", None)
     assert pdf.to_markdown(scan("TOTAL 346,879")) is None
 
 
