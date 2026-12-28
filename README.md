@@ -104,6 +104,7 @@ python -m uvicorn venfit_agent.main:app --app-dir src --timeout-graceful-shutdow
 | [GET /healthz](http://127.0.0.1:8000/healthz) | 서버가 응답하면 200과 `{"status":"ok"}`를 반환합니다. |
 | [GET /readyz](http://127.0.0.1:8000/readyz) | 앱 초기화가 완료되면 200과 `{"status":"ready"}`를 반환합니다. 현재 DB·백엔드·모델 연결은 검사하지 않습니다. |
 | `POST /agent/v1/chat` | R-01 요청 및 SSE 규격. 서비스 토큰이 없거나 틀리면 401, `CALLER_*` 설정이나 공개 키가 없어 확인할 수 없으면 503을 반환합니다. 실행 정보 조회가 연결되기 전에는 토큰이 맞아도 503입니다. |
+| `POST /agent/v1/runs` | R-02 작업 접수. 견적 비교만 202로 받아 백그라운드에서 실행합니다. 입력 오류와 지원하지 않는 작업은 422, 이어 갈 수 없는 재개는 409, 도구 API 설정이 없으면 503을 반환합니다. |
 
 기본 실행은 `.env`를 읽지 않습니다. 로컬 모델 설정이 필요할 때만 [.env.example](.env.example)을 참고해 `.env`를 준비하고 실행 명령 끝에 `--env-file .env`를 붙입니다. 기존 파일은 덮어쓰지 마세요. 예시는 [Haiku 5.5](https://platform.claude.com/docs/en/models/overview)와 [Sonnet 5.5](https://platform.claude.com/docs/en/models/sonnet-5-5/overview)를 사용하며 API 키는 비워 둡니다.
 

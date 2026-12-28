@@ -14,7 +14,8 @@ from .service import ApiError, ErrorResponse, verify_caller
 
 logger = logging.getLogger(__name__)
 PATH = "/agent/v1/runs"
-# Kubernetes kills the pod 30 seconds after SIGTERM, so both waits must fit in it.
+# Kubernetes kills the pod 30 seconds after SIGTERM. uvicorn first waits for open requests, so
+# these two waits fit only while no request stays open.
 WORK_GRACE = 10
 REPORT_GRACE = 15
 
@@ -121,9 +122,11 @@ class Runs:
             await tools.finish(**caller, status=status, reason=reason)
         except Exception:
             logger.error("작업 종료 보고 실패 %s", run.task_run_id, exc_info=True, extra=log)
+            # The backend still sees it as running. Forget it so a resend starts over.
+            del self.tasks[run.task_run_id]
 
     async def close(self) -> None:
-        active = [task for task in self.tasks.values() if not task.done()]
+        active = {task: run_id for run_id, task in self.tasks.items() if not task.done()}
         if not active:
             return
         await asyncio.wait(active, timeout=WORK_GRACE)
@@ -131,7 +134,8 @@ class Runs:
             task.cancel()
         _, late = await asyncio.wait(active, timeout=REPORT_GRACE)
         if late:
-            logger.error("종료 시간 안에 보고하지 못한 작업 %d건", len(late))
+            ids = ", ".join(str(active[task]) for task in late)
+            logger.error("종료 시간 안에 보고하지 못한 작업: %s", ids)
 
 
 # Must stay async without awaiting: the duplicate check and start are then one step.

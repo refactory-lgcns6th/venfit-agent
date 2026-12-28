@@ -12,7 +12,8 @@ from ..harness.state import RunContext, ToolError
 
 # T-25 reports verification=PENDING only after the backend's own 10-second query limit.
 TIMEOUT = 15.0
-FINISH_RETRY_DELAYS = (1, 3)
+# Backend writes can fail for about 30 seconds while its database fails over.
+FINISH_RETRY_DELAYS = (1, 3, 9, 20)
 
 
 async def send(url, method, path, headers, *, transport=None, payload=None, params=None):

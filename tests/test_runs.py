@@ -3,6 +3,7 @@
 import json
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from uuid import uuid4
 
@@ -34,11 +35,19 @@ INPUTS = {
 }
 
 
+def wait_until(done):
+    deadline = time.monotonic() + 5
+    while not done():
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+
+
 class Tools:
     """The backend's tool API on loopback. Records calls; T-17 can be held open."""
 
     def __init__(self):
-        self.calls, self.compare, self.finish = [], (200, {"data": {}}), 200
+        self.calls, self.compare = [], (200, {"data": {}})
+        self.finish, self.finish_delay = [200], 0  # The last status repeats.
         self.open = threading.Event()
         self.open.set()
 
@@ -47,7 +56,9 @@ class Tools:
                 body = json.loads(handler.rfile.read(int(handler.headers["Content-Length"])))
                 self.calls.append((handler.path.removeprefix("/tools/v1"), handler.headers, body))
                 if handler.path.endswith("/finish"):
-                    status, answer = self.finish, {"data": {}}
+                    time.sleep(self.finish_delay)
+                    status = self.finish.pop(0) if self.finish[1:] else self.finish[0]
+                    answer = {"data": {}}
                 else:
                     self.open.wait(5)
                     status, answer = self.compare
@@ -65,10 +76,7 @@ class Tools:
         threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
 
     def wait_for(self, count):
-        deadline = time.monotonic() + 5
-        while len(self.calls) < count and time.monotonic() < deadline:
-            time.sleep(0.01)
-        assert len(self.calls) >= count
+        wait_until(lambda: len(self.calls) >= count)
 
     def finishes(self):
         return [body for path, _, body in self.calls if path.endswith("/finish")]
@@ -157,6 +165,16 @@ def test_same_run_starts_once_while_running_and_after_it_ends(tools):
     assert len(tools.calls) == 2
 
 
+def test_simultaneous_copies_of_a_run_start_once(tools):
+    run = body()
+    tools.open.clear()
+    with TestClient(app) as client, ThreadPoolExecutor(10) as pool:
+        answers = list(pool.map(lambda _: post(client, run).status_code, range(10)))
+        tools.open.set()
+    assert answers == [202] * 10
+    assert len(tools.calls) == 2
+
+
 def test_resume_without_a_running_task_is_409(tools):
     with TestClient(app) as client:
         assert code(post(client, body(resume=True))) == (409, "NOT_RESUMABLE")
@@ -216,10 +234,31 @@ def test_shutdown_reports_unfinished_work_as_failed(tools, monkeypatch):
     assert tools.finishes() == [{"status": "FAILED", "reason": "SERVER_SHUTDOWN"}]
 
 
-def test_undelivered_report_is_logged(tools, caplog):
-    tools.finish = 503
+def test_shutdown_does_not_cut_off_a_report_in_progress(tools, monkeypatch):
+    monkeypatch.setattr(runs, "WORK_GRACE", 0.05)
+    tools.finish, tools.finish_delay = [503, 200], 0.2
+    with TestClient(app) as client:
+        assert post(client, body()).status_code == 202
+    assert tools.finishes() == [{"status": "DONE", "reason": None}] * 2
+
+
+def test_shutdown_names_the_runs_it_could_not_report(tools, monkeypatch, caplog):
+    monkeypatch.setattr(runs, "WORK_GRACE", 0.05)
+    monkeypatch.setattr(runs, "REPORT_GRACE", 0.05)
+    tools.finish_delay = 0.5
     run = body()
     with TestClient(app) as client:
         assert post(client, run).status_code == 202
-    assert len(tools.finishes()) == 3
+    assert any(run["taskRunId"] in r.getMessage() for r in caplog.records)
+
+
+def test_undelivered_report_is_logged_and_a_resend_starts_over(tools, caplog):
+    tools.finish = [503, 503, 503, 200]
+    run = body()
+    with TestClient(app) as client:
+        assert post(client, run).status_code == 202
+        tools.wait_for(4)
+        wait_until(lambda: caplog.records)
+        assert post(client, run).status_code == 202
+    assert len(tools.finishes()) == 4
     assert any(run["taskRunId"] in r.getMessage() for r in caplog.records if r.levelname == "ERROR")
