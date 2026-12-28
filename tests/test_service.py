@@ -147,6 +147,14 @@ def test_wrong_token_is_401(issuer, change):
     assert refused(call(issuer.token(**change)), 401)
 
 
+def test_small_clock_difference_is_tolerated(issuer):
+    now = int(time.time())
+    assert call(issuer.token(iat=now + 20, nbf=now + 20)).status_code == 200
+    assert call(issuer.token(exp=now - 20)).status_code == 200
+    assert refused(call(issuer.token(iat=now + 60, nbf=now + 60)), 401)
+    assert refused(call(issuer.token(exp=now - 40)), 401)
+
+
 def test_token_pointing_to_a_non_rsa_key_is_401(issuer):
     jwk = jwt.algorithms.ECAlgorithm.to_jwk(
         ec.generate_private_key(ec.SECP256R1()).public_key(), as_dict=True

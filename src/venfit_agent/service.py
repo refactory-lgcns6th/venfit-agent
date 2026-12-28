@@ -81,6 +81,8 @@ def verify_caller(credentials: Bearer) -> None:
             issuer=issuer,
             audience=audience,
             subject=subject,
+            # nbf is the issue time, so a slightly slow node clock would refuse a fresh token.
+            leeway=30,
             options={"require": ["exp", "iss", "aud", "sub"]},
         )
     except (jwt.PyJWKClientConnectionError, jwt.PyJWKSetError, OSError, ValueError) as exc:
