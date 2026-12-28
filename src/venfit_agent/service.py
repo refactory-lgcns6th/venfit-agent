@@ -76,7 +76,7 @@ def verify_caller(credentials: Bearer) -> None:
         key = key or keys.get_signing_key(kid)
         jwt.decode(
             token,
-            key.key,
+            key,
             algorithms=["RS256"],
             issuer=issuer,
             audience=audience,

@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import jwt
 import pytest
-from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
@@ -145,6 +145,14 @@ def test_valid_token_passes(issuer):
 )
 def test_wrong_token_is_401(issuer, change):
     assert refused(call(issuer.token(**change)), 401)
+
+
+def test_token_pointing_to_a_non_rsa_key_is_401(issuer):
+    jwk = jwt.algorithms.ECAlgorithm.to_jwk(
+        ec.generate_private_key(ec.SECP256R1()).public_key(), as_dict=True
+    )
+    issuer.body = json.dumps({"keys": [jwk | {"kid": "key-1"}]}).encode()
+    assert refused(call(issuer.token()), 401)
 
 
 def test_missing_or_malformed_token_does_not_fetch_keys(issuer):
