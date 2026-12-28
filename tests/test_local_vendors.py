@@ -1,4 +1,4 @@
-"""Exercise candidate lookup, delegated evidence and saved recommendations over HTTP."""
+"""Exercise candidate lookup, handed-off evidence and saved recommendations over HTTP."""
 
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
@@ -190,7 +190,7 @@ def test_graph_is_only_a_bounded_read_of_fixtures(client):
         assert rejected.json()["error"]["code"] == "GRAPH_QUERY_REJECTED"
 
 
-def test_delegation_permits_only_reserved_vendor_and_codes_without_partial_writes(client):
+def test_handoff_permits_only_reserved_vendor_and_codes_without_partial_writes(client):
     h = headers("metadata")
     requested = {"metaCodes": "QUALITY_CERT"}
     assert client.get(META, params=requested, headers=h).status_code == 404

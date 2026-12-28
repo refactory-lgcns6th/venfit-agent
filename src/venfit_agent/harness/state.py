@@ -96,7 +96,10 @@ class RunResult:
 
 @dataclass
 class RunState:
-    """One invocation only. Tools receive this through ToolRuntime.context."""
+    """One invocation only. Tools receive this through ToolRuntime.context.
+
+    LangGraph의 State(노드끼리 주고받는 데이터)가 아니라 context로 전달하는 실행 기록이다.
+    """
 
     scope: RunContext = field(repr=False)
     allowed: frozenset[str]

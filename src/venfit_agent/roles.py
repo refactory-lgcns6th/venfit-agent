@@ -1,4 +1,4 @@
-"""Role and delegation policy for the seven model-driven components."""
+"""Role and handoff policy for the seven model-driven components."""
 
 from dataclasses import dataclass
 from typing import Literal
@@ -13,7 +13,7 @@ class Role:
     name: str
     instructions: str
     read_tools: tuple[str, ...]
-    delegates: tuple[AgentId, ...] = ()
+    handoffs: tuple[AgentId, ...] = ()
 
 
 # API v0.6. No writes, mixed read/write tools, or harness-only tools.
