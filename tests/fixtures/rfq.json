@@ -1,0 +1,28 @@
+{
+  "rfqId": "rfq-1",
+  "purchaseRequestLineId": "line-10",
+  "erpPrNo": "PR-0001",
+  "rfqType": "STANDARD",
+  "conditions": {"deliveryPlace": "가상 1공장 자재창고", "paymentTerms": null},
+  "replyDeadline": "2027-01-08T09:00:00Z",
+  "status": "OPEN",
+  "snapshot": {
+    "itemName": "육각볼트 M10",
+    "erpItemCode": "ITEM-777",
+    "specs": {
+      "category": ["볼트"],
+      "specList": [
+        {"specName": "길이", "unit": "mm", "value": 30},
+        {"specName": "재질", "unit": null, "categorical": "스테인리스"}
+      ]
+    },
+    "qty": "1200.000",
+    "uom": "EA",
+    "requestedDeliveryDate": "2027-01-20"
+  },
+  "vendors": [
+    {"rfqVendorId": "rv-1", "vendorId": 1, "vendorName": "가상볼트", "status": "SELECTED", "replyDeadline": "2027-01-08T09:00:00Z"},
+    {"rfqVendorId": "rv-2", "vendorId": 2, "vendorName": "가상볼트산업", "status": "SELECTED", "replyDeadline": "2027-01-10T15:00:00Z"},
+    {"rfqVendorId": "rv-3", "vendorId": 3, "vendorName": "예시정밀", "status": "SELECTED", "replyDeadline": "2027-01-08T09:00:00Z"}
+  ]
+}
