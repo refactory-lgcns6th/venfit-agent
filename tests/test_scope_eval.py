@@ -123,6 +123,19 @@ def test_item_name_may_leave_out_whole_words_only(name, wrong):
     assert scope_eval.compare(case, split, None) == wrong
 
 
+@pytest.mark.parametrize("qty", ["500", None])
+def test_unasked_amount_counts_as_wrong(tmp_path, monkeypatch, qty):
+    """등록한 요청 수정만 섞이면 동의를 받지 않으므로 비운 수량도 확인되지 않는다."""
+    case = next(c for c in scope_eval.fixture("requester_scopes.json") if c["id"] == "scope-6")
+    answer = json.loads(scope_eval.answer_key([AIMessage(content=case["text"])]).content)
+    answer["lines"][0]["requestedQty"] = qty
+    monkeypatch.setattr(scope_eval, "fixture", lambda _: [case])
+    monkeypatch.setattr(scope_eval, "answer_key", lambda _: AIMessage(content=json.dumps(answer)))
+    report = asyncio.run(scope_eval.run(tmp_path / "r.json"))
+    assert report["runs"][0]["problems"][0].startswith("수량 비움")
+    assert "확인 요청 0, 틀림 1" in scope_eval.summary(report)
+
+
 def test_unreadable_answer_counts_as_asking_again(score):
     got, first = score("품목은 볼트입니다")
     assert got[0] == "다시 물음" and "확인 요청 1, 틀림 0" in first and "채점 못 함" not in first

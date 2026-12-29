@@ -49,7 +49,14 @@ async def check(harness, scope, case):
     else:
         split = ScopeSplit.model_validate_json(seen[0].answer)
         problems, got = compare(case, split, result.reason), split.model_dump()
-    return {"got": got, "reason": None, "problems": problems, "passed": not problems}
+    return {
+        "got": got,
+        "reason": None,
+        # 이유 없이 끝나면 요청자에게 묻지 않고 접수로 넘어간 것이다.
+        "asked": bool(result.reason),
+        "problems": problems,
+        "passed": not problems,
+    }
 
 
 def compare(case, split, reason):
@@ -107,6 +114,7 @@ def summary(report):
         r
         for r in rows
         if r["problems"]
+        and r["asked"]
         and (
             "다시 물음" in r["problems"]
             or all(p.startswith(("수량 비움", "단위 비움")) for p in r["problems"])
