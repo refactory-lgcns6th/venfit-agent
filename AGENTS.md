@@ -21,12 +21,12 @@
 | [src/venfit_agent/chat.py](src/venfit_agent/chat.py) | R-01 요청 검증과 SSE 응답. [계약 검사](tests/test_chat_api.py)와 로컬 앱에만 모의 인증을 주입한다. |
 | [src/venfit_agent/service.py](src/venfit_agent/service.py) | 실행 API(R-01~R-03) 공통. 백엔드 서비스 토큰 검증과 오류 응답 형식. [검사](tests/test_service.py) |
 | [src/venfit_agent/runs.py](src/venfit_agent/runs.py) | R-02 작업 접수, 백그라운드 실행과 T-34 종료 보고. 작업을 추가할 때는 `WORK`에 등록한다. [검사](tests/test_runs.py) |
-| [src/venfit_agent/converter.py](src/venfit_agent/converter.py) | R-05 PDF 변환 서버. 에이전트와 다른 앱이며 [Dockerfile.converter](Dockerfile.converter)로 이미지를 따로 만든다. [검사](tests/test_converter.py) |
 | [src/venfit_agent/harness/runtime.py](src/venfit_agent/harness/runtime.py) | 공통 실행 진입점. 같은 패키지에서 실행 입력·결과, 모델 초기화와 모델·도구 호출 검사를 관리한다. |
 | [tests/test_runtime.py](tests/test_runtime.py) | 서버 수명 주기, 오프라인 그래프 실행, 예시 설정으로 모델 초기화 검사 |
 | [tests/test_harness.py](tests/test_harness.py) | 합성 브리핑, 도구 제한, 호출 기록과 품목행별 결과·오류 격리 검사 |
 | [roles.py](src/venfit_agent/roles.py)와 [orchestration.py](src/venfit_agent/orchestration.py) | 역할별 지시문·조회 권한·위임 관계와 LangGraph 실행. 변경 시 [위임 검사](tests/test_orchestration.py)를 함께 갱신한다. |
 | [tests/local_chat.py](tests/local_chat.py)와 [테스트 화면](tests/chat_ui/src/app/RealApp.tsx) | [요청자·구매 담당자 채팅 수동 검사](README.md#로컬-채팅-테스트) 전용. 제품 앱과 분리하고 기본값은 모의 모델로 유지한다. [샘플 업무](tests/fakes/lab_workflow.py)는 로컬 합성 자료만 사용한다. |
+| [src/venfit_agent/converter.py](src/venfit_agent/converter.py) | R-05 PDF 변환 서버. 에이전트와 다른 앱이며 [Dockerfile.converter](Dockerfile.converter)로 이미지를 따로 만든다. [검사](tests/test_converter.py) |
 
 ## 개발 명령어
 
