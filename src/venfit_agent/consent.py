@@ -118,8 +118,11 @@ def _quantities(text: str, unit: str) -> set[str]:
         return set()
     text = re.sub(r"\s*~\s*", "~", text.replace(",", ""))
     # "10mm"의 m, "3개월"과 "10개입"의 개는 단위로 읽지 않는다.
-    after = rf"\s?{re.escape(unit)}(?![A-Za-z~]|월|입|들이)"
-    said = set(re.findall(rf"(?<![0-9A-Za-z.~-])([0-9]+(?:\.[0-9]{{1,3}})?){after}", text))
+    number_word = "|".join(NUMERALS)
+    after = rf"\s?{re.escape(unit)}(?![A-Za-z]|월|입(?!니)|들이|~(?:[0-9]|{number_word}))"
+    said = set(
+        re.findall(rf"(?<![0-9A-Za-z.~])(?<![0-9]-)([0-9]+(?:\.[0-9]{{1,3}})?){after}", text)
+    )
     for number, word in enumerate(NUMERALS, 1):
         if re.search(rf"(?<![가-힣~])(?<![열물른흔]\s){word}{after}", text):
             said.add(str(number))

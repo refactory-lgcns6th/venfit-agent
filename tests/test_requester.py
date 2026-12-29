@@ -717,6 +717,7 @@ def goods(*quotes, item="볼트", qty=None, uom=None):
         ("볼트 5-10개", "10", "개", (None, "개")),
         ("볼트 5개 ~ 10개", "5", "개", (None, "개")),
         ("볼트 두~세 개", "3", "개", (None, "개")),
+        ("볼트 두 개~세 개", "2", "개", (None, "개")),
         ("볼트 0개", "0", "개", (None, "개")),
         ("볼트 1.2345kg", "2345", "kg", (None, "kg")),
         ("M8 볼트", "8", None, (None, None)),
@@ -732,6 +733,29 @@ def test_quantity_is_kept_only_when_the_requester_said_it(said, qty, uom, expect
     [line] = results[1].artifacts[0].data["includedLines"]
     assert (line["requestedQty"], line["requestedUom"]) == expected
     assert ("수량 확인 필요" in results[1].answer) == (expected[0] is None)
+
+
+@pytest.mark.parametrize(
+    ("text", "quotes", "uom"),
+    [
+        ("필요한 건 볼트 10개입니다. 설비 점검도 부탁드립니다", ["볼트 10개"], "개"),
+        ("볼트 10박스입니다. 설비 점검도 부탁드립니다", ["볼트 10박스"], "박스"),
+        ("볼트-10개, 설비 점검", ["볼트", "10개"], "개"),
+        ("볼트 10개~ 설비 점검도요~", ["볼트 10개"], "개"),
+    ],
+)
+def test_text_around_the_quantity_does_not_block_consent(text, quotes, uom):
+    split = divided([goods(*quotes, qty="10", uom=uom)])
+    results, _ = turn(["NEW_REQUEST", "OUT_OF_SCOPE"], text=text, split=split)
+    assert results[1].reason == "SCOPE_CONSENT_REQUIRED"
+    assert results[1].artifacts[0].data["includedLines"][0]["requestedQty"] == "10"
+
+
+def test_quantity_said_only_for_the_service_does_not_support_a_cut_quote():
+    split = divided([goods("볼트", "두 개", qty="2", uom="개")], ["설비 두 개 점검"])
+    text = "볼트 열두 개 사고 설비 두 개 점검해 줘"
+    results, _ = turn(["NEW_REQUEST", "OUT_OF_SCOPE"], text=text, split=split)
+    assert results[1].reason == "SCOPE_RESTATE_REQUIRED"
 
 
 @pytest.mark.parametrize(
