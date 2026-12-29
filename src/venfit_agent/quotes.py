@@ -4,13 +4,14 @@ import asyncio
 import logging
 from functools import lru_cache
 from typing import Annotated
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from fastapi import Depends, FastAPI, Response
 from pydantic import BaseModel, Field, model_validator
 
 from .harness import ExecutionHarness, RunContext
 from .harness.model import local_anthropic_model
+from .log import current_trace
 from .service import ApiError, ErrorResponse, verify_caller
 from .tools.quotation import Extracted, RequestedItem, extract, extractor
 
@@ -61,7 +62,7 @@ async def extract_quote(
         tenant_id="unknown",
         actor_id="backend",
         task_run_id=str(body.task_run_id),
-        trace_id=uuid4().hex,
+        trace_id=current_trace.get(),
         agent_id="quotation",
         stage="REPLY",
         purchase_request_id=str(body.purchase_request_id),
@@ -77,15 +78,9 @@ async def extract_quote(
     except TimeoutError:
         extracted, reason = None, "TIMEOUT"
     if extracted is None:
-        error = ApiError(503, "POLICY_UNAVAILABLE", "견적 항목을 추출하지 못했습니다.")
-        error.trace_id = scope.trace_id
-        log = {
-            "trace_id": scope.trace_id,
-            "pr_id": scope.purchase_request_id,
-            "agent_id": scope.agent_id,
-        }
+        log = {"pr_id": scope.purchase_request_id, "agent_id": scope.agent_id}
         logger.warning("견적 추출 실패 %s %s", scope.task_run_id, reason, extra=log)
-        raise error
+        raise ApiError(503, "POLICY_UNAVAILABLE", "견적 항목을 추출하지 못했습니다.")
     response.headers["X-Trace-Id"] = scope.trace_id
     return extracted
 

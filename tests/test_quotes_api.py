@@ -18,6 +18,7 @@ from .fakes.chat import FixedChatModel
 
 PATH = "/agent/v1/quotes/extract"
 RUN = str(uuid4())
+TRACE = uuid4().hex
 BODY = {
     "taskRunId": RUN,
     "purchaseRequestId": str(uuid4()),
@@ -54,7 +55,7 @@ def ask(monkeypatch):
 
         harness = extractor(FixedChatModel(reply=reply))
         monkeypatch.setitem(app.dependency_overrides, resolve_extractor, lambda: harness)
-        return TestClient(app).post(PATH, json=body)
+        return TestClient(app).post(PATH, json=body, headers={"X-Trace-Id": TRACE})
 
     post.seen = seen
     return post
@@ -62,7 +63,7 @@ def ask(monkeypatch):
 
 def test_values_of_the_requested_item(ask):
     response = ask()
-    assert response.status_code == 200 and response.headers["X-Trace-Id"]
+    assert response.status_code == 200 and response.headers["X-Trace-Id"] == TRACE
     pdf = response.json()["pdf"]
     assert (pdf["itemMatched"], pdf["itemMatchReason"]) == (True, "품번이 같음")
     assert pdf["quotedQty"] == {
@@ -107,7 +108,7 @@ def test_wrong_input_never_reaches_the_model(ask, change):
 def test_failed_extraction_can_be_retried(ask, answer):
     response = ask(answer=answer)
     assert response.status_code == 503 and "secret" not in response.text
-    assert response.json()["error"]["traceId"] == response.headers["X-Trace-Id"]
+    assert response.json()["error"]["traceId"] == response.headers["X-Trace-Id"] == TRACE
 
 
 def test_slow_model_stops_before_the_backend_gives_up(ask, monkeypatch):
