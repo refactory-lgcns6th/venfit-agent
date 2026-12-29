@@ -152,7 +152,7 @@ def test_verified_scope_is_bound_to_the_turn(backend, monkeypatch):
     assert response.status_code == 403 and not backend.calls
 
 
-DRAFT = {"channel": "REQUESTER", "purchaseRequestId": "draft-01", "draftVersionNo": 0}
+DRAFT = {"channel": "REQUESTER", "purchaseRequestId": "pr-demo", "draftVersionNo": 1}
 
 
 def test_linked_draft_is_accepted(backend):
