@@ -137,6 +137,13 @@ def test_status_question_without_a_lookup_says_it_could_not_check(ask):
     assert "조회 결과를 확인하지 못해" in texts(events)[0] and seen == ["분류"]
 
 
+def test_status_answer_without_calling_the_lookup_is_withheld(ask, tmp_path):
+    api = HttpTools(transport=httpx.ASGITransport(app=create_app(tmp_path / "demo.sqlite")))
+    draft = {"purchaseRequestId": "pr-demo", "draftVersionNo": 1}
+    events, _, _ = ask(["STATUS"], tools=api.requester_tools(), **draft)
+    assert "조회 결과를 확인하지 못해" in texts(events)[0]
+
+
 def test_lookup_that_is_not_granted_is_not_advertised(ask, tmp_path):
     async def lookup(scope):
         return ToolGrant(scope=scope, running=True, tools=frozenset())
@@ -177,11 +184,15 @@ def test_unexpected_error_in_one_part_keeps_the_other_answers(ask, monkeypatch, 
         return await run_intent(graph, scope, text, intent, **kwargs)
 
     monkeypatch.setattr(requester, "run_intent", broken)
-    events, _, _ = ask(["GENERAL", "STATUS", "NEW_REQUEST"])
+    events, _, _ = ask(
+        ["GENERAL", "STATUS", "NEW_REQUEST"], purchaseRequestId="pr-demo", draftVersionNo=1
+    )
     first, second, third = texts(events)
     assert "답변" in first and second == f"\n\n{FAILED}" and "답변" in third
     assert events[-1][0] == "turn.completed"
     assert caplog.messages == ["requester route failed: STATUS"]
+    [record] = caplog.records
+    assert (record.pr_id, record.agent_id) == ("pr-demo", "requester")
 
 
 @pytest.mark.parametrize(

@@ -218,7 +218,11 @@ async def run_turn(
             answers = await handle(handoff, part)
         except Exception:
             # 예외 내용은 로그 형식이 가린다. 앞에서 보낸 답은 남고 뒤의 경로도 이어 간다.
-            logger.exception("requester route failed: %s", ", ".join(part))
+            logger.exception(
+                "requester route failed: %s",
+                ", ".join(part),
+                extra={"pr_id": scope.purchase_request_id, "agent_id": scope.agent_id},
+            )
             answers = [RunResult(scope, "FAILED", (), (), reason="ROUTE_ERROR")]
         for answer in answers:
             yield answer
