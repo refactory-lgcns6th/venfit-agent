@@ -15,6 +15,7 @@ from .fakes.backend import FakeBackend
 from .fakes.chat import FixedChatModel
 
 PATH = "/agent/v1/chat"
+TRACE = "0123456789abcdef" * 2
 HEADERS = {"Authorization": "Bearer local-mock"}
 TURN = {
     "taskRunId": "run-03",
@@ -71,8 +72,9 @@ def test_r01_briefing_calls_one_tool_and_keeps_ids(backend, partial):
     if not partial:
         backend.briefing_fixture = "briefing_complete.json"
     with TestClient(app) as client:
-        response = client.post(PATH, headers=HEADERS, json=TURN)
+        response = client.post(PATH, headers=HEADERS | {"X-Trace-Id": TRACE}, json=TURN)
     intent, answer = events(response)
+    assert response.headers["x-trace-id"] == TRACE
     assert intent == {"intentKind": "BRIEFING", "toolInvocationAllowed": True}
     assert "회신 1건" in answer
     if partial:
@@ -81,7 +83,7 @@ def test_r01_briefing_calls_one_tool_and_keeps_ids(backend, partial):
         assert "실패" not in answer
         assert answer.index("기한 초과") < answer.index("회신 확인") < answer.index("승인 검토")
     [(name, scope)] = backend.calls
-    assert name == "T-06" and scope.agent_id == "buyer"
+    assert name == "T-06" and scope.agent_id == "buyer" and scope.trace_id == TRACE
     assert (scope.task_run_id, scope.conversation_id, scope.turn_id) == (
         "run-03",
         "conversation-01",
@@ -256,3 +258,25 @@ def test_local_r01_uses_mock_only():
         assert (
             client.post(PATH, json=TURN | {"mode": "anthropic"}, headers=HEADERS).status_code == 422
         )
+
+
+@pytest.mark.parametrize("failure", ["scope", "policy", "permission", "input", "token"])
+def test_refusal_keeps_the_callers_trace_id(backend, monkeypatch, failure):
+    """사용자가 보는 번호는 백엔드가 보낸 번호이므로 오류 응답도 같은 번호를 써야 한다."""
+    if failure == "scope":
+        other = local_chat.mock_execution(ChatTurn(**TURN | {"turnId": "other"}))
+        monkeypatch.setitem(app.dependency_overrides, resolve_chat, lambda: other)
+    elif failure in {"policy", "permission"}:
+
+        async def lookup(self, scope):
+            if failure == "policy":
+                raise TimeoutError
+            return None
+
+        monkeypatch.setattr(local_chat.FakePermissions, "__call__", lookup)
+    body = TURN | ({"text": " "} if failure == "input" else {})
+    headers = {"X-Trace-Id": TRACE} | ({} if failure == "token" else HEADERS)
+    with TestClient(app) as client:
+        response = client.post(PATH, json=body, headers=headers)
+    assert response.status_code >= 400
+    assert response.json()["error"]["traceId"] == response.headers["x-trace-id"] == TRACE
