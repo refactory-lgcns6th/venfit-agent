@@ -121,12 +121,12 @@ def _quantities(text: str, unit: str) -> set[str]:
     number_word = "|".join(NUMERALS)
     after = (
         rf"\s?{re.escape(unit)}(?![A-Za-z]|월|입(?!니)|들이|~(?:[0-9]|{number_word})"
-        r"|\s?(?:쯤|정도|가량|내외|안팎|남짓))"
+        r"|\s?(?:쯤|정도|가량|내외|안팎|남짓|전후))"
     )
-    # "약 10개", "한 10개"
-    about = r"(?<!\s약)(?<!\s약\s)(?<!대략)(?<!대략\s)(?<!\s한\s)"
+    # "약 10개", "대충10개". 앞말은 붙여 쓰거나 띄어 쓴다.
+    about = "".join(rf"(?<!{w})(?<!{w}\s)" for w in (r"\s약", r"\s한", "대략", "대충", "얼추"))
     # "두 세 개", "열 두 개"
-    joined = "".join(rf"(?<!\s{word}\s)" for word in NUMERALS) + r"(?<![물른흔]\s)"
+    joined = "".join(rf"(?<!\s{word}\s)" for word in NUMERALS) + r"(?<![열물른흔]\s)"
     said = set(
         re.findall(rf"{about}(?<![0-9A-Za-z.~])(?<![0-9]-)([0-9]+(?:\.[0-9]{{1,3}})?){after}", text)
     )
