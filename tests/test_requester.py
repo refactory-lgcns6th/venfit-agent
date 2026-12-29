@@ -706,6 +706,12 @@ def goods(*quotes, item="볼트", qty=None, uom=None):
         ("M8 볼트 열개", "10", "개", ("10", "개")),
         ("볼트 두 개", "3", "개", (None, "개")),
         ("볼트 열두 개", "2", "개", (None, "개")),
+        ("볼트 열 두 개", "2", "개", (None, "개")),
+        ("10mm 호스 5m", "5", "m", ("5", "m")),
+        ("10mm 호스 5m", "10", "m", (None, "m")),
+        ("10개입 볼트 2박스", "10", "개", (None, "개")),
+        ("10개들이 볼트 2박스", "10", "개", (None, "개")),
+        ("3개월 쓸 볼트 10개", "3", "개", (None, "개")),
         ("볼트 10개", "500", "개", (None, "개")),
         ("볼트 0개", "0", "개", (None, "개")),
         ("볼트 1.2345kg", "2345", "kg", (None, "kg")),
@@ -715,7 +721,7 @@ def goods(*quotes, item="볼트", qty=None, uom=None):
     ],
 )
 def test_quantity_is_kept_only_when_the_requester_said_it(said, qty, uom, expected):
-    split = divided([goods(said, qty=qty, uom=uom)])
+    split = divided([goods(said, item="호스" if "호스" in said else "볼트", qty=qty, uom=uom)])
     text = f"{said} 사고 설비 점검도 해 줘"
     results, _ = turn(["NEW_REQUEST", "OUT_OF_SCOPE"], text=text, split=split)
     [line] = results[1].artifacts[0].data["includedLines"]

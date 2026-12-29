@@ -33,7 +33,7 @@ INSTRUCTIONS = """\
 
 - lines: 새로 사 달라는 부품, 자재, 소모품. 품목마다 하나씩 만든다.
   - quotes: 그 품목의 이름, 규격, 수량, 희망일을 말한 부분. 떨어져 있으면 나눠서 모두 옮긴다.
-    여러 품목에 함께 걸린 조건은 품목마다 옮긴다. 접수하지 않는 일은 넣지 않는다.
+    여러 품목에 함께 걸린 조건과 앞에서 말하고 생략한 품목명은 품목마다 옮긴다. 접수하지 않는 일은 넣지 않는다.
   - itemName: quotes에 나온 품목명
   - requestedQty, requestedUom: quotes에 나온 수량과 단위. 수량은 숫자로 적는다. 말하지 않았으면 null로 둔다.
 - excluded: 접수하지 않는 일. 설비와 자산 구매, 도면대로 만드는 주문제작, 외주 가공, 설치와 수리 같은 용역,
@@ -115,10 +115,11 @@ def _amount(line: Line) -> tuple[str | None, str | None]:
     raw, unit = _raw(line).replace(",", ""), _plain(line.requestedUom or "")
     if not unit or unit not in raw:
         return None, None
-    after = rf"\s?{re.escape(unit)}"
+    # "10mm"의 m, "3개월"과 "10개입"의 개는 단위로 읽지 않는다.
+    after = rf"\s?{re.escape(unit)}(?![A-Za-z]|월|입|들이)"
     said = re.findall(rf"(?<![0-9A-Za-z.])([0-9]+(?:\.[0-9]{{1,3}})?){after}", raw)
     for number, word in enumerate(NUMERALS, 1):
-        if re.search(rf"(?<![가-힣]){word}{after}", raw):
+        if re.search(rf"(?<![가-힣])(?<![열물른흔]\s){word}{after}", raw):
             said.append(str(number))
     qty = (line.requestedQty or "").replace(",", "")
     return (qty if qty in said and float(qty) else None), unit
