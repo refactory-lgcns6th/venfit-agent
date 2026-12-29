@@ -15,10 +15,13 @@
 | R-01 `POST /agent/v1/chat` | `taskRunId`, `conversationId`, `turnId`, `channel`, `text` | 서비스 계정 토큰. 채팅 응답을 SSE로 전달 |
 | R-02 `POST /agent/v1/runs` | `taskRunId`, `task`, `purchaseRequestId`, `purchaseRequestLineId`, `input`, `resume` | 서비스 계정 토큰. 업무별 입력으로 실행 시작 또는 재개. 202와 `taskRunId` 반환 |
 | R-03 `POST /agent/v1/runs/{taskRunId}/stop` | `reason` | 서비스 계정 토큰. 담당자 보류 시 중단 사유는 `BUYER_HOLD`. 202와 `taskRunId` 반환 |
+| R-04 `POST /agent/v1/quotes/extract` | `taskRunId`, `purchaseRequestId`, `purchaseRequestLineId`, `mailBody`, `markdown`, `itemName`, `itemCode`, `specs` | 서비스 계정 토큰. 메일과 PDF별 값, 원문 문구, 위치와 품목 일치 여부 반환 |
 
 현재 [채팅 경로](../src/venfit_agent/chat.py)는 잘못된 입력을 422로, 확인된 실행 범위와 다른 요청을 403으로 거부한다. 제품 서버는 [호출자 검증](../src/venfit_agent/service.py)에서 클러스터 공개 키로 서비스 토큰의 서명·발급자·대상·만료·`sub`를 확인한다. 기준값은 `CALLER_TOKEN_ISSUER`, `CALLER_TOKEN_AUDIENCE`, `CALLER_ALLOWED_SUBJECT`로 받는다. 토큰이 없거나 틀리면 401, 공개 키를 받지 못하거나 설정이 없으면 503을 반환한다. 서버 간 시계 차이는 30초까지 허용한다. 토큰이 맞아도 실행 정보 조회가 연결될 때까지 503을 유지한다. [로컬 앱](../tests/local_chat.py)에서만 모의 실행을 제공한다. 로컬 의도명과 추적 ID는 테스트용이다. `turn.completed`는 응답 종료를 뜻하며 업무 성공을 보장하지 않는다.
 
 R-01은 SSE를 열기 전에 [현재 도구 권한](agent-roles-and-boundaries.md#도구-호출-권한-검사)을 확인한다. 허용된 조회 후보가 모두 거부되면 403, 정책을 확인할 수 없으면 503을 반환한다. 오류 응답의 `error.traceId`는 `X-Trace-Id`와 같다. `intent.toolInvocationAllowed`는 시작 역할의 모델에 노출할 수 있는 도구가 있는지 나타낸다. 스트림을 연 뒤 권한이 철회되면 도구 결과를 숨기고 중단 안내와 `turn.completed`를 보낸다.
+
+R-05 `POST /convert`는 에이전트가 아니라 [PDF 변환 서버](../src/venfit_agent/converter.py)가 받는다. PDF 원본(`application/pdf`)을 보내면 `{markdown, scanned}`를 반환한다. 서비스 계정 토큰을 확인하고, 변환 중이면 바로 503, 읽을 수 없거나 한도를 넘은 PDF는 422로 거절한다.
 
 [작업 실행 경로](../src/venfit_agent/runs.py)는 R-02를 받으면 작업이 끝나기 전에 202를 반환하고, 같은 프로세스에서 실행한 뒤 T-34로 결과를 알린다. 지금은 `QUOTE_COMPARE`(T-17)만 실행하며 나머지 작업은 422로 거절한다.
 
@@ -29,6 +32,13 @@ R-01은 SSE를 열기 전에 [현재 도구 권한](agent-roles-and-boundaries.m
 - **설정:** `TOOL_API_URL`이나 `TOOL_API_TOKEN_FILE`을 쓸 수 없으면 작업을 받지 않고 503을 반환한다.
 
 R-03과 중단한 실행의 재개는 후속 구현 범위다.
+
+[견적 항목 추출 경로](../src/venfit_agent/quotes.py)는 백엔드의 `QUOTE_EXTRACT`가 부르는 R-04다. 값만 뽑아 응답하고 저장과 원문 대조는 백엔드가 한다.
+
+- **요청 품목:** 여러 행 중 어느 행을 읽을지 고르는 데만 쓴다. 행이 불명확하거나 같은 품목이 여러 행이면 품목·수량·단가·금액을 비운다. 합계에 다른 품목이 들어 있으면 최종 금액을 비운다.
+- **품목 일치:** `itemMatched`와 `itemMatchReason`은 원문별로 준다. 품목을 언급하지 않은 원문은 `null`이다.
+- **실패:** 입력 오류는 422, 모델 오류·형식 오류·110초 초과·모델 설정 누락은 503이다. 백엔드는 503만 다시 시도한다.
+- **후속 범위:** 사용량 기록(T-24·T-33)과 AWS용 모델 설정은 아직 없다.
 
 ## 구매 담당자 조회 도구
 
@@ -44,7 +54,7 @@ R-03과 중단한 실행의 재개는 후속 구현 범위다.
 | T-26 `work-records.list` | `/purchase-request-lines/{purchaseRequestLineId}/work-records` | 품목행의 단계·보류 여부와 기록을 조회한다. 함께 반환된 PR 전체 기록과 구분한다. |
 | T-28 `recommendation.get` | `/purchase-request-lines/{purchaseRequestLineId}/recommendation` | 저장된 추천 결과를 U-040과 같은 형식으로 조회한다. `evalRunId` 생략 시 최신 결과를 쓴다. 저장은 업체 추천 에이전트만 할 수 있다. |
 
-- 도구 호출과 R-01~R-03은 호출 대상을 지정한 Kubernetes ServiceAccount 단기 토큰을 쓴다. 사용자 토큰은 AI로 전달하지 않는다. 도구 공통 헤더는 `X-Agent-Id`, `X-Run-Id`(백엔드의 `taskRunId`), `X-Pr-Id`, `X-Stage`이며 필요 시 `X-Pr-Line-Id`를 추가한다. 백엔드는 실행 상태, 최초 실행자의 현재 권한, 대상과 호출 주체, 업무 단계를 다시 확인한다.
+- 도구 호출과 R-01~R-04는 호출 대상을 지정한 Kubernetes ServiceAccount 단기 토큰을 쓴다. 사용자 토큰은 AI로 전달하지 않는다. 도구 공통 헤더는 `X-Agent-Id`, `X-Run-Id`(백엔드의 `taskRunId`), `X-Pr-Id`, `X-Stage`이며 필요 시 `X-Pr-Line-Id`를 추가한다. 백엔드는 실행 상태, 최초 실행자의 현재 권한, 대상과 호출 주체, 업무 단계를 다시 확인한다.
 - 하네스가 도구와 인자를 검사하고 백엔드가 현재 권한을 다시 확인한다. 권한 밖이거나 권한을 확인할 수 없는 대상은 `404 NOT_FOUND`로 처리하고 후보와 건수에서 제외한다. 요청과 다른 품목행·업체·버전의 결과를 쓰지 않는다.
 - 추가 추천·근거 보완, 견적·회신·비교, 협상, 최종 검토는 [담당 에이전트와 워크플로](agent-roles-and-boundaries.md#요청은-어디로-가는가)에 위임한다. 확인한 대상과 필요한 버전만 전달하고 위임으로 권한을 넓히지 않는다.
 
@@ -74,7 +84,7 @@ R-03과 중단한 실행의 재개는 후속 구현 범위다.
 
 - 배포 환경에서 실제 발급자의 서비스 토큰과 공개 키로 R-01 인증을 시험한다.
 - `purchaseRequestId`가 없는 R-02는 422로 거절한다. 백엔드가 이 값을 보내기 전에는 `AGENT_RUNS_ENABLED`를 켜지 않는다.
-- uvicorn은 열린 요청이 끝난 뒤에 작업을 정리한다. 채팅 SSE를 열기 전에 `--timeout-graceful-shutdown`을 5초 이하로 줄이거나 파드 종료 유예를 늘려, 작업 정리에 25초를 남긴다.
+- uvicorn은 열린 요청이 끝난 뒤에 작업을 정리한다. R-04는 최대 110초, 채팅 SSE는 답변이 끝날 때까지 열려 있으므로 `--timeout-graceful-shutdown`을 5초로 두어 작업 정리에 25초를 남긴다. 5초 안에 끝나지 않은 R-04는 5xx로 끝나고 백엔드가 다시 요청한다.
 - 백엔드의 `AGENT_RUNS_ENABLED`를 켜면 지원하지 않는 작업이 실패로 끝난다. 작업별로 켜는 방법을 정한 뒤 켠다.
 - 실행 범위와 `task_run.trace_id` 조회 경로, 특정 PR을 고르기 전 브리핑의 `X-Pr-Id` 처리 방식을 백엔드·인프라 담당과 확인한다.
 - 권한 철회, 부분 실패, 오래된 카드와 중복 클릭을 실제 백엔드 응답으로 검증한다. 대화 한 턴을 Phoenix까지 추적하고 파드 재시작 뒤 체크포인트 복구와 업무 테이블 접근 차단을 확인한다.
