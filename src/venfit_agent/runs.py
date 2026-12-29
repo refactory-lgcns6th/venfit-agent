@@ -3,13 +3,14 @@
 import asyncio
 import logging
 from typing import Annotated, Literal
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from fastapi import Depends, FastAPI, Request, Response
 from pydantic import BaseModel, Field, create_model, model_validator
 
 from .clients.backend import ToolClient
 from .harness.state import ToolError
+from .log import current_trace
 from .service import ApiError, ErrorResponse, verify_caller
 
 logger = logging.getLogger(__name__)
@@ -154,7 +155,7 @@ async def start_run(
     runs: Runs = request.app.state.runs
     if run.resume and not runs.running(run.task_run_id):
         raise ApiError(409, "NOT_RESUMABLE", "이어서 실행할 수 없는 작업입니다.")
-    trace_id = uuid4().hex
+    trace_id = current_trace.get()
     if run.task_run_id not in runs.tasks:
         try:
             tools = ToolClient.configured()
