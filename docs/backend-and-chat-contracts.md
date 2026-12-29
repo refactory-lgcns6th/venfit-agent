@@ -15,6 +15,7 @@
 | R-01 `POST /agent/v1/chat` | `taskRunId`, `conversationId`, `turnId`, `channel`, `text` | 서비스 계정 토큰. 채팅 응답을 SSE로 전달 |
 | R-02 `POST /agent/v1/runs` | `taskRunId`, `task`, `purchaseRequestId`, `purchaseRequestLineId`, `input`, `resume` | 서비스 계정 토큰. 업무별 입력으로 실행 시작 또는 재개. 202와 `taskRunId` 반환 |
 | R-03 `POST /agent/v1/runs/{taskRunId}/stop` | `reason` | 서비스 계정 토큰. 담당자 보류 시 중단 사유는 `BUYER_HOLD`. 202와 `taskRunId` 반환 |
+| R-04 `POST /agent/v1/quotes/extract` | `taskRunId`, `purchaseRequestId`, `purchaseRequestLineId`, `mailBody`, `markdown`, `itemName`, `itemCode`, `specs` | 서비스 계정 토큰. 메일과 PDF별 값, 원문 문구, 위치와 품목 일치 여부 반환 |
 
 현재 [채팅 경로](../src/venfit_agent/chat.py)는 잘못된 입력을 422로, 확인된 실행 범위와 다른 요청을 403으로 거부한다. 제품 서버는 [호출자 검증](../src/venfit_agent/service.py)에서 클러스터 공개 키로 서비스 토큰의 서명·발급자·대상·만료·`sub`를 확인한다. 기준값은 `CALLER_TOKEN_ISSUER`, `CALLER_TOKEN_AUDIENCE`, `CALLER_ALLOWED_SUBJECT`로 받는다. 토큰이 없거나 틀리면 401, 공개 키를 받지 못하거나 설정이 없으면 503을 반환한다. 서버 간 시계 차이는 30초까지 허용한다. 토큰이 맞아도 실행 정보 조회가 연결될 때까지 503을 유지한다. [로컬 앱](../tests/local_chat.py)에서만 모의 실행을 제공한다. 로컬 의도명과 추적 ID는 테스트용이다. `turn.completed`는 응답 종료를 뜻하며 업무 성공을 보장하지 않는다.
 
@@ -29,6 +30,13 @@ R-01은 SSE를 열기 전에 [현재 도구 권한](agent-roles-and-boundaries.m
 - **설정:** `TOOL_API_URL`이나 `TOOL_API_TOKEN_FILE`을 쓸 수 없으면 작업을 받지 않고 503을 반환한다.
 
 R-03과 중단한 실행의 재개는 후속 구현 범위다.
+
+[견적 항목 추출 경로](../src/venfit_agent/quotes.py)는 백엔드의 `QUOTE_EXTRACT`가 부르는 R-04다. 값만 뽑아 응답하고 저장과 원문 대조는 백엔드가 한다.
+
+- **요청 품목:** 여러 행 중 어느 행을 읽을지 고르는 데만 쓴다. 행이 불명확하거나 같은 품목이 여러 행이면 품목·수량·단가·금액을 비운다. 합계에 다른 품목이 들어 있으면 최종 금액을 비운다.
+- **품목 일치:** `itemMatched`와 `itemMatchReason`은 원문별로 준다. 품목을 언급하지 않은 원문은 `null`이다.
+- **실패:** 입력 오류는 422, 모델 오류·형식 오류·110초 초과·모델 설정 누락은 503이다. 백엔드는 503만 다시 시도한다.
+- **후속 범위:** 사용량 기록(T-24·T-33)과 AWS용 모델 설정은 아직 없다.
 
 ## 구매 담당자 조회 도구
 
