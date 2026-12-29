@@ -197,8 +197,13 @@ async def run_turn(
             continue
         checked = ()
         if handoff == "intake" and "OUT_OF_SCOPE" in intents:
-            new_draft = "DRAFT_UPDATE" not in part or not has_draft
-            scoped = await check_scope(splitter, scope, text, new_draft=new_draft)
+            scoped = await check_scope(
+                splitter,
+                scope,
+                text,
+                new_request="NEW_REQUEST" in part,
+                changes_draft="DRAFT_UPDATE" in part and has_draft,
+            )
             if scoped.reason:
                 results.append(scoped)
                 continue

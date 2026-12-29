@@ -694,12 +694,50 @@ def test_goods_mixed_with_services_wait_for_consent(intents, has_draft):
     assert [call.name for call in results[1].calls] == ["model"]
 
 
-@pytest.mark.parametrize("qty", ["0", "-3", "약 10", "1.2345", "두"])
-def test_unreadable_quantity_is_left_for_the_requester(qty):
-    split = divided([{**BOLT, "requestedQty": qty}])
-    results, _ = turn(["NEW_REQUEST", "OUT_OF_SCOPE"], text=MIXED, split=split)
-    assert results[1].artifacts[0].data["includedLines"][0]["requestedQty"] is None
-    assert "수량 확인 필요" in results[1].answer
+def goods(*quotes, item="볼트", qty=None, uom=None):
+    return {"quotes": quotes, "itemName": item, "requestedQty": qty, "requestedUom": uom}
+
+
+@pytest.mark.parametrize(
+    ("said", "qty", "uom", "expected"),
+    [
+        ("볼트 2.5kg", "2.5", "kg", ("2.5", "kg")),
+        ("볼트 두 개", "2", "개", ("2", "개")),
+        ("M8 볼트 열개", "10", "개", ("10", "개")),
+        ("볼트 두 개", "3", "개", (None, "개")),
+        ("볼트 열두 개", "2", "개", (None, "개")),
+        ("볼트 10개", "500", "개", (None, "개")),
+        ("볼트 0개", "0", "개", (None, "개")),
+        ("볼트 1.2345kg", "2345", "kg", (None, "kg")),
+        ("M8 볼트", "8", None, (None, None)),
+        ("볼트", "500", "박스", (None, None)),
+        ("볼트 10개", "열 개쯤", "개", (None, "개")),
+    ],
+)
+def test_quantity_is_kept_only_when_the_requester_said_it(said, qty, uom, expected):
+    split = divided([goods(said, qty=qty, uom=uom)])
+    text = f"{said} 사고 설비 점검도 해 줘"
+    results, _ = turn(["NEW_REQUEST", "OUT_OF_SCOPE"], text=text, split=split)
+    [line] = results[1].artifacts[0].data["includedLines"]
+    assert (line["requestedQty"], line["requestedUom"]) == expected
+    assert ("수량 확인 필요" in results[1].answer) == (expected[0] is None)
+
+
+@pytest.mark.parametrize(
+    ("text", "quotes", "item", "excluded"),
+    [
+        ("필터 사고 필터 교체도 해 줘", ["필터"], "필터", "필터  교체"),
+        ("모터 10개 사고 모터 설치도 해 줘", ["모터", "10개"], "모터", "모터 설치"),
+        ("내일까지 볼트 사고 내일까지 점검해 줘", ["볼트", "내일까지"], "볼트", "내일까지 점검"),
+    ],
+)
+def test_word_said_for_both_goods_and_service_does_not_block_consent(text, quotes, item, excluded):
+    split = divided([goods(*quotes, item=item)], [excluded])
+    results, _ = turn(["NEW_REQUEST", "OUT_OF_SCOPE"], text=text, split=split)
+    assert results[1].reason == "SCOPE_CONSENT_REQUIRED"
+    data = results[1].artifacts[0].data
+    assert data["includedLines"][0]["rawText"] == " ".join(quotes)
+    assert data["excludedServices"] == [" ".join(excluded.split())]
 
 
 @pytest.mark.parametrize(
@@ -708,26 +746,38 @@ def test_unreadable_quantity_is_left_for_the_requester(qty):
         divided(excluded=["설비 수리"]),
         divided([{**BOLT, "quotes": ["M10 볼트"]}]),
         divided([{**BOLT, "quotes": ["M8 볼트", " "]}]),
-        divided([{**BOLT, "itemName": " "}]),
+        divided([goods()]),
+        divided([goods("장갑", item=" ")]),
+        divided([goods("장갑", item="서보 모터")]),
+        divided([goods("M8 볼트 1", qty="1")]),
+        divided([goods("000개", item="개")]),
         divided(registered=["PR-0001 수량 변경"]),
-        divided([{**BOLT, "quotes": ["장갑 사고 설비 점검도"]}]),
-        divided(excluded=["장갑 사고 설비 점검"], lines=[{**BOLT, "quotes": ["장갑"]}]),
+        divided([goods("장갑 사고 설비 점검도", item="장갑")]),
+        divided([goods("장갑 사고 설비", item="장갑")]),
+        divided([goods("장갑", item="장갑")], ["장갑 사고 설비 점검"]),
         divided([], [], [" "]),
         divided(excluded=[]),
         divided(lines=[]),
+        divided([], [], ["볼트는 다음 주까지"]),
         {"lines": "형식이 다른 답"},
     ],
     ids=[
         "하지 않은 용역",
         "바꾼 규격",
         "빈 인용",
+        "인용 없음",
         "빈 품목명",
+        "하지 않은 품목명",
+        "뒤가 잘린 수량",
+        "앞이 잘린 수량",
         "하지 않은 수정",
         "품목에 든 용역",
+        "일부만 겹친 용역",
         "용역에 든 품목",
         "빈 수정",
         "뺄 일 없음",
         "품목 없음",
+        "품목 없이 수정만",
         "형식 오류",
     ],
 )
@@ -746,7 +796,8 @@ def test_consent_is_not_offered_while_changing_an_existing_draft(intents):
 
 @pytest.mark.parametrize("intent", ["NEW_REQUEST", "DRAFT_UPDATE"])
 def test_change_to_a_registered_request_does_not_block_intake(intent):
-    split = divided([], [], ["PR-0001 수량 바꿔"])
+    lines = [goods("볼트 10개")] if intent == "NEW_REQUEST" else []
+    split = divided(lines, [], ["PR-0001 수량 바꿔"])
     text = "볼트 10개 사고 PR-0001 수량 바꿔 줘"
     results, seen = turn([intent, "OUT_OF_SCOPE"], has_draft=True, text=text, split=split)
     assert [(r.reason, r.path) for r in results] == [
