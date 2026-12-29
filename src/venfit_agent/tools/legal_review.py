@@ -137,11 +137,12 @@ def deal_facts(current: Decimal | None, target: Decimal | None) -> dict[str, str
 
 
 # "제4·11조" holds two numbers. Without 제 the number must touch 조, so "SUS304 조달" is no article.
-NUMBERS = r"\d+(?:\s*(?:[·ㆍ・,~]|및)\s*\d+)*"
+# When in doubt this reads an article: the model then writes again, while a missed one is saved.
+NUMBERS = r"\d+(?:\s*(?:[·ㆍ・,~/-]|및|와|과|또는|내지)\s*제?\s*\d+)*"
 ARTICLE = re.compile(
-    rf"(?:제\s*({NUMBERS})\s*|(?<![A-Za-z0-9])({NUMBERS}))조(?!건|정|달|립|각|항|\s*원)"
+    rf"(?:제\s*({NUMBERS})\s*조|(?<![A-Za-z0-9])({NUMBERS})조(?!건|정|달|립|각(?!호)))"
     # "제11조의2" is another article, "제11조의 60일" is not.
-    r"(?:\s*의\s*(\d+)(?!\d|일|개|가지|년|주|회|번|배|항|%))?"
+    r"(?:\s*의(\d+)|\s*의\s+(\d+)(?!\d|일|영업일|개|가지|년|주|회|번|배|차|항|%))?"
 )
 
 
@@ -150,8 +151,9 @@ def articles(text: str) -> set[str]:
     # shortcut: the law's name and the paragraph are not compared, so 제4조 of another law passes;
     # add them if they show up in the evaluation.
     found = set()
-    for marked, bare, branch in ARTICLE.findall(text):
+    for marked, bare, joined, spaced in ARTICLE.findall(text):
         *others, last = map(int, re.findall(r"\d+", marked or bare))
+        branch = joined or spaced
         found |= {f"제{number}조" for number in others}
         found.add(f"제{last}조의{int(branch)}" if branch else f"제{last}조")
     return found

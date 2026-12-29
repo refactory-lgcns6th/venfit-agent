@@ -16,6 +16,7 @@ from venfit_agent.tools.legal_review import (
     QUESTION_INSTRUCTIONS,
     REVIEW_INSTRUCTIONS,
     Outcome,
+    articles,
     questioner,
     review_mail,
     reviewer,
@@ -238,6 +239,7 @@ BAD = [
     {"reasonText": "제11, 4조에 비춰 사유가 필요합니다."},
     {"reasonText": "제4 및 11조에 비춰 사유가 필요합니다."},
     {"reasonText": "제11조의 2에 비춰 협의가 필요합니다."},
+    {"reasonText": "제4조 원사업자의 대금 결정 금지에 비춰 사유가 필요합니다."},
     {"revisionSuggestion": "제16조의2에 따라 고칩니다."},
     {"missingInfo": ["제3조의 서면이 있는지"]},
     {"reviewRating": "RISK", "revisionSuggestion": " "},
@@ -284,6 +286,37 @@ def test_supported_review_is_saved_at_once(run, good):
     assert outcome.rating == (GOOD | good)["reviewRating"]
     assert len(seen.reviews) == len(seen.saves) == 1
     assert seen.saves[0]["reasonText"] == (GOOD | good)["reasonText"]
+
+
+@pytest.mark.parametrize(
+    ("text", "found"),
+    [
+        ("제16조의2제1항, 제3조제4항", "제16조의2 제3조"),
+        ("제 16 조의 2에 따라", "제16조의2"),
+        ("제11조의2일 때", "제11조의2"),
+        ("제11조의 60일, 제12조의 10영업일, 제13조의 2차 협력사", "제11조 제12조 제13조"),
+        ("하도급법4조와 11조의2", "제4조 제11조의2"),
+        ("제4·11조", "제4조 제11조"),
+        ("제4·제11조", "제4조 제11조"),
+        ("제4, 5 및 11조", "제4조 제5조 제11조"),
+        ("제4 또는 11조", "제4조 제11조"),
+        ("제4-11조, 제13~15조", "제4조 제11조 제13조 제15조"),
+        ("제16조의2·4조", "제16조의2 제4조"),
+        # Words that follow an article must not hide it.
+        ("제4조 원칙, 제5조 정당한 사유, 제6조 각 호, 제7조각호", "제4조 제5조 제6조 제7조"),
+        ("하도급법 4조 원사업자, 5조항, 6조각호", "제4조 제5조 제6조"),
+        ("SUS304 조달, KS B 1002 조건, 1002조건, 3조립, 10조각, M10조정", ""),
+    ],
+)
+def test_article_numbers(text, found):
+    assert articles(text) == set(found.split())
+
+
+def test_every_separator_and_unit():
+    for mark in [*"·ㆍ・,~/-", "및", "와", "과", "또는", "내지"]:
+        assert articles(f"제4{mark}11조") == {"제4조", "제11조"}, mark
+    for unit in ("일", "영업일", "개", "가지", "년", "주", "회", "번", "배", "차", "항", "%"):
+        assert articles(f"제11조의 60{unit}") == {"제11조"}, unit
 
 
 def test_blank_missing_info_is_not_saved(run):
