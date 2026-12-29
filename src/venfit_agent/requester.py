@@ -4,7 +4,8 @@ import re
 from collections.abc import Collection
 from dataclasses import replace
 
-from .harness import RunContext, RunResult
+from .consent import check_scope
+from .harness import ExecutionHarness, RunContext, RunResult
 from .harness.state import ToolArtifact
 from .intent import Intent
 from .orchestration import AgentGraph
@@ -173,6 +174,7 @@ async def run_turn(
     intents: Collection[Intent],
     *,
     has_draft: bool,
+    splitter: ExecutionHarness,
 ) -> list[RunResult]:
     """섞인 말을 경로별로 나눠 처리한다. 한 경로가 중단돼도 나머지 답변은 남긴다."""
     parts: dict[tuple[tuple[str, ...], AgentId | None], list[Intent]] = {}
@@ -192,18 +194,26 @@ async def run_turn(
                 "이미 등록한 요청은 고칠 수 없고 ERP에서 삭제해야 합니다."
             )
             results.append(ask("DRAFT_NOT_FOUND", answer))
-        elif handoff == "intake" and "OUT_OF_SCOPE" in intents:
-            # shortcut: 뺄 일을 짚어 주지 않고 다시 말하게 한다. 용역 제외 동의를 만들면 바꾼다.
-            answer = (
-                "접수할 수 없는 일이 함께 있어 새 요청이나 초안을 아직 처리하지 않았습니다. "
-                "진행하시려면 부품·자재나 초안에 관한 내용만 다시 알려 주세요."
+            continue
+        checked = ()
+        if handoff == "intake" and "OUT_OF_SCOPE" in intents:
+            scoped = await check_scope(
+                splitter,
+                scope,
+                text,
+                new_request="NEW_REQUEST" in part,
+                changes_draft="DRAFT_UPDATE" in part and has_draft,
             )
-            results.append(ask("SCOPE_CONSENT_REQUIRED", answer))
-        else:
-            share = ", ".join(SHARES[intent] for intent in part)
-            focus = f"다음 부분만 처리하고 나머지는 언급하지 않는다: {share}"
-            # 도구를 여는 경로가 STATUS뿐이라 호출 한도를 경로끼리 합쳐 세지 않는다.
-            results += await run_intent(
-                graph, scope, text, part[0], focus=focus if len(parts) > 1 else ""
-            )
+            if scoped.reason:
+                results.append(scoped)
+                continue
+            checked = scoped.calls
+        share = ", ".join(SHARES[intent] for intent in part)
+        focus = f"다음 부분만 처리하고 나머지는 언급하지 않는다: {share}"
+        # 도구를 여는 경로가 STATUS뿐이라 호출 한도를 경로끼리 합쳐 세지 않는다.
+        answers = await run_intent(
+            graph, scope, text, part[0], focus=focus if len(parts) > 1 else ""
+        )
+        answers[0] = replace(answers[0], calls=checked + answers[0].calls)
+        results += answers
     return results
