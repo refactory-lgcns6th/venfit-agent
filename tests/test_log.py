@@ -4,14 +4,21 @@ import logging
 import os
 import subprocess
 import sys
+import threading
+import time
 from datetime import datetime
 from pathlib import Path
 
+import httpx
 import pytest
+import uvicorn
 
+from venfit_agent.chat import ChatExecution, resolve_chat
 from venfit_agent.harness import ExecutionHarness
 from venfit_agent.log import setup_logging
+from venfit_agent.main import app
 
+from . import local_chat
 from .fakes.chat import FixedChatModel
 from .test_harness import buyer
 
@@ -104,3 +111,40 @@ logging.getLogger("venfit_agent").warning("shown")
     )
     [line] = done.stdout.splitlines()
     assert json.loads(line)["msg"] == "shown" and done.stderr == ""
+
+
+def test_crash_while_answering_is_logged_with_the_callers_trace_id(logs, monkeypatch):
+    """답변 도중의 오류와 접속 기록은 uvicorn이 남기므로 실제 서버로 확인한다."""
+
+    async def crash(self, text):
+        raise ValueError("synthetic prompt text")
+
+    monkeypatch.setattr(ChatExecution, "run", crash)
+    monkeypatch.setitem(app.dependency_overrides, resolve_chat, local_chat.resolve_mock_chat)
+    setup_logging()
+    server = uvicorn.Server(uvicorn.Config(app, port=0, log_config=None))
+    thread = threading.Thread(target=server.run)
+    thread.start()
+    try:
+        while not server.started:
+            assert thread.is_alive()
+            time.sleep(0.01)
+        port = server.servers[0].sockets[0].getsockname()[1]
+        turn = {"taskRunId": "r", "conversationId": "c", "turnId": "t", "channel": "BUYER"}
+        # 형식이 다른 번호는 로그에 남기지 않고 새로 만든다.
+        for trace in ("ab" * 16, "bad id"):
+            with pytest.raises(httpx.RemoteProtocolError):
+                httpx.post(
+                    f"http://127.0.0.1:{port}/agent/v1/chat",
+                    json=turn | {"text": "일반 질문"},
+                    headers={"Authorization": "Bearer local-mock", "X-Trace-Id": trace},
+                )
+    finally:
+        server.should_exit = True
+        thread.join()
+    lines = [line for line in logs() if "/chat" in line["msg"] or "ValueError" in line["msg"]]
+    first, second = lines[:2], lines[2:]
+    assert [line["trace_id"] for line in first] == ["ab" * 16] * 2
+    assert len(second) == 2 and len({line["trace_id"] for line in second}) == 1
+    assert len(second[0]["trace_id"]) == 32 and second[0]["trace_id"] != "ab" * 16
+    assert "synthetic" not in json.dumps(lines)
