@@ -28,7 +28,7 @@ R-01은 SSE를 열기 전에 [현재 도구 권한](agent-roles-and-boundaries.m
 - 답변은 경로가 끝나는 대로 `message.delta`로 보내고, 두 번째부터 앞에 빈 줄을 넣는다. 한 경로가 실패하면 그 부분만 실패로 안내하고 나머지 답변은 보낸다.
 - `draftVersionNo`가 1이면 아직 저장하지 않은 빈 초안으로 보고 초안이 없는 것으로 분류한다. 백엔드가 말을 전달하기 전에 빈 초안을 버전 1로 만들기 때문이다.
 
-R-05 `POST /convert`는 에이전트가 아니라 [PDF 변환 서버](../src/venfit_agent/converter.py)가 받는다. PDF 원본(`application/pdf`)을 보내면 `{markdown, scanned}`를 반환한다. 서비스 계정 토큰을 확인하고, 변환 중이면 바로 503, 읽을 수 없거나 한도를 넘은 PDF는 422로 거절한다.
+R-05 `POST /convert`는 에이전트가 아니라 [PDF 변환 서버](../src/venfit_agent/converter.py)가 받는다. PDF 원본(`application/pdf`)을 보내면 `{markdown, scanned}`를 반환한다. 서비스 계정 토큰을 확인하고, 변환 중이면 바로 503, 읽을 수 없거나 한도를 넘은 PDF는 422로 거절하고 이유를 `error.message`에 적는다.
 
 [작업 실행 경로](../src/venfit_agent/runs.py)는 R-02를 받으면 작업이 끝나기 전에 202를 반환하고, 같은 프로세스에서 실행한 뒤 T-34로 결과를 알린다. 지금은 `QUOTE_COMPARE`(T-17)만 실행하며 나머지 작업은 422로 거절한다.
 
