@@ -102,6 +102,8 @@ def _is_quoted(split: ScopeSplit, text: str) -> bool:
     return bool(others) and all(
         all(_has(rest, _plain(quote)) for quote in line.quotes)
         and _has(_raw(line), _plain(line.itemName))
+        # "열두 개"를 "두 개"로 잘라 옮기면 틀린 수량이 원문처럼 보인다.
+        and _quantities(_raw(line), _unit(line)) <= _quantities(rest, _unit(line))
         for line in split.lines
     )
 
@@ -110,19 +112,30 @@ def _raw(line: Line) -> str:
     return " ".join(map(_plain, line.quotes))
 
 
+def _quantities(text: str, unit: str) -> set[str]:
+    """단위와 붙어 나온 수. "5~10개" 같은 범위는 하나로 정할 수 없어 세지 않는다."""
+    if not unit:
+        return set()
+    text = re.sub(r"\s*~\s*", "~", text.replace(",", ""))
+    # "10mm"의 m, "3개월"과 "10개입"의 개는 단위로 읽지 않는다.
+    after = rf"\s?{re.escape(unit)}(?![A-Za-z~]|월|입|들이)"
+    said = set(re.findall(rf"(?<![0-9A-Za-z.~-])([0-9]+(?:\.[0-9]{{1,3}})?){after}", text))
+    for number, word in enumerate(NUMERALS, 1):
+        if re.search(rf"(?<![가-힣~])(?<![열물른흔]\s){word}{after}", text):
+            said.add(str(number))
+    return said
+
+
+def _unit(line: Line) -> str:
+    unit = _plain(line.requestedUom or "")
+    return unit if unit in _raw(line) else ""
+
+
 def _amount(line: Line) -> tuple[str | None, str | None]:
     """원문에 수량과 단위가 붙어 나올 때만 쓴다. 모델이 읽은 수량이 원문과 다르면 비운다."""
-    raw, unit = _raw(line).replace(",", ""), _plain(line.requestedUom or "")
-    if not unit or unit not in raw:
-        return None, None
-    # "10mm"의 m, "3개월"과 "10개입"의 개는 단위로 읽지 않는다.
-    after = rf"\s?{re.escape(unit)}(?![A-Za-z]|월|입|들이)"
-    said = re.findall(rf"(?<![0-9A-Za-z.])([0-9]+(?:\.[0-9]{{1,3}})?){after}", raw)
-    for number, word in enumerate(NUMERALS, 1):
-        if re.search(rf"(?<![가-힣])(?<![열물른흔]\s){word}{after}", raw):
-            said.append(str(number))
-    qty = (line.requestedQty or "").replace(",", "")
-    return (qty if qty in said and float(qty) else None), unit
+    unit, qty = _unit(line), (line.requestedQty or "").replace(",", "")
+    said = qty in _quantities(_raw(line), unit) and float(qty)
+    return qty if said else None, unit or None
 
 
 def _ask_consent(result: RunResult, split: ScopeSplit) -> RunResult:

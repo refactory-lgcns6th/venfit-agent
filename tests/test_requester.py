@@ -713,9 +713,14 @@ def goods(*quotes, item="볼트", qty=None, uom=None):
         ("10개들이 볼트 2박스", "10", "개", (None, "개")),
         ("3개월 쓸 볼트 10개", "3", "개", (None, "개")),
         ("볼트 10개", "500", "개", (None, "개")),
+        ("볼트 5~10개", "10", "개", (None, "개")),
+        ("볼트 5-10개", "10", "개", (None, "개")),
+        ("볼트 5개 ~ 10개", "5", "개", (None, "개")),
+        ("볼트 두~세 개", "3", "개", (None, "개")),
         ("볼트 0개", "0", "개", (None, "개")),
         ("볼트 1.2345kg", "2345", "kg", (None, "kg")),
         ("M8 볼트", "8", None, (None, None)),
+        ("볼트 10", "10", None, (None, None)),
         ("볼트", "500", "박스", (None, None)),
         ("볼트 10개", "열 개쯤", "개", (None, "개")),
     ],
@@ -727,6 +732,23 @@ def test_quantity_is_kept_only_when_the_requester_said_it(said, qty, uom, expect
     [line] = results[1].artifacts[0].data["includedLines"]
     assert (line["requestedQty"], line["requestedUom"]) == expected
     assert ("수량 확인 필요" in results[1].answer) == (expected[0] is None)
+
+
+@pytest.mark.parametrize(
+    ("said", "cut", "qty", "uom"),
+    [
+        ("볼트 열두 개", "두 개", "2", "개"),
+        ("3개월 쓸 볼트 10개", "3개", "3", "개"),
+        ("10개입 볼트 2박스", "10개", "10", "개"),
+        ("10mm 볼트 5m", "10m", "10", "m"),
+        ("볼트 5~10개", "10개", "10", "개"),
+    ],
+)
+def test_quantity_cut_out_of_a_longer_phrase_is_asked_again(said, cut, qty, uom):
+    split = divided([goods("볼트", cut, qty=qty, uom=uom)])
+    text = f"{said} 사고 설비 점검도 해 줘"
+    results, _ = turn(["NEW_REQUEST", "OUT_OF_SCOPE"], text=text, split=split)
+    assert (results[1].reason, results[1].artifacts) == ("SCOPE_RESTATE_REQUIRED", ())
 
 
 @pytest.mark.parametrize(
