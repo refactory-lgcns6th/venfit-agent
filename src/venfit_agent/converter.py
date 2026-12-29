@@ -2,13 +2,12 @@
 
 import logging
 from typing import Annotated
-from uuid import uuid4
 
 from fastapi import Depends, FastAPI, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
-from .log import setup_logging
+from .log import current_trace, setup_logging
 from .service import ApiError, ErrorResponse, install_errors, verify_caller
 from .tools import pdf
 
@@ -56,10 +55,9 @@ async def convert(
         raise ApiError(503, "POLICY_UNAVAILABLE", "다른 파일을 변환하고 있습니다.") from None
     except Exception as exc:
         # The message can quote the file, so keep only the type.
-        error = ApiError(503, "POLICY_UNAVAILABLE", "PDF를 변환하지 못했습니다.")
-        logger.error("PDF 변환 오류: %s", type(exc).__name__, extra={"trace_id": error.trace_id})
-        raise error from None
+        logger.error("PDF 변환 오류: %s", type(exc).__name__)
+        raise ApiError(503, "POLICY_UNAVAILABLE", "PDF를 변환하지 못했습니다.") from None
     if converted is None:
         raise ApiError(422, "VALIDATION_FAILED", "읽을 수 없는 PDF입니다.")
-    response.headers["X-Trace-Id"] = uuid4().hex
+    response.headers["X-Trace-Id"] = current_trace.get()
     return Conversion(markdown=converted.markdown, scanned=converted.scanned)

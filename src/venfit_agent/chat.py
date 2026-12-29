@@ -1,7 +1,7 @@
 """R-01. Only the service authentication layer can supply an execution scope."""
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI
@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from .harness import RunContext, RunResult
 from .harness.permissions import PermissionDeniedError
+from .log import current_trace
 from .orchestration import AgentGraph
 from .roles import AgentId
 from .service import ApiError, ErrorResponse, verify_caller
@@ -52,7 +53,9 @@ def _event(name: str, **data: object) -> str:
 
 
 async def chat(turn: ChatTurn, execution: Annotated[ChatExecution, Depends(resolve_chat)]):
-    scope = execution.scope
+    # 조회한 실행 범위의 번호가 달라도 이번 요청의 번호로 기록한다.
+    scope = execution.scope.model_copy(update={"trace_id": current_trace.get()})
+    execution = replace(execution, scope=scope)
     if (
         scope.task_run_id != turn.task_run_id
         or scope.conversation_id != turn.conversation_id

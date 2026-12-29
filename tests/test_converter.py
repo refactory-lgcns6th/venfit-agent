@@ -16,7 +16,7 @@ from venfit_agent.tools import pdf
 def post(monkeypatch):
     monkeypatch.setitem(app.dependency_overrides, verify_caller, lambda: None)
     with TestClient(app) as client:
-        yield lambda content=b"%PDF": client.post("/convert", content=content)
+        yield lambda content=b"%PDF", **kwargs: client.post("/convert", content=content, **kwargs)
 
 
 def test_markdown_and_scan_mark_come_back(post, monkeypatch):
@@ -27,9 +27,9 @@ def test_markdown_and_scan_mark_come_back(post, monkeypatch):
         return pdf.Converted("# 견적서", True)
 
     monkeypatch.setattr(pdf, "to_markdown", convert)
-    response = post()
+    response = post(headers={"X-Trace-Id": "a" * 32})
     assert response.json() == {"markdown": "# 견적서", "scanned": True}
-    assert seen == [b"%PDF"] and response.headers["X-Trace-Id"]
+    assert seen == [b"%PDF"] and response.headers["X-Trace-Id"] == "a" * 32
 
 
 def test_file_that_can_never_be_read_is_422(post, monkeypatch):

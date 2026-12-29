@@ -4,7 +4,11 @@ import json
 import logging
 import sys
 import traceback
+from contextvars import ContextVar
 from datetime import UTC, datetime
+
+# 지금 처리하는 요청의 추적 번호. 요청 밖에서는 None이다.
+current_trace: ContextVar[str | None] = ContextVar("current_trace", default=None)
 
 
 class JsonFormatter(logging.Formatter):
@@ -25,7 +29,7 @@ class JsonFormatter(logging.Formatter):
             "ts": datetime.fromtimestamp(record.created, UTC).isoformat(timespec="milliseconds"),
             "level": record.levelname,
             "service": self.service,
-            "trace_id": getattr(record, "trace_id", None),
+            "trace_id": getattr(record, "trace_id", None) or current_trace.get(),
             "pr_id": getattr(record, "pr_id", None),
             "agent_id": getattr(record, "agent_id", None),
             "msg": msg,
