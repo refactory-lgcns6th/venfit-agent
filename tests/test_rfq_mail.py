@@ -141,6 +141,14 @@ def test_text_that_stays_wrong_is_not_saved(run, bad):
     assert sorted(mail["rfqVendorId"] for mail in saved) == ["rv-2", "rv-3"]
 
 
+def test_shortened_item_name_is_sent_back_with_what_to_fix(run):
+    def reply(asked):
+        return GOOD if "다시 쓰는 이유" in asked else GOOD | {"subject": "M10 육각볼트 견적 요청"}
+
+    drafts, asked, _ = run({"rv-1": rfqs()["rv-1"]}, reply)
+    assert drafts[0].draft_id and "글자 그대로" in asked[1]["다시 쓰는 이유"]
+
+
 def test_own_name_and_item_name_may_contain_numbers_and_another_name(run):
     data = rfqs()
     data["rv-2"]["vendors"][0]["vendorName"] = "가상볼트 21"
@@ -211,6 +219,14 @@ def test_response_of_another_vendor_is_not_used(run):
     assert drafts[0].reason == "VENDOR_MISMATCH" and not asked and not saved
 
 
+def test_payment_terms_are_written_when_given(run):
+    data = rfqs()["rv-1"]
+    data["conditions"] = {"deliveryPlace": None, "paymentTerms": "월말 마감 익월 30일"}
+    _, _, saved = run({"rv-1": data})
+    assert "\n- 결제 조건: 월말 마감 익월 30일\n" in saved[0]["body"]
+    assert "납품 장소" not in saved[0]["body"]
+
+
 @pytest.mark.parametrize(
     ("specs", "line"),
     [
@@ -221,7 +237,7 @@ def test_response_of_another_vendor_is_not_used(run):
         ([{"specName": "길이", "minValue": 1.5, "maxValue": 2, "unit": "m"}], "길이 1.5~2 m"),
         ([{"specName": "압력", "minValue": 10, "unit": "bar"}], "압력 10 bar 이상"),
         ([{"specName": "무게", "maxValue": 0, "unit": "kg"}], "무게 0 kg 이하"),
-        ([{"specName": "두께", "value": 0.00005, "unit": "m"}], "두께 0.00005 m"),
+        ([{"specName": "두께", "value": 0.0000005, "unit": "m"}], "두께 0.0000005 m"),
         ([{"specName": "등급", "value": "010"}], "등급 010"),
     ],
 )

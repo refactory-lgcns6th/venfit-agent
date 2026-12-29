@@ -149,7 +149,7 @@ def problem(mail: Mail, item: str, vendor: str, others: Collection[str]) -> str 
     # shortcut: numbers spelled in Korean pass, the buyer sees them at approval; add a check if
     # they show up in the evaluation.
     if any(c.isnumeric() for c in rest):
-        return "품목명에 없는 숫자가 있다."
+        return "품목명과 업체 이름은 입력의 글자 그대로 쓰고, 그 밖의 숫자는 쓰지 않는다."
     return None
 
 
