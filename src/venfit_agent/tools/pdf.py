@@ -89,7 +89,7 @@ def to_markdown(content: bytes) -> Converted:
         logger.warning("PDF 변환 실패: %s (%s)", result.status.value, names)
         if causes - {FailureCategory.BACKEND_FAILURE, FailureCategory.POLICY}:
             raise RuntimeError("PDF conversion did not finish")
-        raise UnreadableError("PDF의 일부를 읽지 못했습니다.")
+        raise UnreadableError("PDF의 내용을 읽지 못했습니다.")
     # Quotation numbers and terms are often in the header or footer, which Docling omits by default.
     layers = {ContentLayer.BODY, ContentLayer.FURNITURE}
     # Docling reports success even when a page, such as a blurred scan, gave no text.
@@ -130,7 +130,7 @@ def _pages_with_text(document, layers) -> set[int]:
 def _inspect(content: bytes) -> tuple[set[int], bool]:
     """Pages that are not blank, and whether any is a scan."""
     from pypdfium2 import PdfDocument, PdfiumError
-    from pypdfium2.raw import FPDF_ERR_PASSWORD, FPDF_PAGEOBJ_IMAGE
+    from pypdfium2.raw import FPDF_ERR_PASSWORD, FPDF_ERR_SECURITY, FPDF_PAGEOBJ_IMAGE
 
     if len(content) > MAX_BYTES:
         raise UnreadableError(TOO_LARGE)
@@ -157,8 +157,8 @@ def _inspect(content: bytes) -> tuple[set[int], bool]:
                     scanned = scanned or _is_scan(page, area)
             return pages, scanned
     except PdfiumError as exc:
-        if exc.err_code == FPDF_ERR_PASSWORD:
-            raise UnreadableError("암호가 걸린 PDF입니다.") from None
+        if exc.err_code in (FPDF_ERR_PASSWORD, FPDF_ERR_SECURITY):
+            raise UnreadableError("암호나 보안 설정이 걸린 PDF입니다.") from None
         raise UnreadableError("PDF가 아니거나 손상된 파일입니다.") from None
 
 

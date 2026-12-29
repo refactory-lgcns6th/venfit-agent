@@ -32,18 +32,20 @@ def test_markdown_and_scan_mark_come_back(post, monkeypatch):
     assert seen == [b"%PDF"] and response.headers["X-Trace-Id"] == "a" * 32
 
 
-def test_file_that_can_never_be_read_is_422_with_its_reason(post, monkeypatch):
+def test_file_that_can_never_be_read_is_422_with_its_reason(post, monkeypatch, caplog):
     def fail(content):
-        raise pdf.UnreadableError("암호가 걸린 PDF입니다.")
+        raise pdf.UnreadableError("읽을 수 없는 이유")
 
     monkeypatch.setattr(pdf, "to_markdown", fail)
     response = post()
     assert response.status_code == 422
-    assert response.json()["error"]["message"] == "암호가 걸린 PDF입니다."
+    assert response.json()["error"]["message"] == "읽을 수 없는 이유"
     monkeypatch.setattr(pdf, "MAX_BYTES", 3)
     monkeypatch.setattr(pdf, "to_markdown", lambda content: pytest.fail("너무 큰 파일"))
     error = post().json()["error"]
-    assert (error["code"], error["message"]) == ("VALIDATION_FAILED", "20MB를 넘는 파일입니다.")
+    assert (error["code"], error["message"]) == ("VALIDATION_FAILED", pdf.TOO_LARGE)
+    logged = [r.message for r in caplog.records if "판독 실패" in r.message]
+    assert logged == ["PDF 판독 실패: 읽을 수 없는 이유", f"PDF 판독 실패: {pdf.TOO_LARGE}"]
 
 
 def test_unexpected_error_is_503_without_its_message(post, monkeypatch):

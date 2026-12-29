@@ -44,12 +44,12 @@ async def convert(
     request: Request, response: Response, caller: Annotated[None, Depends(verify_caller)]
 ) -> Conversion:
     content = bytearray()
-    async for chunk in request.stream():
-        content += chunk
-        # Stop reading here, so a huge file cannot fill the memory.
-        if len(content) > pdf.MAX_BYTES:
-            raise ApiError(422, "VALIDATION_FAILED", pdf.TOO_LARGE)
     try:
+        async for chunk in request.stream():
+            content += chunk
+            # Stop reading here, so a huge file cannot fill the memory.
+            if len(content) > pdf.MAX_BYTES:
+                raise pdf.UnreadableError(pdf.TOO_LARGE)
         converted = await run_in_threadpool(pdf.to_markdown, bytes(content))
     except pdf.BusyError:
         raise ApiError(503, "POLICY_UNAVAILABLE", "다른 파일을 변환하고 있습니다.") from None

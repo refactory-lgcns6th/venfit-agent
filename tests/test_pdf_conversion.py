@@ -194,9 +194,9 @@ def test_page_numbers_count_blank_pages():
     assert "2027" in markdown.split("<!-- page 3 -->")[1]
 
 
-def locked() -> bytes:
+def locked(handler="Standard") -> bytes:
     encrypt = (
-        f"/Encrypt<</Filter/Standard/V 1/R 2/P -4/O<{'00' * 32}>/U<{'00' * 32}>>>/ID[<00><00>]"
+        f"/Encrypt<</Filter/{handler}/V 1/R 2/P -4/O<{'00' * 32}>/U<{'00' * 32}>>>/ID[<00><00>]"
     )
     return typed(Total=500).replace(b"/Root 1 0 R", b"/Root 1 0 R" + encrypt.encode())
 
@@ -207,12 +207,22 @@ def locked() -> bytes:
         (b"", "손상된 파일"),
         (b"not a pdf", "손상된 파일"),
         (scan("x")[:500], "손상된 파일"),
-        (locked(), "암호"),
+        (locked(), "보안 설정"),
+        (locked("Other"), "보안 설정"),
         (typed(_=500), "내용이 없는"),
         (scan(""), ": 1쪽$"),
         (scan(*[""] * (pdf.MAX_PAGES + 1)), "20쪽을 넘는"),
     ],
-    ids=["empty", "not_pdf", "truncated", "locked", "blank", "no_text", "too_many_pages"],
+    ids=[
+        "empty",
+        "not_pdf",
+        "truncated",
+        "locked",
+        "other_lock",
+        "blank",
+        "no_text",
+        "too_many_pages",
+    ],
 )
 def test_unreadable_file_gives_its_reason(content, reason):
     with pytest.raises(pdf.UnreadableError, match=reason):
@@ -238,7 +248,7 @@ def test_partly_read_file_is_rejected(monkeypatch):
             return self
 
     monkeypatch.setattr(pdf, "converter", Partial)
-    with pytest.raises(pdf.UnreadableError, match="일부"):
+    with pytest.raises(pdf.UnreadableError, match="내용을 읽지"):
         pdf.to_markdown(typed(Total=500))
 
 
