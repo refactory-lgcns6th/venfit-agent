@@ -75,7 +75,7 @@ python scripts/local.py review evals/reports/run-EXAMPLE.json r01 1 pm pass "회
 | `VENFIT_INPUT_USD_PER_M` | 선택한 모델의 입력 100만 토큰당 달러 단가 |
 | `VENFIT_OUTPUT_USD_PER_M` | 선택한 모델의 출력 100만 토큰당 달러 단가 |
 
-개인 데모에서 Anthropic 전송에 미리 동의하려면 `tests/chat_ui/.env.local`에 `VITE_ANTHROPIC_PREAPPROVED=true`를 넣고 `npm run build --prefix tests/chat_ui`를 실행한 뒤 새로고침한다. 이 빌드로 접속한 모든 사용자가 Anthropic을 선택한 뒤 질문을 보내면 이전 대화도 확인창 없이 함께 전송된다. 기본 모델과 비용 한도는 그대로다. 확인창을 복원하려면 이 설정을 지우고 다시 빌드한 뒤 새로고침한다. `VITE_` 값은 브라우저에 공개되므로 API 키는 저장소 루트의 `.env`에만 둔다.
+개인 데모에서 Anthropic 전송에 미리 동의하려면 `tests/chat_ui/.env.local`에 `VITE_ANTHROPIC_PREAPPROVED=true`를 넣고 `npm run build --prefix tests/chat_ui`를 실행한 뒤 새로고침한다. 이 빌드로 접속한 모든 사용자가 Anthropic을 선택하면 입력창과 실험실에는 모델명과 유료 표시만 남는다. 질문과 이전 대화는 확인창 없이 함께 전송된다. 기본 모델과 비용 한도는 그대로다. 경고와 확인창을 복원하려면 이 설정을 지우고 다시 빌드한 뒤 새로고침한다. `VITE_` 값은 브라우저에 공개되므로 API 키는 저장소 루트의 `.env`에만 둔다.
 
 - `python scripts/local.py eval --case r01 --real`은 선택한 사례만 실모델로 실행한다. `--prompt`에 UTF-8 파일 경로를 주면 시스템 지시문을 바꿔 비교한다. `--judge`를 추가하면 답변 명확성을 AI가 유료로 채점한다. `--judge`만 사용하면 응답 모델은 모의 모델이다.
 - 모의 업무 한도는 구매요청당 100회, 100만 토큰, 10달러, 누적 응답 시간 600초다. 매 모델 호출 전 T-24로 조회하고 T-33으로 예상 비용을 예약한 뒤 실사용량으로 정산한다. 확인하지 못한 비용은 null로 두고 예약액을 유지한다.
