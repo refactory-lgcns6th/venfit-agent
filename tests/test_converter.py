@@ -64,7 +64,8 @@ def test_second_file_gets_503_at_once_while_health_answers(post, monkeypatch):
         first = pool.submit(post)
         assert started.wait(5)
         try:
-            assert post().status_code == 503
+            busy = post()
+            assert busy.status_code == 503 and "다른 파일" in busy.text
             client = TestClient(app)
             assert [client.get(p).status_code for p in ("/healthz", "/readyz")] == [200, 200]
         finally:
@@ -74,7 +75,7 @@ def test_second_file_gets_503_at_once_while_health_answers(post, monkeypatch):
 
 
 class _Stub:
-    ConversionStatus = DocumentStream = ContentLayer = None
+    ConversionStatus = DocumentStream = FailureCategory = ContentLayer = None
 
 
 def test_caller_is_checked():

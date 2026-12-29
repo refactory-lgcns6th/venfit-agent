@@ -58,9 +58,10 @@ def to_markdown(content: bytes) -> Converted | None:
     """Return None if the file could not be read or any page that is not blank gave no text.
 
     Blocking: call it from a worker thread. Raises BusyError instead of waiting for another file,
-    because the wait would add up to more than the caller's time limit.
+    because the wait would add up to more than the caller's time limit. Raises RuntimeError if the
+    conversion ran out of time or failed for a reason other than the file, so a retry can succeed.
     """
-    from docling.datamodel.base_models import ConversionStatus, DocumentStream
+    from docling.datamodel.base_models import ConversionStatus, DocumentStream, FailureCategory
     from docling_core.types.doc import ContentLayer
 
     if not _lock.acquire(blocking=False):
@@ -78,7 +79,12 @@ def to_markdown(content: bytes) -> Converted | None:
     finally:
         _lock.release()
     if result.status != ConversionStatus.SUCCESS:
-        logger.warning("PDF 변환 실패: %s", result.status.value)
+        causes = {error.category for error in result.errors}
+        # The messages can quote the file, so keep only the categories.
+        names = ", ".join(sorted(causes))
+        logger.warning("PDF 변환 실패: %s (%s)", result.status.value, names)
+        if causes - {FailureCategory.BACKEND_FAILURE, FailureCategory.POLICY}:
+            raise RuntimeError("PDF conversion did not finish")
         return None
     # Quotation numbers and terms are often in the header or footer, which Docling omits by default.
     layers = {ContentLayer.BODY, ContentLayer.FURNITURE}
