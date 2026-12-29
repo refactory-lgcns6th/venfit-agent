@@ -38,13 +38,20 @@
 .lab .mail-content { white-space: pre-wrap; color: var(--ink); }
 .lab .template-row { display: flex; flex-wrap: wrap; gap: 6px; }
 .run-details, .live-log { padding: 12px; border-radius: var(--r-md); background: var(--bg); font-size: 13px; }
-.run-details ul { margin: 0; padding: 0; list-style: none; }
-.run-details ul:empty { display: none; }
-.run-details li { padding-top: 8px; border-top: 1px solid var(--line); }
-.run-details li + li { margin-top: 8px; }
-.run-details li b { font-weight: 600; }
-.run-details li ul { margin-top: 8px; padding-left: 12px; border-left: 2px solid var(--line-strong); }
-.run-details li li:first-child { padding-top: 0; border-top: 0; }
+.run-details table { font-size: 12px; }
+.run-details :is(th, td) { padding: 8px 3px; vertical-align: top; white-space: normal; word-break: keep-all; }
+.run-details :is(th, td):first-child { padding-left: 0; overflow-wrap: anywhere; }
+.run-details :is(th, td):last-child { padding-right: 0; }
+/* 숫자는 끊지 않고 남는 너비는 단계 열에 줌 */
+.run-details :is(th, td):not(:first-child) { width: 1px; }
+.run-details thead th { white-space: nowrap; }
+.run-details tbody th { font-size: 12px; color: var(--ink); border-color: var(--line-soft); }
+.run-details tbody tr:last-child th { border-bottom: 0; }
+.run-details .sub th { padding-left: 10px; font-weight: 400; }
+.run-details table :is(p, .link, code) { font-size: 12px; font-weight: 400; }
+.run-details td .err { width: 56px; overflow-wrap: anywhere; }
+.run-details td code { width: 8ch; overflow-wrap: anywhere; }
+.run-details td button { white-space: normal; text-align: left; }
 .run-details .trace-id { display: flex; gap: 2px 10px; align-items: baseline; flex-wrap: wrap; }
 .trace-id code { user-select: all; }
 .lab-alert { position: fixed; bottom: 16px; right: 16px; z-index: 60; max-width: calc(100vw - 32px); background: var(--canvas); color: var(--risk); padding: 10px; box-shadow: var(--shadow-float); }

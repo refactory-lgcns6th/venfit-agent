@@ -1,9 +1,11 @@
 """요청자 경로. 의도는 모델이 고르고, 어디로 보낼지는 이 표가 정한다."""
 
+import re
 from collections.abc import Collection
 from dataclasses import replace
 
-from .harness import RunContext, RunResult
+from .consent import check_scope
+from .harness import ExecutionHarness, RunContext, RunResult
 from .harness.state import ToolArtifact
 from .intent import Intent
 from .orchestration import AgentGraph
@@ -27,6 +29,11 @@ SHARES: dict[Intent, str] = {
     "NEW_REQUEST": "부품이나 소모품을 새로 사 달라는 말",
     "DRAFT_UPDATE": "초안을 고치거나 채우거나 취소하거나 등록하려는 말",
 }
+
+TARGET_FOCUS = (
+    "이번에 답할 구매요청은 {}이다. 이미 찾아 두었으므로 검색 조건 없이 조회한다. "
+    "다른 구매요청은 조회하거나 언급하지 않는다."
+)
 
 
 def _require_lookup(result: RunResult, tools: tuple[str, ...]) -> RunResult:
@@ -54,7 +61,8 @@ def _ask_target(result: RunResult, candidates: list[dict]) -> RunResult:
     if candidates:
         reason = "TARGET_CHOICE"
         question = "해당하는 구매요청이 아래와 같습니다. 어느 건인지 PR 번호로 알려 주세요."
-        answer = "\n- ".join([question, *(row["erpPrNo"] or "PR 번호 없음" for row in candidates)])
+        names = (row["erpPrNo"] or row.get("itemName") or "PR 번호 없음" for row in candidates)
+        answer = "\n- ".join([question, *names])
     else:
         reason = "TARGET_NOT_FOUND"
         # 모델이 조건을 바꿔 다시 조회했을 수 있으므로 요청이 없다고 단정하지 않는다.
@@ -66,34 +74,97 @@ def _ask_target(result: RunResult, candidates: list[dict]) -> RunResult:
     return replace(result, answer=answer, reason=reason, artifacts=(artifact,))
 
 
+def _said(text: str, number: str | None) -> bool:
+    """요청자가 PR 번호를 그대로 말했는지. 다른 번호의 일부는 세지 않는다."""
+    whole = rf"(?<![0-9A-Za-z]){re.escape(number or '')}(?![0-9A-Za-z])"
+    return bool(number and re.search(whole, text, re.IGNORECASE))
+
+
+def _split_targets(
+    result: RunResult, text: str
+) -> tuple[dict[str, tuple[dict, str]], list[dict], list[str]]:
+    """답할 구매요청과 그 표시 이름, 되물을 후보, 찾지 못한 검색 조건을 나눈다."""
+    clear, unclear, missed = {}, [], []
+    for artifact in result.artifacts:
+        if artifact.tool_id != "T-05":
+            continue
+        number, item = artifact.args.get("erp_pr_no"), artifact.args.get("item_name")
+        if not artifact.data.get("status"):
+            rows = _merge([artifact.data.get("candidates") or []])
+        elif number or item:
+            # 진행 상태에는 PR 번호가 없어 찾을 때 쓴 조건으로 대신 표시한다.
+            target = result.scope.purchase_request_id
+            rows = [{"purchaseRequestId": target, "erpPrNo": number, "itemName": item}]
+        else:
+            continue  # 조건 없이 조회한 지금의 구매요청은 요청자가 말한 건인지 알 수 없다.
+        if not rows:
+            missed.append(number or item or "지금 구매요청")
+        elif len(rows) > 1:
+            unclear.append(rows)
+        elif rows[0]["erpPrNo"] or rows[0]["purchaseRequestId"] not in clear:
+            clear[rows[0]["purchaseRequestId"]] = (
+                rows[0],
+                rows[0]["erpPrNo"] or item or "PR 번호 없음",
+            )
+    # 여러 후보를 봤거나 찾지 못한 뒤에는 모델이 고르거나 조건을 바꾼 것일 수 있다.
+    # 그래서 요청자가 PR 번호를 직접 말한 건만 답하고 나머지는 되묻는다.
+    doubtful = _merge([[row for row, _ in clear.values()] if missed else [], *unclear])
+    for row in doubtful:
+        if not _said(text, row["erpPrNo"]):
+            clear.pop(row["purchaseRequestId"], None)
+    unclear = [row for row in doubtful if row["purchaseRequestId"] not in clear]
+    # 조건을 바꿔 다시 찾아 답한 번호는 못 찾았다고 하지 않는다.
+    answered = {label.casefold() for _, label in clear.values()}
+    missed = [term for term in dict.fromkeys(missed) if term.casefold() not in answered]
+    return clear, unclear, missed
+
+
 async def run_intent(
     graph: AgentGraph, scope: RunContext, text: str, intent: Intent, *, focus: str = ""
-) -> RunResult:
-    """의도에 맞는 경로로 실행한다. 상태 질문의 대상이 하나로 정해지지 않으면 되묻는다."""
+) -> list[RunResult]:
+    """의도에 맞는 경로로 실행한다. 상태 질문은 구매요청마다 따로 답하고, 정해지지 않은 건만 되묻는다."""
     tools, handoff = ROUTES[intent]
     if tools and not graph.harness.policy.candidates(scope, tools):
-        return RunResult(scope, "STOPPED", (), (), reason="LOOKUP_UNAVAILABLE")
-    result = await graph.run(scope, text, allowed_tools=tools, handoff=handoff, focus=focus)
+        return [RunResult(scope, "STOPPED", (), (), reason="LOOKUP_UNAVAILABLE")]
+    first = await graph.run(scope, text, allowed_tools=tools, handoff=handoff, focus=focus)
     if not tools:
-        return result
-    result = _require_lookup(result, tools)
-    found = _candidate_lists(result)
-    candidates = _merge(found)
-    # 한 번이라도 못 찾았으면 모델이 조건을 바꿔 다른 요청을 찾았을 수 있으므로 바로 답하지 않는다.
-    if len(candidates) == 1 and [] not in found:
+        return [first]
+    first = _require_lookup(first, tools)
+    if not _candidate_lists(first):
+        return [first]
+    clear, unclear, missed = _split_targets(first, text)
+    results, previous = [], first.calls
+    for target, (row, label) in clear.items():
         # ID는 모델이 아니라 도구 결과에서 가져온다. 새 범위의 권한은 실행할 때 다시 확인한다.
-        target = {"purchase_request_id": candidates[0]["purchaseRequestId"]}
-        scope = scope.model_copy(update={**target, "purchase_request_line_id": None})
-        again = await graph.run(
-            scope, text, allowed_tools=("T-05",), previous_calls=result.calls, focus=focus
+        update = {"purchase_request_id": target, "purchase_request_line_id": None}
+        same = target == scope.purchase_request_id
+        result = await graph.run(
+            scope if same else scope.model_copy(update=update),
+            text,
+            allowed_tools=("T-05",),
+            previous_calls=previous,
+            focus="\n".join(filter(None, (focus, TARGET_FOCUS.format(label)))),
         )
-        again = _require_lookup(again, ("T-05",))
-        steps = result.steps + again.steps
-        result = replace(again, calls=result.calls + again.calls, steps=steps)
-        # 두 번째 조회가 후보나 0건으로 끝나도 처음 찾은 한 건은 버리지 않고 함께 보여 준다.
-        again_found = _candidate_lists(result)
-        found = again_found and found + again_found
-    return _ask_target(result, _merge(found)) if found else result
+        previous += result.calls
+        result = _require_lookup(result, ("T-05",))
+        if again := _candidate_lists(result):
+            # 다시 조회한 결과가 후보나 0건으로 끝나도 처음 찾은 한 건은 함께 보여 준다.
+            result = _ask_target(result, _merge([[row], *again]))
+        elif result.answer:
+            result = replace(result, answer=f"[{label}]\n{result.answer}")
+        results.append(result)
+    rest = replace(first, calls=(), steps=())
+    if unclear:
+        results.append(_ask_target(rest, unclear))
+    if missed and (clear or not unclear):
+        result = _ask_target(rest, [])
+        if clear:
+            # 답한 건과 헷갈리지 않게 무엇을 찾지 못했는지 알린다.
+            result = replace(result, answer=f"[{', '.join(missed)}]\n{result.answer}")
+        results.append(result)
+    # 처음 조회한 기록은 첫 결과에 한 번만 남긴다.
+    calls, steps = first.calls + results[0].calls, first.steps + results[0].steps
+    return [replace(results[0], calls=calls, steps=steps), *results[1:]]
 
 
 async def run_turn(
@@ -103,8 +174,9 @@ async def run_turn(
     intents: Collection[Intent],
     *,
     has_draft: bool,
+    splitter: ExecutionHarness,
 ) -> list[RunResult]:
-    """섞인 말을 경로별로 한 번씩 처리한다. 한 경로가 중단돼도 나머지 답변은 남긴다."""
+    """섞인 말을 경로별로 나눠 처리한다. 한 경로가 중단돼도 나머지 답변은 남긴다."""
     parts: dict[tuple[tuple[str, ...], AgentId | None], list[Intent]] = {}
     for intent, route in ROUTES.items():
         if intent in intents:
@@ -122,18 +194,26 @@ async def run_turn(
                 "이미 등록한 요청은 고칠 수 없고 ERP에서 삭제해야 합니다."
             )
             results.append(ask("DRAFT_NOT_FOUND", answer))
-        elif handoff == "intake" and "OUT_OF_SCOPE" in intents:
-            # shortcut: 뺄 일을 짚어 주지 않고 다시 말하게 한다. 용역 제외 동의를 만들면 바꾼다.
-            answer = (
-                "접수할 수 없는 일이 함께 있어 새 요청이나 초안을 아직 처리하지 않았습니다. "
-                "진행하시려면 부품·자재나 초안에 관한 내용만 다시 알려 주세요."
+            continue
+        checked = ()
+        if handoff == "intake" and "OUT_OF_SCOPE" in intents:
+            scoped = await check_scope(
+                splitter,
+                scope,
+                text,
+                new_request="NEW_REQUEST" in part,
+                changes_draft="DRAFT_UPDATE" in part and has_draft,
             )
-            results.append(ask("SCOPE_CONSENT_REQUIRED", answer))
-        else:
-            share = ", ".join(SHARES[intent] for intent in part)
-            focus = f"다음 부분만 처리하고 나머지는 언급하지 않는다: {share}"
-            # 도구를 여는 경로가 STATUS뿐이라 호출 한도를 경로끼리 합쳐 세지 않는다.
-            results.append(
-                await run_intent(graph, scope, text, part[0], focus=focus if len(parts) > 1 else "")
-            )
+            if scoped.reason:
+                results.append(scoped)
+                continue
+            checked = scoped.calls
+        share = ", ".join(SHARES[intent] for intent in part)
+        focus = f"다음 부분만 처리하고 나머지는 언급하지 않는다: {share}"
+        # 도구를 여는 경로가 STATUS뿐이라 호출 한도를 경로끼리 합쳐 세지 않는다.
+        answers = await run_intent(
+            graph, scope, text, part[0], focus=focus if len(parts) > 1 else ""
+        )
+        answers[0] = replace(answers[0], calls=checked + answers[0].calls)
+        results += answers
     return results

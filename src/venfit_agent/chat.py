@@ -31,14 +31,14 @@ class ChatExecution:
     graph: AgentGraph
     intent_kind: str
     allowed_tools: frozenset[str] = frozenset()
-    allowed_delegates: frozenset[AgentId] = frozenset()
+    allowed_handoffs: frozenset[AgentId] = frozenset()
 
     async def run(self, text: str) -> RunResult:
         return await self.graph.run(
             self.scope,
             text,
             allowed_tools=self.allowed_tools,
-            allowed_delegates=self.allowed_delegates,
+            allowed_handoffs=self.allowed_handoffs,
         )
 
 

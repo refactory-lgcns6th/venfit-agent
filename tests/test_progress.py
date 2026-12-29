@@ -91,7 +91,7 @@ def test_reservation_reports_one_pair_even_outside_tool_middleware(state):
     graph = AgentGraph(harness, reserve_metadata=reserve)
     with observe(events.append):
         result = asyncio.run(
-            graph.run(scope("recommendation"), "추천", allowed_delegates={"metadata"})
+            graph.run(scope("recommendation"), "추천", allowed_handoffs={"metadata"})
         )
     assert result.status == {"end": "DONE", "blocked": "STOPPED", "error": "FAILED"}[state]
     assert [e["state"] for e in events if e["kind"] == "tool"] == ["start", state]
@@ -195,7 +195,7 @@ def recommend(messages):
 def recommendation(reserve=None):
     harness = ExecutionHarness(FixedChatModel(reply=recommend), lookup_permissions=grant_test_tools)
     graph = AgentGraph(harness, reserve_metadata=reserve or FakeReservations())
-    return graph.run(scope("recommendation"), "비공개 추천", allowed_delegates={"metadata"})
+    return graph.run(scope("recommendation"), "비공개 추천", allowed_handoffs={"metadata"})
 
 
 def test_revisited_agent_keeps_its_own_calls_without_a_listener():
