@@ -113,18 +113,35 @@ def _raw(line: Line) -> str:
 
 
 def _quantities(text: str, unit: str) -> set[str]:
-    """단위와 붙어 나온 수. "5~10개" 같은 범위는 하나로 정할 수 없어 세지 않는다."""
+    """단위와 붙어 나온 수. "5~10개"와 "10개쯤"은 하나로 정할 수 없어 세지 않는다."""
     if not unit:
         return set()
-    text = re.sub(r"\s*~\s*", "~", text.replace(",", ""))
+    # "2,3개"는 "2~3개"로 읽는다. "M8×20, 30개"의 20은 규격이라 수량과 잇지 않는다.
+    text = re.sub(
+        r"(?<![^\s가-힣(,])(?<![xX×*]\s)([0-9]{1,2}),\s*(?=([0-9]{1,2})(?![0-9]))",
+        lambda m: f"{m[1]}~" if int(m[1]) < int(m[2]) else m[0],
+        text,
+    )
+    # "1,000개"의 쉼표만 지운다. "20,10개"는 2010개가 아니다.
+    text = re.sub(r"(?<=[0-9]),(?![0-9]{3}(?![0-9]))", " ", text)
+    text = " " + re.sub(r"\s*~\s*", "~", text.replace(",", ""))
     # "10mm"의 m, "3개월"과 "10개입"의 개는 단위로 읽지 않는다.
     number_word = "|".join(NUMERALS)
-    after = rf"\s?{re.escape(unit)}(?![A-Za-z]|월|입(?!니)|들이|~(?:[0-9]|{number_word}))"
+    after = (
+        rf"\s?{re.escape(unit)}(?![A-Za-z]|월|입(?!니)|들이|~(?:[0-9]|{number_word})"
+        r"|\s?(?:쯤|정도|가량|내외|안팎|남짓|전후))"
+    )
+    # "(약 10개)", "대충10개". 앞말은 붙여 쓰거나 띄어 쓴다. "시약 10개"의 약은 어림말이 아니다.
+    about = "".join(
+        rf"(?<!{w})(?<!{w}\s)" for w in (r"[^가-힣]약", r"[^가-힣]한", "대략", "대충", "얼추")
+    )
+    # "두 세 개", "열 두 개"
+    joined = "".join(rf"(?<![^가-힣]{word}\s)" for word in NUMERALS) + r"(?<![열물른흔]\s)"
     said = set(
-        re.findall(rf"(?<![0-9A-Za-z.~])(?<![0-9]-)([0-9]+(?:\.[0-9]{{1,3}})?){after}", text)
+        re.findall(rf"{about}(?<![0-9A-Za-z.~])(?<![0-9]-)([0-9]+(?:\.[0-9]{{1,3}})?){after}", text)
     )
     for number, word in enumerate(NUMERALS, 1):
-        if re.search(rf"(?<![가-힣~])(?<![열물른흔]\s){word}{after}", text):
+        if re.search(rf"{about}{joined}(?<![가-힣~]){word}{after}", text):
             said.add(str(number))
     return said
 
