@@ -94,7 +94,7 @@ python -m pytest -q tests/test_harness.py tests/test_orchestration.py tests/test
 가상환경을 활성화한 저장소 루트에서 실행합니다.
 
 ```sh
-python -m uvicorn venfit_agent.main:app --app-dir src --timeout-graceful-shutdown 30
+python -m uvicorn venfit_agent.main:app --app-dir src --timeout-graceful-shutdown 5
 ```
 
 [API 문서](http://127.0.0.1:8000/docs)에서 다음 경로를 확인할 수 있습니다. 종료하려면 터미널에서 Ctrl+C를 누릅니다.

@@ -7,4 +7,4 @@ RUN pip install --no-cache-dir -r requirements.txt && pip uninstall -y pip
 COPY src/ src/
 USER 10001:10001
 EXPOSE 8000
-ENTRYPOINT ["python", "-m", "uvicorn", "venfit_agent.main:app", "--app-dir", "src", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "30"]
+ENTRYPOINT ["python", "-m", "uvicorn", "venfit_agent.main:app", "--app-dir", "src", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "5"]

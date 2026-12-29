@@ -52,7 +52,7 @@ R-03과 중단한 실행의 재개는 후속 구현 범위다.
 | T-26 `work-records.list` | `/purchase-request-lines/{purchaseRequestLineId}/work-records` | 품목행의 단계·보류 여부와 기록을 조회한다. 함께 반환된 PR 전체 기록과 구분한다. |
 | T-28 `recommendation.get` | `/purchase-request-lines/{purchaseRequestLineId}/recommendation` | 저장된 추천 결과를 U-040과 같은 형식으로 조회한다. `evalRunId` 생략 시 최신 결과를 쓴다. 저장은 업체 추천 에이전트만 할 수 있다. |
 
-- 도구 호출과 R-01~R-03은 호출 대상을 지정한 Kubernetes ServiceAccount 단기 토큰을 쓴다. 사용자 토큰은 AI로 전달하지 않는다. 도구 공통 헤더는 `X-Agent-Id`, `X-Run-Id`(백엔드의 `taskRunId`), `X-Pr-Id`, `X-Stage`이며 필요 시 `X-Pr-Line-Id`를 추가한다. 백엔드는 실행 상태, 최초 실행자의 현재 권한, 대상과 호출 주체, 업무 단계를 다시 확인한다.
+- 도구 호출과 R-01~R-04는 호출 대상을 지정한 Kubernetes ServiceAccount 단기 토큰을 쓴다. 사용자 토큰은 AI로 전달하지 않는다. 도구 공통 헤더는 `X-Agent-Id`, `X-Run-Id`(백엔드의 `taskRunId`), `X-Pr-Id`, `X-Stage`이며 필요 시 `X-Pr-Line-Id`를 추가한다. 백엔드는 실행 상태, 최초 실행자의 현재 권한, 대상과 호출 주체, 업무 단계를 다시 확인한다.
 - 하네스가 도구와 인자를 검사하고 백엔드가 현재 권한을 다시 확인한다. 권한 밖이거나 권한을 확인할 수 없는 대상은 `404 NOT_FOUND`로 처리하고 후보와 건수에서 제외한다. 요청과 다른 품목행·업체·버전의 결과를 쓰지 않는다.
 - 추가 추천·근거 보완, 견적·회신·비교, 협상, 최종 검토는 [담당 에이전트와 워크플로](agent-roles-and-boundaries.md#요청은-어디로-가는가)에 위임한다. 확인한 대상과 필요한 버전만 전달하고 위임으로 권한을 넓히지 않는다.
 
@@ -82,7 +82,7 @@ R-03과 중단한 실행의 재개는 후속 구현 범위다.
 
 - 배포 환경에서 실제 발급자의 서비스 토큰과 공개 키로 R-01 인증을 시험한다.
 - `purchaseRequestId`가 없는 R-02는 422로 거절한다. 백엔드가 이 값을 보내기 전에는 `AGENT_RUNS_ENABLED`를 켜지 않는다.
-- uvicorn은 열린 요청이 끝난 뒤에 작업을 정리한다. 채팅 SSE를 열기 전에 `--timeout-graceful-shutdown`을 5초 이하로 줄이거나 파드 종료 유예를 늘려, 작업 정리에 25초를 남긴다.
+- uvicorn은 열린 요청이 끝난 뒤에 작업을 정리한다. R-04는 최대 110초, 채팅 SSE는 답변이 끝날 때까지 열려 있으므로 `--timeout-graceful-shutdown`을 5초로 두어 작업 정리에 25초를 남긴다. 5초 안에 끝나지 않은 R-04는 5xx로 끝나고 백엔드가 다시 요청한다.
 - 백엔드의 `AGENT_RUNS_ENABLED`를 켜면 지원하지 않는 작업이 실패로 끝난다. 작업별로 켜는 방법을 정한 뒤 켠다.
 - 실행 범위와 `task_run.trace_id` 조회 경로, 특정 PR을 고르기 전 브리핑의 `X-Pr-Id` 처리 방식을 백엔드·인프라 담당과 확인한다.
 - 권한 철회, 부분 실패, 오래된 카드와 중복 클릭을 실제 백엔드 응답으로 검증한다. 대화 한 턴을 Phoenix까지 추적하고 파드 재시작 뒤 체크포인트 복구와 업무 테이블 접근 차단을 확인한다.
