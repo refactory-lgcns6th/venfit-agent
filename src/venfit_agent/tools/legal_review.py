@@ -1,5 +1,6 @@
 """Review a price-cut mail against the law. The model grades, code checks every citation."""
 
+import asyncio
 import json
 import re
 from dataclasses import dataclass
@@ -10,7 +11,7 @@ from langchain_core.language_models import BaseChatModel
 from pydantic import BaseModel
 from pydantic.alias_generators import to_camel
 
-from ..clients.backend import ToolClient
+from ..clients.backend import FINISH_RETRY_DELAYS, ToolClient
 from ..harness import ExecutionHarness, RunContext
 from ..harness.state import ToolError
 
@@ -279,14 +280,13 @@ async def save(
         "missingInfo": [info for info in review.missing_info if info.strip()],
         "legalRefs": [{"legalChunkId": ref.legal_chunk_id} for ref in review.refs],
     }
-    for last in (False, True):
+    for delay in (*FINISH_RETRY_DELAYS, None):
         try:
             saved = await tools.request(scope, "POST", f"{path}/legal-reviews", payload=payload)
             break
-        except ToolError:
-            raise
-        except Exception:
-            # The answer was lost. T-20 returns the stored review for the same rating and reason.
-            if last:
+        except Exception as exc:
+            # Safe to repeat: T-20 returns the stored review for the same rating and reason.
+            if delay is None or (isinstance(exc, ToolError) and exc.status < 500):
                 raise
+        await asyncio.sleep(delay)
     return Outcome(review.review_rating, requires_risk_ack=saved["data"]["requiresRiskAck"])

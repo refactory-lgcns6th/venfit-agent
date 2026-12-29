@@ -382,18 +382,30 @@ def test_refused_save_is_not_sent_again(run, code):
     assert len(seen.saves) == len(seen.reviews) == 1
 
 
-def test_lost_answer_sends_the_same_review_once_more(run):
-    def save(n):
-        if n == 1:
-            raise httpx.ReadTimeout("no answer")
+@pytest.mark.parametrize(
+    ("broken", "reason"),
+    [
+        (fail(httpx.ReadTimeout), "ReadTimeout"),
+        (lambda n: error(503), "HTTP_503"),
+        (lambda n: error(500, "INTERNAL_ERROR"), "INTERNAL_ERROR"),
+    ],
+)
+def test_unsaved_review_is_sent_again_without_the_model(run, monkeypatch, broken, reason):
+    waits = []
 
-    outcome, seen = run(save=save)
+    async def sleep(delay):
+        waits.append(delay)
+
+    monkeypatch.setattr("venfit_agent.tools.legal_review.asyncio.sleep", sleep)
+    outcome, seen = run(save=lambda n: broken(n) if n < 5 else None)
     assert outcome == Outcome("CAUTION", requires_risk_ack=False)
-    assert len(seen.saves) == 2 and seen.saves[0] == seen.saves[1]
+    assert len(seen.saves) == 5 and all(sent == seen.saves[0] for sent in seen.saves)
     assert len(seen.questions) == len(seen.reviews) == 1
+    # Long enough for the backend's database to fail over.
+    assert sum(waits) >= 30
 
-    outcome, seen = run(save=fail(httpx.ReadTimeout))
-    assert outcome == Outcome(reason="ReadTimeout") and len(seen.saves) == 2
+    outcome, seen = run(save=broken)
+    assert outcome == Outcome(reason=reason) and len(seen.saves) == 5
 
 
 def test_mail_and_amounts_stay_out_of_logs_and_repr(run, caplog):
