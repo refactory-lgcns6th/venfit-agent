@@ -1,0 +1,19 @@
+# PDF 변환 서버(R-05). 에이전트와 다른 이미지로 만듦
+FROM python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+WORKDIR /app
+COPY requirements.txt requirements-pdf.txt ./
+# 서버에 필요한 것만 requirements.txt의 버전으로 설치함. torch는 GPU용 파일이 없는 CPU용을 받음
+# 모델은 이미지에 넣음. 파드에서는 인터넷이 막혀 있어 실행 중에 받을 수 없음
+RUN pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu \
+    && grep -E '^(fastapi|uvicorn|PyJWT)' requirements.txt > requirements-server.txt \
+    && pip install --no-cache-dir -r requirements-pdf.txt -r requirements-server.txt \
+    && HOME=/tmp docling-tools models download layout tableformer easyocr --easyocr-lang ko --easyocr-lang en -o /models \
+    && rm -rf /tmp/* /tmp/.[!.]* \
+    && pip uninstall -y pip
+COPY src/ src/
+# 파일 시스템이 읽기 전용이라 EasyOCR이 쓰는 홈 폴더를 /tmp로 둠
+ENV HOME=/tmp DOCLING_ARTIFACTS_PATH=/models HF_HUB_OFFLINE=1
+USER 10001:10001
+EXPOSE 8000
+ENTRYPOINT ["python", "-m", "uvicorn", "venfit_agent.converter:app", "--app-dir", "src", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "30"]

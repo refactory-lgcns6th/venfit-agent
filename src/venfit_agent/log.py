@@ -12,6 +12,10 @@ current_trace: ContextVar[str | None] = ContextVar("current_trace", default=None
 
 
 class JsonFormatter(logging.Formatter):
+    def __init__(self, service: str):
+        super().__init__()
+        self.service = service
+
     def format(self, record: logging.LogRecord) -> str:
         # shortcut: uvicorn logs a failed startup as traceback text in the message, which is not
         # masked here; mask it when lifespan starts to open connections.
@@ -24,7 +28,7 @@ class JsonFormatter(logging.Formatter):
         line = {
             "ts": datetime.fromtimestamp(record.created, UTC).isoformat(timespec="milliseconds"),
             "level": record.levelname,
-            "service": "agent",
+            "service": self.service,
             "trace_id": getattr(record, "trace_id", None) or current_trace.get(),
             "pr_id": getattr(record, "pr_id", None),
             "agent_id": getattr(record, "agent_id", None),
@@ -36,9 +40,9 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(line, ensure_ascii=False)
 
 
-def setup_logging() -> None:
+def setup_logging(service: str = "agent") -> None:
     handler = logging.StreamHandler(sys.stdout)
-    handler.setFormatter(JsonFormatter())
+    handler.setFormatter(JsonFormatter(service))
     logging.getLogger().handlers = [handler]
     for name in ("uvicorn", "uvicorn.access"):
         logger = logging.getLogger(name)

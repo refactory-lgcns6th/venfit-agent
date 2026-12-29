@@ -133,6 +133,24 @@ docling-tools models download layout tableformer easyocr --easyocr-lang ko --eas
 
 글자가 들어 있는 PDF에는 OCR을 쓰지 않으므로 그림 속 글자는 결과에 나오지 않습니다. 글자가 없는 쪽이나 그림이 절반을 넘게 덮은 쪽이 있으면 스캔 PDF로 보고 OCR로 읽습니다. OCR은 숫자를 잘못 읽거나 빠뜨릴 수 있으므로 결과의 `scanned`가 `True`이면 사람이 원본과 대조해야 합니다. 빈 쪽이 아닌데 글자를 읽지 못한 쪽이 있으면 파일 전체를 실패로 처리합니다. 쪽마다 앞에 `<!-- page 2 -->`처럼 원본 PDF의 쪽 번호를 넣습니다. 다음 쪽으로 이어진 문단은 시작한 쪽에 모두 나옵니다.
 
+### PDF 변환 서버
+
+[변환 서버](src/venfit_agent/converter.py)(R-05)는 에이전트와 따로 띄웁니다. 백엔드가 `POST /convert`에 PDF를 보내면 `markdown`과 `scanned`를 돌려줍니다. 토큰 확인은 에이전트와 같은 `CALLER_*` 환경 변수를 쓰고 `CALLER_TOKEN_AUDIENCE`만 `venfit-pdf-converter`로 지정합니다.
+
+| 응답 | 뜻 |
+| --- | --- |
+| 401 | 서비스 토큰이 없거나 틀림 |
+| 422 | 크기나 쪽수를 넘었거나 읽을 수 없는 PDF. 다시 보내도 결과가 같음 |
+| 503 | 다른 파일을 변환하는 중이거나 토큰을 확인할 수 없거나 변환 중 오류가 남. 나중에 다시 보내면 됨 |
+
+한 번에 한 파일만 변환합니다. 변환 중에 온 요청은 기다리지 않고 바로 503을 받습니다. `/healthz`와 `/readyz`는 변환 중에도 응답합니다.
+
+[Dockerfile.converter](Dockerfile.converter)는 모델까지 넣은 이미지를 만듭니다. 실행 중에 모델을 내려받지 않습니다.
+
+```sh
+docker build -f Dockerfile.converter -t venfit-pdf-converter .
+```
+
 ## 어디서 시작할까
 
 | 하려는 일 | 읽을 문서 |

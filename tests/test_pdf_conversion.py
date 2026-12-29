@@ -210,6 +210,7 @@ def test_oversized_file_returns_none(monkeypatch):
 def test_partly_read_file_returns_none(monkeypatch):
     class Partial:
         status = ConversionStatus.PARTIAL_SUCCESS
+        errors = []
 
         def __init__(self, ocr):
             pass
@@ -219,3 +220,24 @@ def test_partly_read_file_returns_none(monkeypatch):
 
     monkeypatch.setattr(pdf, "converter", Partial)
     assert pdf.to_markdown(typed(Total=500)) is None
+
+
+def test_failure_that_is_not_the_files_fault_is_raised(monkeypatch):
+    from easyocr import Reader
+
+    content = scan("Total 346879")
+
+    def fail(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Reader, "readtext", fail)
+        with pytest.raises(RuntimeError):
+            pdf.to_markdown(content)
+    # Docling checks the limit between pages, so an exhausted limit stops the first page.
+    options = pdf.converter(ocr=True).format_to_options["pdf"].pipeline_options
+    with monkeypatch.context() as patch:
+        patch.setattr(options, "document_timeout", 0.001)
+        with pytest.raises(RuntimeError):
+            pdf.to_markdown(content)
+    assert "346879" in pdf.to_markdown(content).markdown
