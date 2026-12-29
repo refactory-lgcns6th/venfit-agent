@@ -1,7 +1,8 @@
 """요청자 경로. 의도는 모델이 고르고, 어디로 보낼지는 이 표가 정한다."""
 
+import logging
 import re
-from collections.abc import Collection
+from collections.abc import AsyncIterator, Collection
 from dataclasses import replace
 
 from .consent import check_scope
@@ -10,6 +11,8 @@ from .harness.state import ToolArtifact
 from .intent import Intent
 from .orchestration import AgentGraph
 from .roles import AGENTS, AgentId
+
+logger = logging.getLogger(__name__)
 
 # 의도: (요청자가 조회할 수 있는 도구, 이어받을 에이전트)
 # 섞인 말은 이 순서로 답한다. 조건을 되묻는 요청 접수가 마지막이다.
@@ -175,26 +178,21 @@ async def run_turn(
     *,
     has_draft: bool,
     splitter: ExecutionHarness,
-) -> list[RunResult]:
-    """섞인 말을 경로별로 나눠 처리한다. 한 경로가 중단돼도 나머지 답변은 남긴다."""
+) -> AsyncIterator[RunResult]:
+    """섞인 말을 경로별로 나눠 처리하고 끝나는 대로 돌려준다. 한 경로가 실패해도 나머지는 이어 간다."""
     parts: dict[tuple[tuple[str, ...], AgentId | None], list[Intent]] = {}
     for intent, route in ROUTES.items():
         if intent in intents:
             parts.setdefault(route, []).append(intent)
 
-    def ask(reason: str, answer: str) -> RunResult:
-        return RunResult(scope, "DONE", (), (), answer=answer, reason=reason)
-
-    results = []
-    for (_, handoff), part in parts.items():
+    async def handle(handoff: AgentId | None, part: list[Intent]) -> list[RunResult]:
         # 새 요청이 함께 있으면 고칠 대상이 그 요청이므로 초안이 없어도 접수로 넘긴다.
         if part == ["DRAFT_UPDATE"] and not has_draft:
             answer = (
                 "작성 중인 초안이 없습니다. 새로 요청하시려면 품목과 수량을 알려 주세요. "
                 "이미 등록한 요청은 고칠 수 없고 ERP에서 삭제해야 합니다."
             )
-            results.append(ask("DRAFT_NOT_FOUND", answer))
-            continue
+            return [RunResult(scope, "DONE", (), (), answer=answer, reason="DRAFT_NOT_FOUND")]
         checked = ()
         if handoff == "intake" and "OUT_OF_SCOPE" in intents:
             scoped = await check_scope(
@@ -205,8 +203,7 @@ async def run_turn(
                 changes_draft="DRAFT_UPDATE" in part and has_draft,
             )
             if scoped.reason:
-                results.append(scoped)
-                continue
+                return [scoped]
             checked = scoped.calls
         share = ", ".join(SHARES[intent] for intent in part)
         focus = f"다음 부분만 처리하고 나머지는 언급하지 않는다: {share}"
@@ -214,6 +211,18 @@ async def run_turn(
         answers = await run_intent(
             graph, scope, text, part[0], focus=focus if len(parts) > 1 else ""
         )
-        answers[0] = replace(answers[0], calls=checked + answers[0].calls)
-        results += answers
-    return results
+        return [replace(answers[0], calls=checked + answers[0].calls), *answers[1:]]
+
+    for (_, handoff), part in parts.items():
+        try:
+            answers = await handle(handoff, part)
+        except Exception:
+            # 예외 내용은 로그 형식이 가린다. 앞에서 보낸 답은 남고 뒤의 경로도 이어 간다.
+            logger.exception(
+                "requester route failed: %s",
+                ", ".join(part),
+                extra={"pr_id": scope.purchase_request_id, "agent_id": scope.agent_id},
+            )
+            answers = [RunResult(scope, "FAILED", (), (), reason="ROUTE_ERROR")]
+        for answer in answers:
+            yield answer
