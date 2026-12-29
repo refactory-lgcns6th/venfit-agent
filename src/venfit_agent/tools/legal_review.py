@@ -138,7 +138,7 @@ def deal_facts(current: Decimal | None, target: Decimal | None) -> dict[str, str
 
 # "제4·11조" holds two numbers. Without 제 the number must touch 조, so "SUS304 조달" is no article.
 # When in doubt this reads an article: the model then writes again, while a missed one is saved.
-NUMBERS = r"\d+(?:\s*(?:[·ㆍ・,~/-]|및|와|과|또는|내지)\s*제?\s*\d+)*"
+NUMBERS = r"\d+(?:\s*(?:[·ㆍ・∙･,~/-]|및|와|과|또는|혹은|내지)(?:\s*제)?\s*\d+)*"
 ARTICLE = re.compile(
     rf"(?:제\s*({NUMBERS})\s*조|(?<![A-Za-z0-9])({NUMBERS})조(?!건|정|달|립|각(?!호)))"
     # "제11조의2" is another article, "제11조의 60일" is not.

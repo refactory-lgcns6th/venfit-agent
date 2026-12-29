@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import time
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -313,10 +314,18 @@ def test_article_numbers(text, found):
 
 
 def test_every_separator_and_unit():
-    for mark in [*"·ㆍ・,~/-", "및", "와", "과", "또는", "내지"]:
+    for mark in [*"·ㆍ・∙･,~/-", "및", "와", "과", "또는", "혹은", "내지"]:
         assert articles(f"제4{mark}11조") == {"제4조", "제11조"}, mark
     for unit in ("일", "영업일", "개", "가지", "년", "주", "회", "번", "배", "차", "항", "%"):
         assert articles(f"제11조의 60{unit}") == {"제11조"}, unit
+
+
+def test_long_list_of_numbers_does_not_hang():
+    # A decision may list prices. An ambiguous pattern doubles its time with every number.
+    text = ", ".join(["1,000"] * 22) + "원"
+    started = time.perf_counter()
+    assert articles(text) == set()
+    assert time.perf_counter() - started < 0.5
 
 
 def test_blank_missing_info_is_not_saved(run):
