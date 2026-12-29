@@ -12,7 +12,7 @@
 
 | ID · 메서드와 경로 | 요청 본문 필드 | 인증과 결과 |
 | --- | --- | --- |
-| R-01 `POST /agent/v1/chat` | `taskRunId`, `conversationId`, `turnId`, `channel`, `text`, `purchaseRequestId?`, `draftVersionNo?`, `purchaseRequestLineId?` | 서비스 계정 토큰. 채팅 응답을 SSE로 전달. 요청자 대화에 연결된 초안이 있으면 구매요청 ID와 버전을, 구매 담당자의 품목별 대화면 구매요청 ID와 품목행 ID를 함께 받음. 짝이 맞지 않으면 422, 실행 범위와 다르면 403으로 거절. `purchaseRequestLineId`는 refactory-lgcns6th/venfit-backend#295에서 제안한 필드로 API 명세에는 아직 없음 |
+| R-01 `POST /agent/v1/chat` | `taskRunId`, `conversationId`, `turnId`, `channel`, `text`, `purchaseRequestId?`, `draftVersionNo?`, `purchaseRequestLineId?` | 서비스 계정 토큰. 채팅 응답을 SSE로 전달. 요청자 대화에 연결된 초안이 있으면 구매요청 ID와 버전을, 구매 담당자의 품목별 대화면 구매요청 ID와 품목행 ID를 함께 받음. 짝이 맞지 않으면 422, 실행 범위와 다르면 403으로 거절. `purchaseRequestLineId`는 refactory-lgcns6th/venfit-backend#295에서 합의함 |
 | R-02 `POST /agent/v1/runs` | `taskRunId`, `task`, `purchaseRequestId`, `purchaseRequestLineId`, `input`, `resume` | 서비스 계정 토큰. 업무별 입력으로 실행 시작 또는 재개. 202와 `taskRunId` 반환 |
 | R-03 `POST /agent/v1/runs/{taskRunId}/stop` | `reason` | 서비스 계정 토큰. 담당자 보류 시 중단 사유는 `BUYER_HOLD`. 202와 `taskRunId` 반환 |
 | R-04 `POST /agent/v1/quotes/extract` | `taskRunId`, `purchaseRequestId`, `purchaseRequestLineId`, `mailBody`, `markdown`, `itemName`, `itemCode`, `specs` | 서비스 계정 토큰. 메일과 PDF별 값, 원문 문구, 위치와 품목 일치 여부 반환 |
@@ -26,6 +26,7 @@ R-01은 SSE를 열기 전에 [현재 도구 권한](agent-roles-and-boundaries.m
 - 의도를 분류하는 모델도 부르기 전에 권한을 확인한다. 일반 질문도 같다.
 - `intent`는 의도마다 하나씩 보낸다. 분류하지 못하면 보내지 않고 실패를 안내한다.
 - 답변은 경로가 끝나는 대로 `message.delta`로 보내고, 두 번째부터 앞에 빈 줄을 넣는다. 한 경로가 실패하면 그 부분만 실패로 안내하고 나머지 답변은 보낸다.
+- 요청 접수의 답변 끝에는 초안에 저장되지 않았다는 안내를 코드가 붙인다. T-03을 연결하면 지운다.
 - `draftVersionNo`가 1이면 아직 저장하지 않은 빈 초안으로 보고 초안이 없는 것으로 분류한다. 백엔드가 말을 전달하기 전에 빈 초안을 버전 1로 만들기 때문이다.
 
 R-05 `POST /convert`는 에이전트가 아니라 [PDF 변환 서버](../src/venfit_agent/converter.py)가 받는다. PDF 원본(`application/pdf`)을 보내면 `{markdown, scanned}`를 반환한다. 서비스 계정 토큰을 확인하고, 변환 중이면 바로 503, 읽을 수 없거나 한도를 넘은 PDF는 422로 거절하고 이유를 `error.message`에 적는다.
