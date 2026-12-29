@@ -12,7 +12,7 @@
 
 | ID · 메서드와 경로 | 요청 본문 필드 | 인증과 결과 |
 | --- | --- | --- |
-| R-01 `POST /agent/v1/chat` | `taskRunId`, `conversationId`, `turnId`, `channel`, `text` | 서비스 계정 토큰. 채팅 응답을 SSE로 전달 |
+| R-01 `POST /agent/v1/chat` | `taskRunId`, `conversationId`, `turnId`, `channel`, `text`, `purchaseRequestId?`, `draftVersionNo?` | 서비스 계정 토큰. 채팅 응답을 SSE로 전달. 요청자 대화에 연결된 초안이 있으면 ID와 버전을 함께 받고, 실행 범위의 구매요청과 다르면 403으로 거절 |
 | R-02 `POST /agent/v1/runs` | `taskRunId`, `task`, `purchaseRequestId`, `purchaseRequestLineId`, `input`, `resume` | 서비스 계정 토큰. 업무별 입력으로 실행 시작 또는 재개. 202와 `taskRunId` 반환 |
 | R-03 `POST /agent/v1/runs/{taskRunId}/stop` | `reason` | 서비스 계정 토큰. 담당자 보류 시 중단 사유는 `BUYER_HOLD`. 202와 `taskRunId` 반환 |
 | R-04 `POST /agent/v1/quotes/extract` | `taskRunId`, `purchaseRequestId`, `purchaseRequestLineId`, `mailBody`, `markdown`, `itemName`, `itemCode`, `specs` | 서비스 계정 토큰. 메일과 PDF별 값, 원문 문구, 위치와 품목 일치 여부 반환 |

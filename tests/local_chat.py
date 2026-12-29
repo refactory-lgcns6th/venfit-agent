@@ -216,7 +216,7 @@ def mock_execution(
         trace_id=uuid4().hex,
         conversation_id=turn.conversation_id,
         turn_id=turn.turn_id,
-        purchase_request_id="pr-demo" if line else None,
+        purchase_request_id="pr-demo" if line else turn.purchase_request_id,
         purchase_request_line_id="line-10" if line else None,
     )
     tools = set()
