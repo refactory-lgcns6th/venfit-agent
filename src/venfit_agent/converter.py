@@ -44,20 +44,21 @@ async def convert(
     request: Request, response: Response, caller: Annotated[None, Depends(verify_caller)]
 ) -> Conversion:
     content = bytearray()
-    async for chunk in request.stream():
-        content += chunk
-        # Stop reading here, so a huge file cannot fill the memory.
-        if len(content) > pdf.MAX_BYTES:
-            raise ApiError(422, "VALIDATION_FAILED", "파일이 너무 큽니다.")
     try:
+        async for chunk in request.stream():
+            content += chunk
+            # Stop reading here, so a huge file cannot fill the memory.
+            if len(content) > pdf.MAX_BYTES:
+                raise pdf.UnreadableError(pdf.TOO_LARGE)
         converted = await run_in_threadpool(pdf.to_markdown, bytes(content))
     except pdf.BusyError:
         raise ApiError(503, "POLICY_UNAVAILABLE", "다른 파일을 변환하고 있습니다.") from None
+    except pdf.UnreadableError as exc:
+        logger.warning("PDF 판독 실패: %s", exc)
+        raise ApiError(422, "VALIDATION_FAILED", str(exc)) from None
     except Exception as exc:
         # The message can quote the file, so keep only the type.
         logger.error("PDF 변환 오류: %s", type(exc).__name__)
         raise ApiError(503, "POLICY_UNAVAILABLE", "PDF를 변환하지 못했습니다.") from None
-    if converted is None:
-        raise ApiError(422, "VALIDATION_FAILED", "읽을 수 없는 PDF입니다.")
     response.headers["X-Trace-Id"] = current_trace.get()
     return Conversion(markdown=converted.markdown, scanned=converted.scanned)
