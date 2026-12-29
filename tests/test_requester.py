@@ -28,6 +28,13 @@ LOOKUP = AIMessage(content="", tool_calls=[{"name": "T-23", "args": {}, "id": "l
 SCOPE = context("requester", None)
 
 
+def collect(results):
+    async def drain():
+        return [result async for result in results]
+
+    return asyncio.run(drain())
+
+
 def run(intent, reply, lookup=grant_test_tools):
     """결과, 모델 호출마다 받은 역할과 문장, 조회 횟수를 돌려준다."""
     seen, lookups = [], []
@@ -560,7 +567,7 @@ def turn(
         assert messages[1].text == text
         return split if isinstance(split, AIMessage) else AIMessage(json.dumps(split))
 
-    results = asyncio.run(
+    results = collect(
         run_turn(
             AgentGraph(harness),
             SCOPE,
@@ -609,6 +616,29 @@ def test_single_part_gets_no_share_note(intents):
 def test_intents_on_the_same_route_run_once(intents, path):
     results, seen = turn(intents, has_draft=True)
     assert [r.path for r in results] == [path] and len(seen) == 1
+
+
+def test_finished_part_is_returned_before_the_next_one_starts():
+    seen = []
+    harness = ExecutionHarness(
+        FixedChatModel(reply=lambda m: seen.append(m) or AIMessage("답변")),
+        lookup_permissions=grant_test_tools,
+    )
+
+    async def first():
+        results = run_turn(
+            AgentGraph(harness),
+            SCOPE,
+            "합성 문장",
+            ["GENERAL", "NEW_REQUEST"],
+            has_draft=False,
+            splitter=harness,
+        )
+        result = await anext(results)
+        await results.aclose()
+        return result
+
+    assert asyncio.run(first()).path == ("requester",) and len(seen) == 1
 
 
 def test_one_failed_part_does_not_drop_the_others():
@@ -911,7 +941,7 @@ def test_failed_split_does_not_reach_intake():
 
     model = FixedChatModel(reply=lambda _: AIMessage("답변"))
     harness = ExecutionHarness(model, lookup_permissions=grant_test_tools)
-    results = asyncio.run(
+    results = collect(
         run_turn(
             AgentGraph(harness),
             SCOPE,
@@ -964,7 +994,7 @@ def test_several_requests_in_a_mixed_message_stay_separate(tmp_path):
         api.requester_tools(),
         lookup_permissions=FakePermissions(scope),
     )
-    results = asyncio.run(
+    results = collect(
         run_turn(
             AgentGraph(harness),
             scope,

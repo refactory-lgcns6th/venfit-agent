@@ -79,7 +79,7 @@ curl -sS --fail -N http://127.0.0.1:8010/agent/v1/chat \
   --data '{"taskRunId":"run-03","conversationId":"conversation-01","turnId":"turn-02","channel":"BUYER","text":"오늘 할 일 보여줘"}'
 ```
 
-SSE로 `turn.started` → `intent` → `message.delta` → `turn.completed`가 도착합니다. 답변은 한 번에 한 조각으로 보냅니다. [R-01 테스트](tests/test_chat_api.py)에서 실행 ID 유지, 채널별 조회 제한, 정상·부분 실패·전체 실패를 확인합니다.
+SSE로 `turn.started` → `intent` → `message.delta` → `turn.completed`가 도착합니다. 구매 담당자의 답변은 한 조각으로 보냅니다. `channel`을 `REQUESTER`로 바꾸고 `볼트 10개 구매 요청`을 보내면 의도를 분류한 뒤 요청 접수로 넘어갑니다. [R-01 테스트](tests/test_chat_api.py)에서 실행 ID 유지, 채널별 조회 제한, 정상·부분 실패·전체 실패를 확인합니다.
 
 ## 공통 실행 하네스 확인
 
@@ -140,7 +140,7 @@ docling-tools models download layout tableformer easyocr --easyocr-lang ko --eas
 | 응답 | 뜻 |
 | --- | --- |
 | 401 | 서비스 토큰이 없거나 틀림 |
-| 422 | 크기나 쪽수를 넘었거나 읽을 수 없는 PDF. 다시 보내도 결과가 같음 |
+| 422 | 크기나 쪽수를 넘었거나 읽을 수 없는 PDF. `error.message`에 이유(암호, 손상, 쪽수 초과, 읽지 못한 쪽 번호 등)가 나옴. 다시 보내도 결과가 같음 |
 | 503 | 다른 파일을 변환하는 중이거나 토큰을 확인할 수 없거나 변환 중 오류가 남. 나중에 다시 보내면 됨 |
 
 한 번에 한 파일만 변환합니다. 변환 중에 온 요청은 기다리지 않고 바로 503을 받습니다. `/healthz`와 `/readyz`는 변환 중에도 응답합니다.
