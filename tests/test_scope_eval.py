@@ -6,6 +6,7 @@ import json
 import pytest
 from langchain_core.messages import AIMessage
 
+from venfit_agent.consent import ScopeSplit
 from venfit_agent.harness.permissions import RunStoppedError
 
 from . import intent_eval, scope_eval
@@ -65,7 +66,7 @@ def score(tmp_path, monkeypatch):
         ),
         (
             {"lines": [{**BOLT, "quotes": ["볼", "내일", "M8 10개"], "itemName": "볼"}, GLOVE]},
-            ["내용 빠짐 볼트", "내용 빠짐 내일까지"],
+            ["품목명 틀림 볼", "내용 빠짐 볼트", "내용 빠짐 내일까지"],
             "틀림 1",
         ),
         (
@@ -93,6 +94,13 @@ def score(tmp_path, monkeypatch):
             ["수량 틀림 장갑 10", "단위 틀림 장갑 개"],
             "틀림 1",
         ),
+        ({"lines": [{**BOLT, "itemName": "볼"}, GLOVE]}, ["품목명 틀림 볼"], "틀림 1"),
+        ({"lines": [{**BOLT, "itemName": "볼트 M8"}, GLOVE]}, [], "맞음 1/1"),
+        (
+            {"excluded": ["설비 점검도 해 줘. 어제 낸 센서 요청은 취소"]},
+            ["뺄 일에 섞임 센서 요청은 취소"],
+            "틀림 1",
+        ),
         ({"excluded": ["설비"]}, ["뺄 일 빠짐 설비 점검"], "틀림 1"),
         ({"excluded": ["설비 점검", "센서"]}, ["없는 뺄 일 센서"], "틀림 1"),
         ({"registeredChanges": []}, ["등록한 요청 수정 빠짐 센서 요청은 취소"], "틀림 1"),
@@ -104,6 +112,15 @@ def test_problems_are_named_and_counted(score, change, problems, total):
     got, first = score(RIGHT | change)
     assert got == problems or (problems is None and "다시 물음" in got)
     assert total in first
+
+
+@pytest.mark.parametrize(("name", "wrong"), [("볼트", []), ("트", ["품목명 틀림 트"])])
+def test_item_name_may_leave_out_whole_words_only(name, wrong):
+    want = {"item": "SUS304 볼트", "qty": None, "uom": None, "conditions": []}
+    case = {"lines": [want], "excluded": [], "registeredChanges": []}
+    line = {**GLOVE, "quotes": ["SUS304 볼트"], "itemName": name}
+    split = ScopeSplit(lines=[line], excluded=[], registeredChanges=[])
+    assert scope_eval.compare(case, split, None) == wrong
 
 
 def test_unreadable_answer_counts_as_asking_again(score):

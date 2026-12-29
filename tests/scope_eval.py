@@ -65,6 +65,10 @@ def compare(case, split, reason):
             problems.append(f"품목 빠짐 {want['item']}")
             continue
         rest.remove(line)
+        # "볼트"(정답 "SUS304 볼트")는 맞지만 "벨트"(정답 "PU벨트")는 다른 품목이 된다.
+        name = line.itemName.strip()
+        if not _has(name, want["item"]) and name not in want["item"].split():
+            problems.append(f"품목명 틀림 {name}")
         for label, got, right in zip(
             ("수량", "단위"), _amount(line), (want["qty"], want["uom"]), strict=True
         ):
@@ -77,9 +81,13 @@ def compare(case, split, reason):
         problems += [f"내용 빠짐 {t}" for t in own if not _has(_raw(line), t)]
         problems += [f"다른 품목 내용 섞임 {t}" for t in others if _has(_raw(line), t)]
     problems += [f"없는 품목 {line.itemName}" for line in rest]
-    for key, label in (("excluded", "뺄 일"), ("registeredChanges", "등록한 요청 수정")):
+    for key, other, label in (
+        ("excluded", "registeredChanges", "뺄 일"),
+        ("registeredChanges", "excluded", "등록한 요청 수정"),
+    ):
         got = getattr(split, key)
         problems += [f"{label} 빠짐 {w}" for w in case[key] if not any(_has(g, w) for g in got)]
+        problems += [f"{label}에 섞임 {t}" for t in case[other] if any(_has(g, t) for g in got)]
         problems += [f"없는 {label} {g}" for g in got if not any(_same(w, g) for w in case[key])]
     return problems
 
