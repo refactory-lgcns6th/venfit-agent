@@ -23,8 +23,20 @@
 }
 .field select:focus-visible { outline: 2px solid var(--accent); }
 .lab { font-size: 14px; }
-/* 기본 모드만 옅은 파란색. 실행 기록 상자(--bg)는 흰색으로 두어 배경과 구분 */
-:root:not([data-theme~="team"]) .lab { --bg: var(--canvas); background: #EFF5FF; }
+/* 기본 모드의 실행 기록과 입력칸은 밝은 바탕을 유지한다. */
+:root:not([data-theme~="team"]) .lab {
+  --bg: var(--canvas);
+  background: linear-gradient(180deg, #191B3E, #0F1129);
+  color: white;
+}
+:root:not([data-theme~="team"]) .lab :is(.panel-head, section + section) { border-color: var(--side-on); }
+:root:not([data-theme~="team"]) .lab :is(label, summary, .btn-ghost, .mail-content) { color: #F0F1FB; }
+:root:not([data-theme~="team"]) .lab .btn-ghost:hover { background: var(--side-on); }
+:root:not([data-theme~="team"]) .lab p:not(.run-details p, .err) { color: #C1C5DF; }
+:root:not([data-theme~="team"]) .lab .err:not(.run-details .err) { color: #FFB7AE; }
+:root:not([data-theme~="team"]) .lab :is(.run-details, .live-log) { color: var(--ink); }
+:root:not([data-theme~="team"]) .lab .btn-pri { background: var(--accent); }
+:root:not([data-theme~="team"]) .lab .btn-pri:hover { background: var(--accent-hover); }
 .lab section, .lab form, .run-details { display: flex; flex-direction: column; gap: 10px; }
 .lab section + section { padding-top: 16px; border-top: 1px solid var(--line); }
 .lab h3 { font-size: 15px; margin: 0; font-weight: 600; }
