@@ -4,7 +4,7 @@ import os
 import sqlite3
 from collections.abc import Callable
 from contextlib import closing
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from pathlib import Path
 from time import monotonic
 from typing import Literal
@@ -12,14 +12,22 @@ from typing import Literal
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import BaseMessage, SystemMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
-from pydantic import Field
+from pydantic import Field, ValidationError
 
+from venfit_agent.harness.model import LocalModelConfigError
 from venfit_agent.harness.permissions import RunStoppedError
 from venfit_agent.roles import AGENTS
 
 LEDGER = Path(__file__).resolve().parents[2] / ".venfit-paid.sqlite3"
 RUN = "/runs/chat-demo"
 OUTPUT_LIMIT = 1024
+LIMITS = {
+    "calls": "VENFIT_MAX_CALLS",
+    "tokens": "VENFIT_MAX_TOKENS",
+    "usd": "VENFIT_MAX_USD",
+    "input_rate": "VENFIT_INPUT_USD_PER_M",
+    "output_rate": "VENFIT_OUTPUT_USD_PER_M",
+}
 
 
 def metered(model, request, purpose="chat"):
@@ -32,13 +40,15 @@ def metered(model, request, purpose="chat"):
             request=request,
             purpose=purpose,
             model_id=getattr(model, "model", None) or os.environ["LLM_MODEL_DEFAULT"],
-            calls=int(os.environ["VENFIT_MAX_CALLS"]),
-            tokens=int(os.environ["VENFIT_MAX_TOKENS"]),
-            usd=Decimal(os.environ["VENFIT_MAX_USD"]),
-            input_rate=Decimal(os.environ["VENFIT_INPUT_USD_PER_M"]),
-            output_rate=Decimal(os.environ["VENFIT_OUTPUT_USD_PER_M"]),
+            **{field: os.getenv(name) for field, name in LIMITS.items()},
         )
-    except (KeyError, ValueError, InvalidOperation):
+    except ValidationError as exc:
+        fields = {error["loc"][0] for error in exc.errors(include_input=False) if error["loc"]}
+        invalid = [name for field, name in LIMITS.items() if field in fields]
+        if invalid:
+            raise LocalModelConfigError(*invalid) from None
+        raise ValueError("실모델 설정을 확인해 주세요.") from None
+    except (KeyError, ValueError):
         raise ValueError("실모델 호출·토큰·비용 한도와 모델 단가를 확인해 주세요.") from None
 
 
