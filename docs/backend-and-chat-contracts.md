@@ -21,7 +21,7 @@
 
 R-01은 SSE를 열기 전에 [현재 도구 권한](agent-roles-and-boundaries.md#도구-호출-권한-검사)을 확인한다. 허용된 조회 후보가 모두 거부되면 403, 정책을 확인할 수 없으면 503을 반환한다. 오류 응답의 `error.traceId`는 `X-Trace-Id`와 같다. `intent.toolInvocationAllowed`는 시작 역할의 모델에 노출할 수 있는 도구가 있는지 나타낸다. 스트림을 연 뒤 권한이 철회되면 도구 결과를 숨기고 중단 안내와 `turn.completed`를 보낸다.
 
-R-05 `POST /convert`는 에이전트가 아니라 [PDF 변환 서버](../src/venfit_agent/converter.py)가 받는다. PDF 원본(`application/pdf`)을 보내면 `{markdown, scanned}`를 반환한다. 서비스 계정 토큰을 확인하고, 변환 중이면 바로 503, 읽을 수 없거나 한도를 넘은 PDF는 422로 거절한다.
+R-05 `POST /convert`는 에이전트가 아니라 [PDF 변환 서버](../src/venfit_agent/converter.py)가 받는다. PDF 원본(`application/pdf`)을 보내면 `{markdown, scanned}`를 반환한다. 서비스 계정 토큰을 확인하고, 변환 중이면 바로 503, 읽을 수 없거나 한도를 넘은 PDF는 422로 거절하고 이유를 `error.message`에 적는다.
 
 [작업 실행 경로](../src/venfit_agent/runs.py)는 R-02를 받으면 작업이 끝나기 전에 202를 반환하고, 같은 프로세스에서 실행한 뒤 T-34로 결과를 알린다. 지금은 `QUOTE_COMPARE`(T-17)만 실행하며 나머지 작업은 422로 거절한다.
 

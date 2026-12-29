@@ -67,9 +67,10 @@ def test_header_and_footer_are_kept():
     assert all(word in markdown for word in ("Q99", "Bolt", "346879", "2027"))
 
 
-def test_file_with_an_unread_page_returns_none():
+def test_unread_page_is_named():
     # The second page is an image without readable text, so it is not blank.
-    assert pdf.to_markdown(scan("TOTAL 346,879", "")) is None
+    with pytest.raises(pdf.UnreadableError, match=": 2쪽$"):
+        pdf.to_markdown(scan("TOTAL 346,879", ""))
 
 
 def test_paragraph_continued_on_the_next_page_is_read():
@@ -174,7 +175,8 @@ def test_text_cannot_imitate_a_page_number():
 def test_oversized_pages_are_rejected_before_conversion(monkeypatch, sizes):
     monkeypatch.setattr(pdf, "converter", None)
     large = edited(typed(Total=500), lambda d: [d.new_page(*size) for size in sizes])
-    assert pdf.to_markdown(large) is None
+    with pytest.raises(pdf.UnreadableError, match="쪽 크기"):
+        pdf.to_markdown(large)
 
 
 def test_scanned_pages_are_all_read():
@@ -192,22 +194,39 @@ def test_page_numbers_count_blank_pages():
     assert "2027" in markdown.split("<!-- page 3 -->")[1]
 
 
+def locked() -> bytes:
+    encrypt = (
+        f"/Encrypt<</Filter/Standard/V 1/R 2/P -4/O<{'00' * 32}>/U<{'00' * 32}>>>/ID[<00><00>]"
+    )
+    return typed(Total=500).replace(b"/Root 1 0 R", b"/Root 1 0 R" + encrypt.encode())
+
+
 @pytest.mark.parametrize(
-    "content",
-    [b"", b"not a pdf", scan("x")[:500], scan(""), scan(*[""] * (pdf.MAX_PAGES + 1))],
-    ids=["empty", "not_pdf", "truncated", "no_text", "too_many_pages"],
+    ("content", "reason"),
+    [
+        (b"", "손상된 파일"),
+        (b"not a pdf", "손상된 파일"),
+        (scan("x")[:500], "손상된 파일"),
+        (locked(), "암호"),
+        (typed(_=500), "내용이 없는"),
+        (scan(""), ": 1쪽$"),
+        (scan(*[""] * (pdf.MAX_PAGES + 1)), "20쪽을 넘는"),
+    ],
+    ids=["empty", "not_pdf", "truncated", "locked", "blank", "no_text", "too_many_pages"],
 )
-def test_unreadable_file_returns_none(content):
-    assert pdf.to_markdown(content) is None
+def test_unreadable_file_gives_its_reason(content, reason):
+    with pytest.raises(pdf.UnreadableError, match=reason):
+        pdf.to_markdown(content)
 
 
-def test_oversized_file_returns_none(monkeypatch):
+def test_oversized_file_is_rejected(monkeypatch):
     monkeypatch.setattr(pdf, "MAX_BYTES", 100)
     monkeypatch.setattr(pdf, "converter", None)
-    assert pdf.to_markdown(scan("TOTAL 346,879")) is None
+    with pytest.raises(pdf.UnreadableError, match="20MB"):
+        pdf.to_markdown(scan("TOTAL 346,879"))
 
 
-def test_partly_read_file_returns_none(monkeypatch):
+def test_partly_read_file_is_rejected(monkeypatch):
     class Partial:
         status = ConversionStatus.PARTIAL_SUCCESS
         errors = []
@@ -219,7 +238,8 @@ def test_partly_read_file_returns_none(monkeypatch):
             return self
 
     monkeypatch.setattr(pdf, "converter", Partial)
-    assert pdf.to_markdown(typed(Total=500)) is None
+    with pytest.raises(pdf.UnreadableError, match="일부"):
+        pdf.to_markdown(typed(Total=500))
 
 
 def test_failure_that_is_not_the_files_fault_is_raised(monkeypatch):
