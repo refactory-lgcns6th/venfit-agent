@@ -2,11 +2,11 @@
 
 import json
 from dataclasses import dataclass, replace
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
 from fastapi import Depends, FastAPI
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from .harness import RunContext, RunResult
 from .harness.permissions import PermissionDeniedError
@@ -24,6 +24,15 @@ class ChatTurn(BaseModel, extra="forbid", str_strip_whitespace=True, str_min_len
     turn_id: str = Field(alias="turnId")
     channel: Literal["REQUESTER", "BUYER"]
     text: str
+    # 요청자 대화에 연결된 초안. 품목행이 아직 없는 빈 초안일 수 있다.
+    purchase_request_id: str | None = Field(default=None, alias="purchaseRequestId")
+    draft_version_no: int | None = Field(default=None, alias="draftVersionNo", ge=0)
+
+    @model_validator(mode="after")
+    def check_draft(self) -> Self:
+        if (self.purchase_request_id is None) != (self.draft_version_no is None):
+            raise ValueError("초안은 구매요청 ID와 버전이 모두 필요합니다.")
+        return self
 
 
 @dataclass(frozen=True)
@@ -62,6 +71,7 @@ async def chat(turn: ChatTurn, execution: Annotated[ChatExecution, Depends(resol
         or scope.turn_id != turn.turn_id
         or scope.channel != turn.channel
         or scope.agent_id != turn.channel.lower()
+        or turn.purchase_request_id not in (None, scope.purchase_request_id)
     ):
         raise ApiError(403, "FORBIDDEN", "대화와 실행 범위가 일치하지 않습니다.")
 

@@ -114,6 +114,10 @@ def test_requester_and_general_questions_never_read_buyer_data(backend, patch):
         {"text": " "},
         {"actorId": "other"},
         {"allowedTools": ["T-14"]},
+        {"purchaseRequestId": "draft-01"},
+        {"draftVersionNo": 0},
+        {"purchaseRequestId": " ", "draftVersionNo": 0},
+        {"purchaseRequestId": "draft-01", "draftVersionNo": -1},
     ],
 )
 def test_bad_input_is_rejected_before_execution(backend, patch):
@@ -146,6 +150,24 @@ def test_verified_scope_is_bound_to_the_turn(backend, monkeypatch):
     with TestClient(app) as client:
         response = client.post(PATH, json=TURN, headers=HEADERS)
     assert response.status_code == 403 and not backend.calls
+
+
+DRAFT = {"channel": "REQUESTER", "purchaseRequestId": "draft-01", "draftVersionNo": 0}
+
+
+def test_linked_draft_is_accepted(backend):
+    with TestClient(app) as client:
+        events(client.post(PATH, json=TURN | DRAFT, headers=HEADERS))
+
+
+def test_draft_must_match_the_verified_scope(backend, monkeypatch):
+    def other_draft(turn: ChatTurn):
+        return local_chat.mock_execution(turn.model_copy(update={"purchase_request_id": "other"}))
+
+    monkeypatch.setitem(app.dependency_overrides, resolve_chat, other_draft)
+    with TestClient(app) as client:
+        response = client.post(PATH, json=TURN | DRAFT, headers=HEADERS)
+    assert response.status_code == 403
 
 
 def test_r01_line_tool_without_a_line_is_not_advertised(backend, monkeypatch):
