@@ -5,6 +5,7 @@ from fastapi import FastAPI, HTTPException, Request
 
 from .chat import install_chat
 from .log import setup_logging
+from .quotes import install_quotes
 from .runs import Runs, install_runs
 from .service import install_errors
 
@@ -26,6 +27,7 @@ app = FastAPI(title="Ven:Fit Agent", lifespan=lifespan)
 install_errors(app)
 install_chat(app)
 install_runs(app)
+install_quotes(app)
 
 
 @app.get("/healthz")

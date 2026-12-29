@@ -19,6 +19,10 @@ logger = logging.getLogger(__name__)
 _lock = Lock()
 
 
+class BusyError(Exception):
+    """Another conversion is running."""
+
+
 @dataclass(frozen=True)
 class Converted:
     # Each page starts with "<!-- page N -->", so a value can be traced back to its PDF page.
@@ -53,12 +57,16 @@ def converter(ocr: bool):
 def to_markdown(content: bytes) -> Converted | None:
     """Return None if the file could not be read or any page that is not blank gave no text.
 
-    Blocking: call it from a worker thread.
+    Blocking: call it from a worker thread. Raises BusyError instead of waiting for another file,
+    because the wait would add up to more than the caller's time limit. Raises RuntimeError if the
+    conversion ran out of time or failed for a reason other than the file, so a retry can succeed.
     """
-    from docling.datamodel.base_models import ConversionStatus, DocumentStream
+    from docling.datamodel.base_models import ConversionStatus, DocumentStream, FailureCategory
     from docling_core.types.doc import ContentLayer
 
-    with _lock:
+    if not _lock.acquire(blocking=False):
+        raise BusyError
+    try:
         pages, scanned = _inspect(content)
         if not pages:
             logger.warning("PDF 변환 실패: 읽을 수 없는 파일이거나 크기 초과")
@@ -68,8 +76,15 @@ def to_markdown(content: bytes) -> Converted | None:
             raises_on_error=False,
             max_num_pages=MAX_PAGES,
         )
+    finally:
+        _lock.release()
     if result.status != ConversionStatus.SUCCESS:
-        logger.warning("PDF 변환 실패: %s", result.status.value)
+        causes = {error.category for error in result.errors}
+        # The messages can quote the file, so keep only the categories.
+        names = ", ".join(sorted(causes))
+        logger.warning("PDF 변환 실패: %s (%s)", result.status.value, names)
+        if causes - {FailureCategory.BACKEND_FAILURE, FailureCategory.POLICY}:
+            raise RuntimeError("PDF conversion did not finish")
         return None
     # Quotation numbers and terms are often in the header or footer, which Docling omits by default.
     layers = {ContentLayer.BODY, ContentLayer.FURNITURE}
