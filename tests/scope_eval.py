@@ -41,8 +41,9 @@ async def check(harness, scope, case):
             return seen[0]
 
     result = await check_scope(Keep(), scope, case["text"], new_request=True, changes_draft=False)
-    if result.status == "FAILED":
-        return {"got": None, "reason": result.reason, "problems": [], "passed": False}
+    # check_scope는 한도에 걸린 것도 다시 말해 달라고 바꾸므로 모델의 결과로 확인한다.
+    if result.status == "FAILED" or seen[0].reason == "USAGE_LIMIT_REACHED":
+        return {"got": None, "reason": seen[0].reason, "problems": [], "passed": False}
     if seen[0].status != "DONE":
         problems, got = ["다시 물음", "답 형식 틀림"], None
     else:
@@ -64,25 +65,31 @@ def compare(case, split, reason):
             problems.append(f"품목 빠짐 {want['item']}")
             continue
         rest.remove(line)
-        qty, uom = _amount(line)
-        if qty is None and want["qty"]:
-            problems.append(f"수량 비움 {want['item']} {want['qty']}")
-        elif (qty, uom or None) != (want["qty"], want["uom"]):
-            problems.append(f"수량 틀림 {want['item']} {qty}{uom or ''}")
-        for condition in want["conditions"]:
-            if condition not in _raw(line) and not any(_same(condition, q) for q in line.quotes):
-                problems.append(f"조건 빠짐 {condition}")
+        for label, got, right in zip(
+            ("수량", "단위"), _amount(line), (want["qty"], want["uom"]), strict=True
+        ):
+            if got != right:
+                problems.append(
+                    f"{label} {'틀림' if got else '비움'} {want['item']} {got or right}"
+                )
+        own = [want["item"], *want["conditions"]]
+        others = [t for x in case["lines"] for t in (x["item"], *x["conditions"]) if t not in own]
+        problems += [f"내용 빠짐 {t}" for t in own if not _has(_raw(line), t)]
+        problems += [f"다른 품목 내용 섞임 {t}" for t in others if _has(_raw(line), t)]
     problems += [f"없는 품목 {line.itemName}" for line in rest]
     for key, label in (("excluded", "뺄 일"), ("registeredChanges", "등록한 요청 수정")):
         got = getattr(split, key)
-        problems += [f"{label} 빠짐 {w}" for w in case[key] if not any(_same(w, g) for g in got)]
+        problems += [f"{label} 빠짐 {w}" for w in case[key] if not any(_has(g, w) for g in got)]
         problems += [f"없는 {label} {g}" for g in got if not any(_same(w, g) for w in case[key])]
     return problems
 
 
+def _has(text, part):
+    return "".join(part.split()) in "".join(text.split())
+
+
 def _same(a, b):
-    a, b = "".join(a.split()), "".join(b.split())
-    return bool(a and b) and (a in b or b in a)
+    return bool(a.strip() and b.strip()) and (_has(a, b) or _has(b, a))
 
 
 def summary(report):
@@ -92,7 +99,10 @@ def summary(report):
         r
         for r in rows
         if r["problems"]
-        and ("다시 물음" in r["problems"] or all(p.startswith("수량 비움") for p in r["problems"]))
+        and (
+            "다시 물음" in r["problems"]
+            or all(p.startswith(("수량 비움", "단위 비움")) for p in r["problems"])
+        )
     ]
     right = sum(r["passed"] for r in rows)
     wrong = len(rows) - right - len(safe)

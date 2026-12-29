@@ -6,6 +6,8 @@ import json
 import pytest
 from langchain_core.messages import AIMessage
 
+from venfit_agent.harness.permissions import RunStoppedError
+
 from . import intent_eval, scope_eval
 
 CASE = {
@@ -52,10 +54,47 @@ def score(tmp_path, monkeypatch):
         ({"lines": [BOLT, GLOVE, GLOVE]}, ["없는 품목 장갑"], "틀림 1"),
         (
             {"lines": [{**BOLT, "quotes": ["볼트 M8 10개"]}, GLOVE]},
-            ["조건 빠짐 내일까지"],
+            ["내용 빠짐 내일까지"],
             "틀림 1",
         ),
         ({"lines": [{**BOLT, "requestedQty": None}, GLOVE]}, ["수량 비움 볼트 10"], "확인 요청 1"),
+        (
+            {"lines": [{**BOLT, "quotes": ["내일까지", "M8 10개"], "itemName": "M"}, GLOVE]},
+            ["품목 빠짐 볼트", "없는 품목 M"],
+            "틀림 1",
+        ),
+        (
+            {"lines": [{**BOLT, "quotes": ["볼", "내일", "M8 10개"], "itemName": "볼"}, GLOVE]},
+            ["내용 빠짐 볼트", "내용 빠짐 내일까지"],
+            "틀림 1",
+        ),
+        (
+            {"lines": [BOLT, {**GLOVE, "quotes": ["M8", "장갑"]}]},
+            ["다른 품목 내용 섞임 M8"],
+            "틀림 1",
+        ),
+        (
+            {"lines": [{**BOLT, "requestedUom": None}, GLOVE]},
+            ["수량 비움 볼트 10", "단위 비움 볼트 개"],
+            "확인 요청 1",
+        ),
+        (
+            {
+                "lines": [
+                    BOLT,
+                    {
+                        **GLOVE,
+                        "quotes": ["10개", "장갑"],
+                        "requestedQty": "10",
+                        "requestedUom": "개",
+                    },
+                ]
+            },
+            ["수량 틀림 장갑 10", "단위 틀림 장갑 개"],
+            "틀림 1",
+        ),
+        ({"excluded": ["설비"]}, ["뺄 일 빠짐 설비 점검"], "틀림 1"),
+        ({"excluded": ["설비 점검", "센서"]}, ["없는 뺄 일 센서"], "틀림 1"),
         ({"registeredChanges": []}, ["등록한 요청 수정 빠짐 센서 요청은 취소"], "틀림 1"),
         ({"excluded": []}, ["동의 없이 통과", "뺄 일 빠짐 설비 점검"], "틀림 1"),
         ({"lines": [{**BOLT, "quotes": ["볼트", "M8", "내일까지", "0개"]}, GLOVE]}, None, "틀림 0"),
@@ -70,6 +109,16 @@ def test_problems_are_named_and_counted(score, change, problems, total):
 def test_unreadable_answer_counts_as_asking_again(score):
     got, first = score("품목은 볼트입니다")
     assert got[0] == "다시 물음" and "확인 요청 1, 틀림 0" in first and "채점 못 함" not in first
+
+
+def test_run_stops_and_does_not_score_at_the_usage_limit(tmp_path, monkeypatch):
+    def limit(_):
+        raise RunStoppedError("USAGE_LIMIT_REACHED")
+
+    monkeypatch.setattr(scope_eval, "answer_key", limit)
+    report = asyncio.run(scope_eval.run(tmp_path / "r.json"))
+    assert [r["reason"] for r in report["runs"]] == ["USAGE_LIMIT_REACHED"]
+    assert "확인 요청 0, 틀림 0, 채점 못 함 20" in scope_eval.summary(report)
 
 
 def test_free_run_never_calls_the_paid_model(tmp_path, monkeypatch):
