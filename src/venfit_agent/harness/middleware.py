@@ -9,7 +9,7 @@ from langchain.tools import BaseTool
 
 from .permissions import PermissionDeniedError, RunStoppedError, ToolPolicy
 from .progress import start_call
-from .state import RunState, ToolArtifact
+from .state import RunState, ToolArtifact, ToolError
 
 logger = logging.getLogger(__name__)
 
@@ -123,6 +123,9 @@ class ExecutionMiddleware(AgentMiddleware):
             raise
         except Exception as exc:
             record("ERROR", error=exc)
+            # 백엔드는 권한이 없거나 회수되면 403이나 404로 거절한다. 앞서 조회한 내용도 답하지 않는다.
+            if isinstance(exc, ToolError) and exc.status in {403, 404}:
+                raise PermissionDeniedError("PERMISSION_DENIED") from None
             raise CallError("TOOL_ERROR") from None
         if not isinstance(result, ToolMessage) or result.status == "error":
             record("ERROR")

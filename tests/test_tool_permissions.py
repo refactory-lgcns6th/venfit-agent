@@ -7,7 +7,10 @@ from langchain_core.messages import AIMessage, ToolMessage
 
 from venfit_agent.harness import ExecutionHarness, RunContext, ToolGrant
 from venfit_agent.harness.middleware import ExecutionMiddleware
+from venfit_agent.harness.permissions import role_permissions
+from venfit_agent.harness.state import ToolError
 from venfit_agent.orchestration import AgentGraph
+from venfit_agent.roles import AGENTS
 
 from .fakes.backend import FakeBackend, FakePermissions, FakeReservations
 from .fakes.chat import FixedChatModel
@@ -501,3 +504,46 @@ def test_queued_metadata_rechecks_access_before_model_input(model_queue, change)
         assert not delivered
         assert (result.status, result.reason) == ("STOPPED", "PERMISSION_DENIED")
         assert result.answer is None and not result.artifacts
+
+
+def test_role_permissions_need_no_tenant_or_actor():
+    backend = FakeBackend()
+    harness = ExecutionHarness(
+        FixedChatModel(reply=briefing), backend.tools(), lookup_permissions=role_permissions
+    )
+    scope = buyer(tenant_id=None, actor_id=None)
+    assert asyncio.run(role_permissions(scope)).tools == set(AGENTS["buyer"].read_tools)
+    result = asyncio.run(harness.run(scope, "오늘 할 일", allowed_tools={"T-06"}))
+    assert result.status == "DONE" and len(backend.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        (403, ("STOPPED", "PERMISSION_DENIED")),
+        (404, ("STOPPED", "PERMISSION_DENIED")),
+        (409, ("FAILED", "TOOL_ERROR")),
+        (503, ("FAILED", "TOOL_ERROR")),
+    ],
+)
+def test_backend_refusal_hides_what_was_already_read(status, expected):
+    @tool("T-06")
+    async def first() -> str:
+        """먼저 조회에 성공한다."""
+        return "회신 1건"
+
+    @tool("T-05")
+    async def refused() -> str:
+        """그 사이 권한이 회수된 상황을 재현한다."""
+        raise ToolError(status, "NOT_FOUND")
+
+    def reply(messages):
+        name = "T-05" if isinstance(messages[-1], ToolMessage) else "T-06"
+        return AIMessage(content="", tool_calls=[{"name": name, "args": {}, "id": name}])
+
+    harness = ExecutionHarness(
+        FixedChatModel(reply=reply), [first, refused], lookup_permissions=role_permissions
+    )
+    result = asyncio.run(harness.run(buyer(), "상태", allowed_tools={"T-05", "T-06"}))
+    assert (result.status, result.reason) == expected
+    assert result.answer is None and result.calls[-1].http_status == status
