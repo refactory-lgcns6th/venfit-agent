@@ -136,14 +136,25 @@ def deal_facts(current: Decimal | None, target: Decimal | None) -> dict[str, str
     }
 
 
-def articles(text: str) -> set[tuple[int, int]]:
-    """Article numbers as (11, 2) for 제11조의2, which is not a part of 제11조."""
+# "제4·11조" holds two numbers. Without 제 the number must touch 조, so "SUS304 조달" is no article.
+NUMBERS = r"\d+(?:\s*(?:[·ㆍ・,~]|및)\s*\d+)*"
+ARTICLE = re.compile(
+    rf"(?:제\s*({NUMBERS})\s*|(?<![A-Za-z0-9])({NUMBERS}))조(?!건|정|달|립|각|항|\s*원)"
+    # "제11조의2" is another article, "제11조의 60일" is not.
+    r"(?:\s*의\s*(\d+)(?!\d|일|개|가지|년|주|회|번|배|항|%))?"
+)
+
+
+def articles(text: str) -> set[str]:
+    """Article numbers as 제11조 or 제11조의2, which is not a part of 제11조."""
     # shortcut: the law's name and the paragraph are not compared, so 제4조 of another law passes;
     # add them if they show up in the evaluation.
-    return {
-        (int(number), int(branch or 0))
-        for number, branch in re.findall(r"(\d+)\s*조(?:\s*의\s*(\d+))?", text)
-    }
+    found = set()
+    for marked, bare, branch in ARTICLE.findall(text):
+        *others, last = map(int, re.findall(r"\d+", marked or bare))
+        found |= {f"제{number}조" for number in others}
+        found.add(f"제{last}조의{int(branch)}" if branch else f"제{last}조")
+    return found
 
 
 def squash(text: str) -> str:
@@ -165,8 +176,10 @@ def problem(review: Review, clauses: dict[str, Clause]) -> str | None:
     cited = [clauses[ref.legal_chunk_id] for ref in review.refs]
     known = articles("\n".join(f"{c.article_no or ''}\n{c.excerpt}" for c in cited))
     written = "\n".join((review.reason_text, review.revision_suggestion, *review.missing_info))
-    if not articles(written) <= known:
-        return "refs에 넣지 않은 조문의 번호를 썼다."
+    if unknown := articles(written) - known:
+        # Shorter first, which puts 제4조 before 제11조.
+        names = ", ".join(sorted(unknown, key=lambda name: (len(name), name)))
+        return f"refs에 넣지 않은 조문의 번호를 썼다: {names}"
     if review.review_rating == "RISK" and not review.revision_suggestion.strip():
         return "RISK인데 revisionSuggestion이 비어 있다."
     if review.review_rating == "UNDETERMINED" and not any(map(str.strip, review.missing_info)):

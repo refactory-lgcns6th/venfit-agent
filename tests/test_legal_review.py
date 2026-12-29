@@ -58,7 +58,7 @@ def clause(chunk_id, article, text):
 CUT = clause(
     "c-11",
     "제11조",
-    "제11조(가상 감액) 구매자는 정당한 사유 없이\n정한 대금을 깎지 않는다. 기한은 제13조를 따른다.",
+    "구매자는 정당한 사유 없이\n정한 대금을 깎지 않는다. 기한은 제13조를 따른다.",
 )
 TALK = clause("c-11-2", "제11조의2", "제11조의2(가상 협의) 구매자는 협의 요청에 답한다.")
 CASE = clause("c-case", None, "가상 심결 요지. 사유를 적지 않은 요구를 문제로 보았다.")
@@ -196,6 +196,7 @@ def test_review_is_saved_with_the_clauses_it_cites(run):
         (Decimal("1000000"), Decimal("875000"), "12.5%", ("1,000,000원", "875,000원")),
         (Decimal("900000.00"), Decimal("900000"), None, ("900,000원", "900,000원")),
         (Decimal("900000"), Decimal("950000"), None, ("900,000원", "950,000원")),
+        (Decimal("0"), Decimal("-1"), None, ("0원", "-1원")),
         (Decimal("900000"), None, None, ("900,000원", "모름")),
         (None, Decimal("900000"), None, ("모름", "900,000원")),
         (None, None, None, ("모름", "모름")),
@@ -233,6 +234,10 @@ BAD = [
     {"reasonText": "제11조의2에 비춰 협의가 필요합니다."},
     {"reasonText": "제 4 조에 비춰 사유가 필요합니다."},
     {"reasonText": "하도급법 4조에 비춰 사유가 필요합니다."},
+    {"reasonText": "제4·11조에 비춰 사유가 필요합니다."},
+    {"reasonText": "제11, 4조에 비춰 사유가 필요합니다."},
+    {"reasonText": "제4 및 11조에 비춰 사유가 필요합니다."},
+    {"reasonText": "제11조의 2에 비춰 협의가 필요합니다."},
     {"revisionSuggestion": "제16조의2에 따라 고칩니다."},
     {"missingInfo": ["제3조의 서면이 있는지"]},
     {"reviewRating": "RISK", "revisionSuggestion": " "},
@@ -263,6 +268,9 @@ def test_review_that_stays_wrong_becomes_undetermined(run, bad):
     "good",
     [
         {"reasonText": "제13조의 기한과 제11조를 함께 봅니다."},  # Article 13 is in the cited text.
+        {"reasonText": "제11·13조에 비춰 사유가 필요합니다."},
+        {"reasonText": "제11조의 60일 기한에 비춰 사유가 필요합니다."},
+        {"reasonText": "SUS304 조달 단가와 KS B 1002 조건, 10조각 포장의 사유가 필요합니다."},
         {
             "reasonText": "사유가 필요합니다.",
             "refs": [{"legalChunkId": "c-case", "excerpt": "가상 심결 요지."}],
@@ -276,6 +284,16 @@ def test_supported_review_is_saved_at_once(run, good):
     assert outcome.rating == (GOOD | good)["reviewRating"]
     assert len(seen.reviews) == len(seen.saves) == 1
     assert seen.saves[0]["reasonText"] == (GOOD | good)["reasonText"]
+
+
+def test_blank_missing_info_is_not_saved(run):
+    _, seen = run(grade=lambda asked: GOOD | {"missingInfo": [" ", "발주 시점"]})
+    assert seen.saves[0]["missingInfo"] == ["발주 시점"]
+
+
+def test_rewrite_names_the_article_without_a_citation(run):
+    _, seen = run(grade=lambda asked: GOOD | {"reasonText": "제4조와 제16조의2를 봅니다."})
+    assert seen.reviews[1]["다시 쓰는 이유"].endswith("제4조, 제16조의2")
 
 
 def test_no_clause_at_all_is_undetermined_without_grading(run):
