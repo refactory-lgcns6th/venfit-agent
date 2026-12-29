@@ -2,7 +2,7 @@
 
 벤핏의 고객사 환경에서 구매요청과 구매 담당자의 업무를 연결하는 Python 서비스 저장소입니다. Spring Boot 백엔드가 인증과 업무 처리를 맡고, AI 서비스는 FastAPI로 요청을 받아 LangGraph로 에이전트를 연결합니다. LangChain 미들웨어에서 모델과 도구 호출을 검사합니다.
 
-직접 질문하려면 [로컬 채팅 테스트](#로컬-채팅-테스트)를 실행하세요. [공통 실행 하네스](src/venfit_agent/harness/runtime.py)를 통해 모의 도구를 호출합니다. [R-01 채팅 API](src/venfit_agent/chat.py)는 로컬에서 모의 인증과 합성 데이터로 검증할 수 있습니다. 제품 서버는 Spring Boot의 [서비스 토큰](src/venfit_agent/service.py)을 확인하며, 실행 권한 확인이 연결될 때까지 채팅을 차단합니다. [R-02 작업 실행 API](src/venfit_agent/runs.py)는 견적 비교(`QUOTE_COMPARE`)만 실행하고 나머지 작업은 422로 거절합니다.
+직접 질문하려면 [로컬 채팅 테스트](#로컬-채팅-테스트)를 실행하세요. [공통 실행 하네스](src/venfit_agent/harness/runtime.py)를 통해 모의 도구를 호출합니다. [R-01 채팅 API](src/venfit_agent/chat.py)는 로컬에서 모의 인증과 합성 데이터로 검증할 수 있습니다. 제품 서버는 Spring Boot의 [서비스 토큰](src/venfit_agent/service.py)을 확인하며, 실행 권한 확인이 연결될 때까지 채팅을 차단합니다. [R-02 작업 실행 API](src/venfit_agent/runs.py)는 견적 비교(`QUOTE_COMPARE`)만 실행하고 나머지 작업은 422로 거절합니다. [R-04 견적 항목 추출 API](src/venfit_agent/quotes.py)는 모델 설정이 있을 때만 응답합니다.
 
 [공통 실행 모듈 #8](https://github.com/refactory-lgcns6th/venfit-agent/issues/8)에서 오케스트레이터 2개와 업무 에이전트 5개를 [LangGraph에 등록](src/venfit_agent/orchestration.py)했습니다. 로컬 채팅에서는 역할별 위임과 차단을 확인할 수 있습니다. 업무별 판정과 실제 데이터 연동은 후속 작업입니다.
 
@@ -94,7 +94,7 @@ python -m pytest -q tests/test_harness.py tests/test_orchestration.py tests/test
 가상환경을 활성화한 저장소 루트에서 실행합니다.
 
 ```sh
-python -m uvicorn venfit_agent.main:app --app-dir src --timeout-graceful-shutdown 30
+python -m uvicorn venfit_agent.main:app --app-dir src --timeout-graceful-shutdown 5
 ```
 
 [API 문서](http://127.0.0.1:8000/docs)에서 다음 경로를 확인할 수 있습니다. 종료하려면 터미널에서 Ctrl+C를 누릅니다.
@@ -105,6 +105,7 @@ python -m uvicorn venfit_agent.main:app --app-dir src --timeout-graceful-shutdow
 | [GET /readyz](http://127.0.0.1:8000/readyz) | 앱 초기화가 완료되면 200과 `{"status":"ready"}`를 반환합니다. 현재 DB·백엔드·모델 연결은 검사하지 않습니다. |
 | `POST /agent/v1/chat` | R-01 요청 및 SSE 규격. 서비스 토큰이 없거나 틀리면 401, `CALLER_*` 설정이나 공개 키가 없어 확인할 수 없으면 503을 반환합니다. 실행 정보 조회가 연결되기 전에는 토큰이 맞아도 503입니다. |
 | `POST /agent/v1/runs` | R-02 작업 접수. 견적 비교만 202로 받아 백그라운드에서 실행합니다. 입력 오류와 지원하지 않는 작업은 422, 이어 갈 수 없는 재개는 409, 도구 API 설정이 없으면 503을 반환합니다. |
+| `POST /agent/v1/quotes/extract` | R-04 견적 항목 추출. 메일 본문과 변환한 견적서에서 요청 품목의 값, 원문 문구, 위치를 돌려줍니다. 입력 오류는 422, 모델 설정이 없거나 추출에 실패하면 503을 반환합니다. |
 
 기본 실행은 `.env`를 읽지 않습니다. 로컬 모델 설정이 필요할 때만 [.env.example](.env.example)을 참고해 `.env`를 준비하고 실행 명령 끝에 `--env-file .env`를 붙입니다. 기존 파일은 덮어쓰지 마세요. 예시는 [Haiku 5.5](https://platform.claude.com/docs/en/models/overview)와 [Sonnet 5.5](https://platform.claude.com/docs/en/models/sonnet-5-5/overview)를 사용하며 API 키는 비워 둡니다.
 
@@ -131,6 +132,24 @@ docling-tools models download layout tableformer easyocr --easyocr-lang ko --eas
 20MB나 20쪽을 넘거나 A2보다 큰 쪽이 있는 파일은 메모리를 지키기 위해 변환하지 않습니다. A3처럼 큰 쪽이 섞이면 전체 넓이가 A4 20쪽을 넘지 않아야 합니다.
 
 글자가 들어 있는 PDF에는 OCR을 쓰지 않으므로 그림 속 글자는 결과에 나오지 않습니다. 글자가 없는 쪽이나 그림이 절반을 넘게 덮은 쪽이 있으면 스캔 PDF로 보고 OCR로 읽습니다. OCR은 숫자를 잘못 읽거나 빠뜨릴 수 있으므로 결과의 `scanned`가 `True`이면 사람이 원본과 대조해야 합니다. 빈 쪽이 아닌데 글자를 읽지 못한 쪽이 있으면 파일 전체를 실패로 처리합니다. 쪽마다 앞에 `<!-- page 2 -->`처럼 원본 PDF의 쪽 번호를 넣습니다. 다음 쪽으로 이어진 문단은 시작한 쪽에 모두 나옵니다.
+
+### PDF 변환 서버
+
+[변환 서버](src/venfit_agent/converter.py)(R-05)는 에이전트와 따로 띄웁니다. 백엔드가 `POST /convert`에 PDF를 보내면 `markdown`과 `scanned`를 돌려줍니다. 토큰 확인은 에이전트와 같은 `CALLER_*` 환경 변수를 쓰고 `CALLER_TOKEN_AUDIENCE`만 `venfit-pdf-converter`로 지정합니다.
+
+| 응답 | 뜻 |
+| --- | --- |
+| 401 | 서비스 토큰이 없거나 틀림 |
+| 422 | 크기나 쪽수를 넘었거나 읽을 수 없는 PDF. 다시 보내도 결과가 같음 |
+| 503 | 다른 파일을 변환하는 중이거나 토큰을 확인할 수 없거나 변환 중 오류가 남. 나중에 다시 보내면 됨 |
+
+한 번에 한 파일만 변환합니다. 변환 중에 온 요청은 기다리지 않고 바로 503을 받습니다. `/healthz`와 `/readyz`는 변환 중에도 응답합니다.
+
+[Dockerfile.converter](Dockerfile.converter)는 모델까지 넣은 이미지를 만듭니다. 실행 중에 모델을 내려받지 않습니다.
+
+```sh
+docker build -f Dockerfile.converter -t venfit-pdf-converter .
+```
 
 ## 어디서 시작할까
 

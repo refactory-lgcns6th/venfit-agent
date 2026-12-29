@@ -1,7 +1,8 @@
-"""Shared by the run APIs R-01~R-03: backend caller verification and error envelope."""
+"""Shared by the run APIs R-01~R-04: backend caller verification and error envelope."""
 
 import logging
 import os
+import re
 from functools import lru_cache
 from typing import Annotated
 from uuid import uuid4
@@ -13,9 +14,26 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
+from starlette.datastructures import Headers
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from .log import current_trace
 
 logger = logging.getLogger(__name__)
 Bearer = Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))]
+
+
+class TraceMiddleware:
+    """백엔드가 준 X-Trace-Id를 응답과 로그에 잇는다. 없거나 형식이 다르면 새로 만든다."""
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http":
+            given = Headers(scope=scope).get("x-trace-id", "")
+            current_trace.set(given if re.fullmatch("[0-9a-f]{32}", given) else uuid4().hex)
+        await self.app(scope, receive, send)
 
 
 class ErrorDetail(BaseModel):
@@ -34,7 +52,7 @@ class ApiError(Exception):
         self.status = status
         self.code = code
         self.message = message
-        self.trace_id = uuid4().hex
+        self.trace_id = current_trace.get()
 
 
 @lru_cache
@@ -92,6 +110,8 @@ def verify_caller(credentials: Bearer) -> None:
 
 
 def install_errors(app: FastAPI) -> None:
+    app.add_middleware(TraceMiddleware)
+
     @app.exception_handler(ApiError)
     async def api_error(request: Request, error: ApiError):
         detail = ErrorDetail(

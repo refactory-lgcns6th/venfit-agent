@@ -1,6 +1,7 @@
 """R-02: accept once, answer at once, and always report the result through T-34."""
 
 import json
+import logging
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -12,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from venfit_agent import runs
 from venfit_agent.clients import backend
+from venfit_agent.log import setup_logging
 from venfit_agent.main import app
 from venfit_agent.service import verify_caller
 
@@ -228,6 +230,22 @@ def test_unusable_tool_settings_are_503_so_the_backend_retries(tools, monkeypatc
     with TestClient(app) as client:
         assert code(post(client, body())) == (503, "POLICY_UNAVAILABLE")
     assert not tools.calls
+
+
+def test_logs_and_response_keep_the_callers_trace_id(tools, monkeypatch, capsys):
+    trace = "ab" * 16
+    root = logging.getLogger()
+    monkeypatch.setattr(root, "handlers", root.handlers[:])
+    setup_logging()
+    tools.compare = (500, {})
+    with TestClient(app, headers={"X-Trace-Id": trace}) as client:
+        assert post(client, body()).headers["X-Trace-Id"] == trace
+        wait_until(tools.finishes)
+        monkeypatch.delenv("TOOL_API_URL")
+        assert post(client, body()).json()["error"]["traceId"] == trace
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    ours = [x for x in lines if x["msg"].startswith(("작업 실패", "도구 API 설정"))]
+    assert [x["trace_id"] for x in ours] == [trace] * 2
 
 
 def test_shutdown_reports_unfinished_work_as_failed(tools, monkeypatch):
