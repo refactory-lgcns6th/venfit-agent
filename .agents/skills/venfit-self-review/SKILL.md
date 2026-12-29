@@ -11,7 +11,7 @@ Question to answer: was this built the way the issue asked? Find every real prob
 
 **Judge only.** Do not edit code, commit, push, approve, request changes, mark the PR Ready or merge. The development agent fixes problems with `venfit-resolve-review`.
 
-**Separate session.** If you wrote any part of this change in the current session, stop and ask the user to run this skill in a new session with the PR number. Work from the issue, the PR and the code, never from a summary of the development session.
+**Fresh context.** The reviewer must not have seen the development conversation. If you wrote any part of this change in the current session, do not review it yourself. Hand this skill to one new subagent, giving it only the repository path and the PR number, or ask the user to run it in a new session. Never use a subagent that inherits the conversation. Work from the issue, the PR and the code, never from a summary of the development session.
 
 If the PR's author is not `gh api user -q .login`, use `venfit-review-pr` instead. Without a PR, do steps 1, 3 and 4 against the base branch and report in the chat only.
 

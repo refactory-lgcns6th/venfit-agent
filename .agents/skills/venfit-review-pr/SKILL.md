@@ -7,11 +7,18 @@ description: Review or re-review a teammate's Venfit PR for whether it is safe t
 
 Question to answer: is it safe to merge this into `main`? The reader is the reviewer, who decides whether to approve after reading your review.
 
-Read `.agents/skills/venfit-self-review/SKILL.md` first. Its rules on language, judging only, separate sessions, pinning the range (step 1), earlier findings (step 2), verifying (step 4) and posting (step 5) apply here too, with the differences below. If the PR's author is `gh api user -q .login`, use that skill instead.
+Read `.agents/skills/venfit-self-review/SKILL.md` first. Its rules on language, judging only, fresh context, pinning the range (step 1), earlier findings (step 2), verifying (step 4) and posting (step 5) apply here too, with the differences below. If the PR's author is `gh api user -q .login`, use that skill instead.
 
 ## 1. Earlier findings
 
-Yours are the threads whose first comment belongs to a review by you that starts with `## PR 검토 :`. Threads the reviewer wrote by hand are closed by the reviewer.
+Yours are the threads whose first comment belongs to a review by you that starts with `## PR 검토 :`. The author resolves them after replying, so check the resolved ones too, against the current code and not the reply.
+
+- Solved, or the rebuttal holds: resolve it if it is still open.
+- Not solved: reply with what is still wrong, reopen it if it was resolved, and count it in the new verdict.
+
+```bash
+gh api graphql -f query='mutation($i:ID!){unresolveReviewThread(input:{threadId:$i}){thread{isResolved}}}' -f i=<thread id>
+```
 
 ## 2. Look
 

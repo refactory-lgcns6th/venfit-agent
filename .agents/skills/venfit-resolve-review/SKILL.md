@@ -1,6 +1,6 @@
 ---
 name: venfit-resolve-review
-description: Work through self-review, PR review and reviewer comments on the user's own Venfit PR by verifying each one, fixing or rebutting it, and replying. Leaves resolving to whoever raised it. Use when a review says 수정 필요, when comments or change requests arrive, or before merging, e.g. "리뷰 코멘트 반영해 줘", "코멘트 해결해 줘", "머지 준비해 줘".
+description: Work through self-review, PR review and reviewer comments on the user's own Venfit PR by verifying each one, fixing or rebutting it, replying, and resolving the reviewer's threads. Leaves self-review threads for the next self-review to resolve. Use when a review says 수정 필요, when comments or change requests arrive, or before merging, e.g. "리뷰 코멘트 반영해 줘", "코멘트 해결해 줘", "머지 준비해 줘".
 ---
 
 # Resolve review comments
@@ -41,9 +41,12 @@ If the PR is Ready and code has to change, turn it back into a draft first with 
 
 Start with broken behaviour and security. Fix and verify one at a time. Fix the same problem elsewhere too, if it is within this PR's scope. Run the tests, push, then check CI.
 
-## 4. Reply
+## 4. Reply and resolve
 
-Reply in each thread and confirm the reply was posted. **Do not resolve threads.** Whoever raised one checks the fix and resolves it: `venfit-self-review` for its own, `venfit-review-pr` for its own, and the person for a comment written by hand.
+Reply in each thread and confirm the reply was posted. Then:
+
+- **Self-review threads** (the first comment's review body starts with `## 셀프 리뷰 :`): do not resolve. The next `venfit-self-review` checks the fix and resolves them.
+- **Reviewer threads** (`venfit-review-pr` or written by hand): resolve after the reply. Never resolve without a reply, and leave a thread open while you wait for an answer.
 
 - Fixed: what changed and how, with the commit SHA.
 - Not fixed: the reason and the evidence.
@@ -51,13 +54,16 @@ Reply in each thread and confirm the reply was posted. **Do not resolve threads.
 
 ```bash
 gh api repos/refactory-lgcns6th/<repo>/pulls/<PR>/comments/<databaseId of the first comment>/replies -f body='<reply in Korean>'
+gh api graphql -f query='mutation($i:ID!){resolveReviewThread(input:{threadId:$i}){thread{isResolved}}}' -f i=<thread id>
 ```
 
 ## 5. Hand back
 
-If you changed code, the PR goes through every check again from the self-review. Ask the user to run `venfit-self-review` in a separate session; do not run it here. After it passes and CI is green, the user marks the PR Ready again and asks the reviewer for a re-review if the comments came from the reviewer's side.
+If you changed code, the PR goes through every check again from the self-review. Hand `venfit-self-review` to one new subagent that gets only the repository path and the PR number, or ask the user to run it in a new session. If findings remain after two rounds of fixes, stop and tell the user instead of starting a third.
 
-If every thread got a rebuttal and no code changed, ask whoever raised them to check the replies.
+After it passes, tick the self-review line in the PR body. Once CI is green too, the user marks the PR Ready again and asks the reviewer for a re-review if the comments came from the reviewer's side.
+
+If no code changed but a self-review thread got a rebuttal, run the self-review again so that it can check the reply.
 
 ## 6. Before merging
 
