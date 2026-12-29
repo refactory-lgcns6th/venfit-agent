@@ -19,8 +19,9 @@
 | [.github/workflows/pr-rules.yml](.github/workflows/pr-rules.yml) | `main` 대상 PR의 브랜치명, 제목, 이슈 연결 문구와 본문 양식을 검사하는 `pr-rules` |
 | [src/venfit_agent/main.py](src/venfit_agent/main.py) | FastAPI 진입점과 상태 확인 경로 |
 | [src/venfit_agent/chat.py](src/venfit_agent/chat.py) | R-01 요청 검증과 SSE 응답. [계약 검사](tests/test_chat_api.py)와 로컬 앱에만 모의 인증을 주입한다. |
-| [src/venfit_agent/service.py](src/venfit_agent/service.py) | 실행 API(R-01~R-03) 공통. 백엔드 서비스 토큰 검증과 오류 응답 형식. [검사](tests/test_service.py) |
+| [src/venfit_agent/service.py](src/venfit_agent/service.py) | 실행 API(R-01~R-04) 공통. 백엔드 서비스 토큰 검증과 오류 응답 형식. [검사](tests/test_service.py) |
 | [src/venfit_agent/runs.py](src/venfit_agent/runs.py) | R-02 작업 접수, 백그라운드 실행과 T-34 종료 보고. 작업을 추가할 때는 `WORK`에 등록한다. [검사](tests/test_runs.py) |
+| [src/venfit_agent/quotes.py](src/venfit_agent/quotes.py) | R-04 견적 항목 추출. 추출 지시문과 원문 위치 찾기는 [quotation.py](src/venfit_agent/tools/quotation.py)에 있다. [검사](tests/test_quotes_api.py) |
 | [src/venfit_agent/harness/runtime.py](src/venfit_agent/harness/runtime.py) | 공통 실행 진입점. 같은 패키지에서 실행 입력·결과, 모델 초기화와 모델·도구 호출 검사를 관리한다. |
 | [tests/test_runtime.py](tests/test_runtime.py) | 서버 수명 주기, 오프라인 그래프 실행, 예시 설정으로 모델 초기화 검사 |
 | [tests/test_harness.py](tests/test_harness.py) | 합성 브리핑, 도구 제한, 호출 기록과 품목행별 결과·오류 격리 검사 |
