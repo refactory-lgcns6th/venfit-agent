@@ -60,7 +60,7 @@ python scripts/local.py eval --case r01 --case history --repeat 3 --offline
 
 첫 명령은 14건을 두 번 실행한다. 모의 모델 기준 28건 모두 규칙 통과, 유료 호출 0건이면 된다. Phoenix의 Datasets에서 같은 데이터 버전의 실험을 비교한다. 두 번째 명령은 외부 모델과 Phoenix를 사용하지 않는다. [입력 사례](../tests/fixtures/experiment_cases.json) 중 r로 시작하는 8건은 기존 합성 PoC 대화 입력을 현재 품목과 조회 범위에 맞춘 것이다. 나머지는 무결과, 권한 철회, 기록과 근거 조회 등의 회귀 사례다.
 
-[규칙 검사](../tests/experiments.py)는 도구 종류와 횟수, 차단 여부, 결과의 필수 사실을 확인한다. 발송 차단과 권한 철회는 의도한 실패가 재현돼야 통과한다. 키워드로 도구 후보를 제한하므로 이 점수로 모델의 의도 분류 정확도를 추정할 수 없다. 요청자 의도 분류는 `python scripts/local.py intents`로 따로 채점한다. [정답을 붙인 문장](../tests/fixtures/requester_intents.json)의 맞은 개수와 틀린 문장을 출력한다. 기본값은 명령 확인용 모의 모델이고 `--real`을 붙이면 유료 모델로 채점한다. 부품과 용역 나누기는 `python scripts/local.py scopes`로 채점한다. [제미나이가 만든 문장과 정답](../tests/fixtures/requester_scopes.json)에 비춰 맞음, 확인 요청(다시 묻거나, 동의를 받으며 수량을 비움), 틀림으로 나눈다. 여기서 모의 모델은 정답대로 나누므로 점수는 코드의 한계만 보여 준다. 정식 평가용 입력과 `ground_truth/`는 이 명령에서 읽지 않는다. 준비된 응답을 확인한 뒤 아래와 같이 실제 보고서 경로와 사유로 사람 검토를 추가한다.
+[규칙 검사](../tests/experiments.py)는 도구 종류와 횟수, 차단 여부, 결과의 필수 사실을 확인한다. 발송 차단과 권한 철회는 의도한 실패가 재현돼야 통과한다. 키워드로 도구 후보를 제한하므로 이 점수로 모델의 의도 분류 정확도를 추정할 수 없다. 요청자 의도 분류는 `python scripts/local.py intents`로 따로 채점한다. [정답을 붙인 문장](../tests/fixtures/requester_intents.json)의 맞은 개수와 틀린 문장을 출력한다. 기본값은 명령 확인용 모의 모델이고 `--real`을 붙이면 유료 모델로 채점한다. 부품과 용역 나누기는 `python scripts/local.py scopes`로 채점한다. [제미나이가 만든 문장과 정답](../tests/fixtures/requester_scopes.json)에 비춰 맞음, 확인 요청(다시 묻거나, 동의를 받으며 수량을 비움), 틀림으로 나눈다. 여기서 모의 모델은 정답대로 나누므로 점수는 코드의 한계만 보여 준다. 요청자의 말이 최종 답변까지 가는 전체 과정은 `python scripts/local.py turns`로 채점한다. [제미나이가 만든 문장과 정답](../tests/fixtures/requester_turns.json)에 비춰 의도, 답하거나 되물은 구매요청, 허용 밖 호출을 확인하고, `--repeat 3`을 붙이면 문장마다 세 번 실행한다. 진행 단계는 [정답을 만들 때 쓴 표](../tests/fixtures/requester_stages.json)를 쓴다. 답변 내용은 채점하지 않으므로 보고서의 `answer`를 `must`, `mustNot`과 따로 비교한다. 결과는 보고서와 함께 로컬 Phoenix의 실험으로 남고, 문장마다 의도 분류부터 답변까지의 단계와 원문을 볼 수 있다. Phoenix 없이 실행하려면 `--offline`을 붙인다. 정식 평가용 입력과 `ground_truth/`는 이 명령에서 읽지 않는다. 준비된 응답을 확인한 뒤 아래와 같이 실제 보고서 경로와 사유로 사람 검토를 추가한다.
 
 ```sh
 python scripts/local.py review evals/reports/run-EXAMPLE.json r01 1 pm pass "회신 1건과 승인 목록 조회 실패를 구분함"
@@ -85,7 +85,7 @@ python scripts/local.py review evals/reports/run-EXAMPLE.json r01 1 pm pass "회
 - `python scripts/local.py eval --case r01 --real`은 선택한 사례만 실모델로 실행한다. `--prompt`에 UTF-8 파일 경로를 주면 시스템 지시문을 바꿔 비교한다. `--judge`를 추가하면 답변 명확성을 AI가 유료로 채점한다. `--judge`만 사용하면 응답 모델은 모의 모델이다.
 - 모의 업무 한도는 구매요청당 100회, 100만 토큰, 10달러, 누적 응답 시간 600초다. 매 모델 호출 전 T-24로 조회하고 T-33으로 예상 비용을 예약한 뒤 실사용량으로 정산한다. 확인하지 못한 비용은 null로 두고 예약액을 유지한다.
 - [개인 장부](../tests/fakes/metered.py)는 같은 작업 폴더의 채팅·실험·AI 채점이 공유하는 `.venfit-paid.sqlite3`다. 다른 복제본과 다른 PC의 비용은 합산하지 않는다. 입력은 도구 스키마와 메시지 바이트 수에 여유분을 두고 출력은 최대 1,024토큰으로 예약한다. 최종 과금은 공급자 사용량과 대조한다.
-- 로컬 보고서에는 합성 답변과 평가 사유가 남는다. 반복 실험의 [Phoenix 전송 코드](../tests/fakes/phoenix.py)는 사례 ID, 버전, 도구명, 상태, 시간, 토큰과 비용 합계, 점수만 선별하고 질문·답변 원문은 보내지 않는다. 로컬 채팅만 합성 데이터의 단계별 input·output을 로컬 Phoenix에 남긴다. AWS Phoenix에는 원문을 남기지 않는다. 인증값은 어디에도 남기지 않는다. 채팅에 실제 견적, 메일이나 인증값을 입력하지 않는다.
+- 로컬 보고서에는 합성 답변과 평가 사유가 남는다. 반복 실험의 [Phoenix 전송 코드](../tests/fakes/phoenix.py)는 사례 ID, 버전, 도구명, 상태, 시간, 토큰과 비용 합계, 점수만 선별하고 질문·답변 원문은 보내지 않는다. 로컬 채팅과 요청자 전체 시험(`turns`)만 합성 데이터의 단계별 input·output을 로컬 Phoenix에 남긴다. AWS Phoenix에는 원문을 남기지 않는다. 인증값은 어디에도 남기지 않는다. 채팅에 실제 견적, 메일이나 인증값을 입력하지 않는다.
 
 ## 에이전트가 준비되기 전에 도구 시험하기
 
