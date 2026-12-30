@@ -10,8 +10,10 @@ from langchain.agents import create_agent
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langgraph.graph.state import CompiledStateGraph
 
+from venfit_agent import quotes, runs
 from venfit_agent.harness.model import local_anthropic_model
 from venfit_agent.main import app
+from venfit_agent.tools import reinquiry_mail
 
 
 def test_server_health_and_readiness():
@@ -73,6 +75,22 @@ def test_model_call_gives_up_when_the_connection_stalls(monkeypatch):
 
     with pytest.raises(APITimeoutError):
         asyncio.run(call())
+
+
+@pytest.mark.parametrize(
+    ("module", "build", "limit"),
+    [
+        (quotes, quotes._extractor, quotes.TIMEOUT),
+        (runs, runs.reinquiry_writer, reinquiry_mail.TIMEOUT),
+    ],
+)
+def test_long_tasks_keep_their_own_time_limit(monkeypatch, module, build, limit):
+    # 모델이 먼저 끊으면 시간 초과가 아니라 모델 오류로 보고된다.
+    given = []
+    monkeypatch.setattr(module, "local_anthropic_model", lambda **kwargs: given.append(kwargs))
+    monkeypatch.setattr(module, "extractor" if module is quotes else "writer", lambda model: None)
+    build.__wrapped__()
+    assert given == [{"timeout": limit}]
 
 
 @pytest.mark.parametrize("missing", ["LLM_PROVIDER", "LLM_MODEL_DEFAULT", "ANTHROPIC_API_KEY"])
