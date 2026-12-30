@@ -3,6 +3,7 @@ import json
 import re
 import sqlite3
 from contextlib import closing
+from dataclasses import replace
 from typing import get_args
 
 import httpx
@@ -266,7 +267,7 @@ def test_clear_requests_are_looked_up_again_together(tmp_path):
     assert [r.reason for r in results] == [None, "TARGET_CHOICE"]
     assert results[0].answer == "[PR-0001, PR-0003]\npr-demo, pr-3"
     # 첫 조회의 기록은 한 번만 남고, 이어진 실행은 어느 건을 답할지 지시받는다.
-    assert [len(lookups(r)) for r in results] == [5, 0]
+    assert [(len(lookups(r)), len(r.steps)) for r in results] == [(5, 2), (0, 0)]
     spans = [record.span_id for r in results for record in (*r.calls, *r.steps)]
     assert len(spans) == len(set(spans))
     told = ["이번에 답할 구매요청은 PR-0001, PR-0003이다" in prompt for prompt in prompts]
@@ -346,11 +347,15 @@ def test_answer_question_and_missing_notice_come_together(tmp_path):
     assert "PR-0003" not in results[1].answer
 
 
-def test_single_candidate_is_one_request():
+def test_only_a_single_candidate_is_clear():
     row = {"purchaseRequestId": "pr-3", "erpPrNo": "PR-0003", "itemNames": ["너트"]}
     found = ToolArtifact("T-05", {"candidates": [row]}, {"item_name": "너트"})
     result = RunResult(SCOPE, "DONE", (), (found,))
     assert _split_targets(result, "너트 건") == ({"pr-3": row}, [], [])
+
+    rows = [row, row | {"purchaseRequestId": "pr-5", "erpPrNo": "PR-0005"}]
+    found = ToolArtifact("T-05", {"candidates": rows}, {"item_name": "너트"})
+    assert _split_targets(replace(result, artifacts=(found,)), "너트 건") == ({}, rows, [])
 
 
 def test_clear_request_is_answered_and_only_the_unclear_one_is_asked_back(tmp_path):
@@ -428,11 +433,15 @@ def without(data, key):
     return {k: v for k, v in data.items() if k != key}
 
 
+@pytest.mark.parametrize("nth", [1, 2, 3])
 @pytest.mark.parametrize(
     "data",
     [
         None,
         [],
+        "IN_PROGRESS",
+        1,
+        True,
         {},
         {"candidates": None, "status": None},
         {"candidates": [], "status": GOOD_STATUS},
@@ -442,18 +451,26 @@ def without(data, key):
         {"status": "IN_PROGRESS"},
         *({"status": without(GOOD_STATUS, key)} for key in GOOD_STATUS),
         {"status": GOOD_STATUS | {"lines": None}},
+        {"status": GOOD_STATUS | {"lines": ["너트"]}},
+        {"status": GOOD_STATUS | {"lines": [{"itemName": 1}]}},
     ],
 )
-def test_answer_from_a_malformed_status_is_withheld(tmp_path, monkeypatch, caplog, data):
-    request = HttpTools.request
+def test_answer_from_a_malformed_status_is_withheld(tmp_path, monkeypatch, caplog, nth, data):
+    request, seen = HttpTools.request, []
 
     async def malformed(self, method, path, *args, **kwargs):
         good = await request(self, method, path, *args, **kwargs)
-        return data if path.endswith("/status") else good
+        if path.endswith("/status"):
+            seen.append(good)
+        return data if path.endswith("/status") and len(seen) == nth else good
 
     monkeypatch.setattr(HttpTools, "request", malformed)
-    result = ask_status(tmp_path, {"erp_pr_no": "PR-0003"})
-    assert (result.status, result.reason, result.answer) == ("STOPPED", "LOOKUP_INVALID", None)
+    nut, motor = call({"item_name": "너트"}), call({"item_name": "모터"})
+    replies = iter([nut, motor, AIMessage("섞인 답"), nut, AIMessage("지어낸 답")])
+    first, *rest = ask_statuses(tmp_path, {}, reply=lambda _: next(replies))
+    assert (first.status, first.reason, first.answer) == ("STOPPED", "LOOKUP_INVALID", None)
+    # 정해진 건만 다시 조회하다 실패하면 나머지는 그대로 되묻는다.
+    assert [r.reason for r in rest] == (["TARGET_CHOICE"] if nth == 3 else [])
     assert caplog.messages == ["T-05 response has an unexpected format"]
 
 

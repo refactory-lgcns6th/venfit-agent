@@ -55,10 +55,14 @@ class _Candidate(_Target):
     itemNames: list[str]
 
 
+class _Line(BaseModel):
+    itemName: str | None = None
+
+
 class _Status(_Target):
     # 등록 전 초안은 PR 번호와 단계가 비어 있다.
     stage: str | None
-    lines: list[dict]
+    lines: list[_Line]
     asOf: str = Field(min_length=1)
 
 
@@ -198,8 +202,8 @@ async def run_intent(
             focus="\n".join(filter(None, (focus, TARGET_FOCUS.format(label)))),
         )
         result = _require_lookup(result, ("T-05",))
-        again = [artifact.data.get("candidates") or [] for artifact in _lookups(result)]
         if result.status == "DONE":
+            again = [artifact.data.get("candidates") or [] for artifact in _lookups(result)]
             if _status_ids(result) == clear.keys() and not any(again):
                 result = replace(result, answer=f"[{label}]\n{result.answer}")
             else:
