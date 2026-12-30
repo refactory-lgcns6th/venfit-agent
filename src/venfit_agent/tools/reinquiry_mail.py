@@ -4,11 +4,11 @@ from decimal import Decimal
 from typing import Annotated
 
 from langchain_core.language_models import BaseChatModel
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from ..clients.backend import ToolClient
 from ..harness import ExecutionHarness, RunContext
-from .rfq_mail import Input, Mail, Text, compose, flat
+from .rfq_mail import DraftFailed, Input, Mail, Text, compose, flat, missing_values
 
 # The field names of U-074, in the order the mail asks about them.
 QUESTIONS = {
@@ -64,10 +64,6 @@ class Rfq(Input):
     vendors: Annotated[list[Vendor], Field(min_length=1, max_length=1)]
 
 
-class DraftFailed(Exception):
-    """No confirmed draft. The message is the reason and never holds mail text."""
-
-
 def writer(model: BaseChatModel) -> ExecutionHarness:
     return ExecutionHarness(model, system_prompt=INSTRUCTIONS, response_format=Mail)
 
@@ -96,13 +92,14 @@ async def draft_reinquiry(
     missing: list[str],
 ) -> None:
     found = await tools.request(scope, "GET", f"/rfq-vendors/{rfq_vendor_id}/rfq")
-    rfq = Rfq.model_validate(found["data"])
+    try:
+        rfq = Rfq.model_validate(found["data"])
+    except ValidationError as exc:
+        raise DraftFailed(missing_values(exc)) from None
     item, vendor = rfq.snapshot, rfq.vendors[0]
     if vendor.rfq_vendor_id != rfq_vendor_id:
         raise DraftFailed("VENDOR_MISMATCH")
     mail = await compose(harness, scope, item.item_name, vendor.vendor_name, ())
-    if isinstance(mail, str):
-        raise DraftFailed(mail)
     # Never sent again: each T-14 call adds a version and expires the buyer's approval.
     await tools.request(
         scope,

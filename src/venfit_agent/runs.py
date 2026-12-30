@@ -15,7 +15,8 @@ from .harness.model import local_anthropic_model
 from .harness.state import ToolError
 from .log import current_trace
 from .service import ApiError, ErrorResponse, verify_caller
-from .tools.reinquiry_mail import QUESTIONS, DraftFailed, draft_reinquiry, writer
+from .tools.reinquiry_mail import QUESTIONS, draft_reinquiry, writer
+from .tools.rfq_mail import DraftFailed
 
 logger = logging.getLogger(__name__)
 PATH = "/agent/v1/runs"
@@ -144,7 +145,7 @@ class Runs:
         except ToolError as exc:
             reason = exc.code or f"HTTP_{exc.status}"
         except DraftFailed as exc:
-            reason = str(exc)
+            status, reason = exc.status, str(exc)
         except Exception as exc:
             reason = type(exc).__name__
         finally:

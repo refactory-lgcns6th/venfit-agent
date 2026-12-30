@@ -212,6 +212,13 @@ def test_every_task_checks_its_input_and_unsupported_ones_are_refused(tools, mon
         assert not tools.calls
 
 
+# Synthetic T-35 answer.
+RFQ = {
+    "snapshot": {"itemName": "볼트", "erpItemCode": "ITEM-1", "qty": 5, "uom": "EA"},
+    "vendors": [{"rfqVendorId": ID, "vendorName": "가상볼트"}],
+}
+
+
 def reinquiry(*fields):
     given = INPUTS["REINQUIRY_DRAFT"] | {"missingFields": list(fields)}
     return body(task="REINQUIRY_DRAFT", input=given)
@@ -221,10 +228,7 @@ def test_reinquiry_reads_the_rfq_and_saves_one_draft(tools, monkeypatch):
     mail = {"subject": "견적 확인 요청", "greeting": "안녕하세요.", "closing": "감사합니다."}
     model = FixedChatModel(reply=lambda _: AIMessage(content=json.dumps(mail)))
     monkeypatch.setattr(runs, "reinquiry_writer", lambda: writer(model))
-    tools.rfq = {
-        "snapshot": {"itemName": "볼트", "erpItemCode": "ITEM-1", "qty": 5, "uom": "EA"},
-        "vendors": [{"rfqVendorId": ID, "vendorName": "가상볼트"}],
-    }
+    tools.rfq = RFQ
     run = reinquiry("moq")
     with TestClient(app) as client:
         assert post(client, run).status_code == 202
@@ -238,18 +242,23 @@ def test_reinquiry_reads_the_rfq_and_saves_one_draft(tools, monkeypatch):
     assert tools.finishes() == [{"status": "DONE", "reason": None}]
 
 
-def test_reinquiry_reports_why_there_is_no_draft(tools, monkeypatch):
-    mail = {"subject": "견적 확인 요청", "greeting": "3일 안에 회신 바랍니다.", "closing": "감사."}
+@pytest.mark.parametrize(
+    ("reply", "status", "reason"),
+    [
+        ({"greeting": "3일 안에 회신 바랍니다."}, "FAILED", "MAIL_CHECK_FAILED"),
+        # The harness stops a run whose answer breaks the format. T-34 has its own status for it.
+        ({"greeting": None}, "STOPPED", "VALIDATION_FAILED"),
+    ],
+)
+def test_reinquiry_reports_why_there_is_no_draft(tools, monkeypatch, reply, status, reason):
+    mail = {"subject": "견적 확인 요청", "closing": "감사합니다."} | reply
     model = FixedChatModel(reply=lambda _: AIMessage(content=json.dumps(mail)))
     monkeypatch.setattr(runs, "reinquiry_writer", lambda: writer(model))
-    tools.rfq = {
-        "snapshot": {"itemName": "볼트", "erpItemCode": "ITEM-1", "qty": 5, "uom": "EA"},
-        "vendors": [{"rfqVendorId": ID, "vendorName": "가상볼트"}],
-    }
+    tools.rfq = RFQ
     with TestClient(app) as client:
         assert post(client, reinquiry("moq")).status_code == 202
         assert code(post(client, reinquiry("price"))) == (422, "VALIDATION_FAILED")
-    assert tools.finishes() == [{"status": "FAILED", "reason": "MAIL_CHECK_FAILED"}]
+    assert tools.finishes() == [{"status": status, "reason": reason}]
 
 
 @pytest.mark.parametrize(

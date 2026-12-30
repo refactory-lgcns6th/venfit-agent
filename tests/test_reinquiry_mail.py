@@ -7,7 +7,6 @@ from pathlib import Path
 import httpx
 import pytest
 from langchain_core.messages import AIMessage
-from pydantic import ValidationError
 
 from venfit_agent.clients.backend import ToolClient
 from venfit_agent.harness import RunContext
@@ -15,10 +14,10 @@ from venfit_agent.harness.state import ToolError
 from venfit_agent.tools.reinquiry_mail import (
     INSTRUCTIONS,
     QUESTIONS,
-    DraftFailed,
     draft_reinquiry,
     writer,
 )
+from venfit_agent.tools.rfq_mail import DraftFailed
 
 from .fakes.chat import FixedChatModel
 
@@ -132,7 +131,7 @@ def test_unverified_number_is_rewritten_once(run):
 
 def test_missing_value_or_another_vendor_stops_before_the_model(run):
     error, asked, saved = run(["moq"], change=lambda rfq: rfq["snapshot"].update(qty=None))
-    assert isinstance(error, ValidationError) and not asked and not saved
+    assert str(error) == "VALIDATION_FAILED: snapshot.qty" and not asked and not saved
 
     error, asked, saved = run(
         ["moq"], change=lambda rfq: rfq["vendors"][0].update(rfqVendorId="rv-2")
