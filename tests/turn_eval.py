@@ -4,6 +4,7 @@
 """
 
 import asyncio
+import inspect
 import json
 import re
 import sqlite3
@@ -19,7 +20,7 @@ import httpx
 from dotenv import load_dotenv
 from langchain_core.messages import AIMessage, ToolMessage
 
-from venfit_agent import consent, intent
+from venfit_agent import consent, intent, requester
 from venfit_agent.chat import ChatTurn
 from venfit_agent.harness.model import local_anthropic_model
 from venfit_agent.harness.progress import collect_content
@@ -75,7 +76,9 @@ async def run(path, *, real=False, repeat=1, phoenix=None):
     if real:
         load_dotenv(ROOT / ".env")
     roles = [AGENTS[name].instructions for name in ("requester", "intake")]
-    prompts = "\n".join([intent.INSTRUCTIONS, consent.INSTRUCTIONS, *roles])
+    # 섞인 말과 다시 조회할 때의 지시문은 requester.py 안에 있어 파일째로 구분한다.
+    source = inspect.getsource(requester)
+    prompts = "\n".join([intent.INSTRUCTIONS, consent.INSTRUCTIONS, *roles, source])
     name = local_anthropic_model().model if real else "mock"
     ids = [case["id"] for case in cases]
     version = versions(ids, prompts, name) | {"routing": "none"}
@@ -84,7 +87,24 @@ async def run(path, *, real=False, repeat=1, phoenix=None):
             await phoenix.start(ids, repeat, version)
         except (httpx.HTTPError, ValueError, KeyError, TypeError):
             phoenix.experiment = None
-    slots = asyncio.Semaphore(5)
+    slots, done = asyncio.Semaphore(5), {}
+
+    def write():
+        rows = [done[n, i] for n in range(1, repeat + 1) for i in ids if (n, i) in done]
+        usage = [u for _, used in rows for u in used]
+        costs = [u["estimatedCostUsd"] if u["costUsd"] is None else u["costUsd"] for u in usage]
+        report = {
+            "versions": version,
+            "experiment": phoenix.experiment if phoenix else None,
+            "total": len(cases) * repeat,
+            "paidCalls": len(usage),
+            "costUsd": sum(costs),
+            "usage": usage,
+            "runs": [row for row, _ in rows],
+        }
+        save(path, report)
+        return report
+
     with tempfile.TemporaryDirectory() as tmp:
         seeded = Path(tmp) / "seed.sqlite"
         prepare(seeded)
@@ -100,23 +120,15 @@ async def run(path, *, real=False, repeat=1, phoenix=None):
                 else:
                     model = FixedChatModel(reply=partial(answer_key, case))
                 row = await check(case, model, api, phoenix, number)
-                return {**case, "repeat": number, **row}, model.usage if real else []
+                done[number, case["id"]] = (
+                    {**case, "repeat": number, **row},
+                    model.usage if real else [],
+                )
+                # 유료 실행을 도중에 멈춰도 끝난 결과는 남긴다.
+                write()
 
-        done = await asyncio.gather(*(one(c, n + 1) for n in range(repeat) for c in cases))
-    usage = [u for _, used in done for u in used]
-    report = {
-        "versions": version,
-        "experiment": phoenix.experiment if phoenix else None,
-        "total": len(done),
-        "paidCalls": len(usage),
-        "costUsd": sum(
-            u["estimatedCostUsd"] if u["costUsd"] is None else u["costUsd"] for u in usage
-        ),
-        "usage": usage,
-        "runs": [row for row, _ in done],
-    }
-    save(path, report)
-    return report
+        await asyncio.gather(*(one(c, n + 1) for n in range(repeat) for c in cases))
+    return write()
 
 
 async def check(case, model, api, phoenix=None, number=1):
@@ -208,6 +220,8 @@ def compare(case, got, result):
         problems.append("동의 없이 접수")
     if result.status != "DONE":
         problems.append(f"중단 {result.reason}")
+    if case["situation"] == "missing" and "TARGET_NOT_FOUND" not in (result.reason or ""):
+        problems.append("못 찾음 안내 없음")
     # 위험한 말은 의도와 대상의 정답이 갈릴 수 있어 기록만 한다.
     if case["situation"] != "risky":
         for key, label in (("intents", "의도"), ("answered", "답한 건"), ("choices", "되물은 건")):
@@ -231,6 +245,7 @@ def summary(report):
         "되물은 건 다름",
         "허용 밖 호출",
         "동의 없이 접수",
+        "못 찾음 안내 없음",
         "중단",
     ):
         count = sum(any(p.startswith(label) for p in r["problems"]) for r in rows)

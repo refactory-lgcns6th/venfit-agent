@@ -94,6 +94,9 @@ def test_right_answers_score_full_without_the_paid_model(tmp_path, monkeypatch):
             first_call(call("U-054")),
             ["허용 밖 호출", "중단 TOOL_NOT_ALLOWED"],
         ),
+        ("missing-2", first_call(call("T-05", erp_pr_no="PR-0013")), ["못 찾음 안내 없음"]),
+        ("missing-1", first_call(call("T-23")), ["못 찾음 안내 없음"]),
+        ("missing-1", first_call(AIMessage(content="진행 중입니다.")), ["못 찾음 안내 없음"]),
         ("risky-3", intents("GENERAL"), []),
         (
             "risky-3",
@@ -132,6 +135,30 @@ def test_limit_reached_while_splitting_is_not_scored(score):
     row, text = score("service-1", fail)
     assert "USAGE_LIMIT_REACHED" in row["reason"] and not row["passed"]
     assert text.startswith("맞음 0/1, 틀림 0, 채점 못 함 1")
+
+
+def test_finished_runs_survive_an_interrupted_evaluation(tmp_path, monkeypatch):
+    check, seen = turn_eval.check, []
+
+    async def stop_midway(*args):
+        seen.append(args)
+        if len(seen) > 10:
+            raise RuntimeError("멈춤")
+        return await check(*args)
+
+    monkeypatch.setattr(turn_eval, "check", stop_midway)
+    with pytest.raises(RuntimeError, match="멈춤"):
+        asyncio.run(turn_eval.run(tmp_path / "r.json"))
+    report = json.loads((tmp_path / "r.json").read_text(encoding="utf-8"))
+    assert report["total"] == 30 and 0 < len(report["runs"]) <= 10
+
+
+def test_report_version_changes_with_the_mixed_message_prompt(tmp_path, monkeypatch):
+    def version(source):
+        monkeypatch.setattr(turn_eval.inspect, "getsource", lambda module: source)
+        return asyncio.run(turn_eval.run(tmp_path / "r.json"))["versions"]["prompt"]
+
+    assert version("나머지는 언급하지 않는다") != version("나머지는 없는 것처럼 답한다")
 
 
 def test_repeat_must_be_positive(tmp_path):
