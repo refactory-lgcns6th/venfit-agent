@@ -14,7 +14,7 @@ from langchain_core.messages import AIMessage
 from venfit_agent.consent import EVENT, splitter
 from venfit_agent.harness import ExecutionHarness, RunResult
 from venfit_agent.harness.middleware import MAX_TOOL_CALLS
-from venfit_agent.harness.state import ToolArtifact
+from venfit_agent.harness.state import ToolArtifact, ToolError
 from venfit_agent.intent import Intent
 from venfit_agent.orchestration import AgentGraph
 from venfit_agent.requester import NOT_SAVED, ROUTES, SHARES, _split_targets, run_intent, run_turn
@@ -534,6 +534,42 @@ def test_status_of_a_request_outside_my_permission_is_blocked(tmp_path, change):
     assert (result.status, result.reason) == ("STOPPED", "PERMISSION_DENIED")
     assert (result.answer, result.artifacts) == (None, ())
     assert all(call.status == "BLOCKED" for call in result.calls)
+
+
+@pytest.mark.parametrize("denied", [403, 404, "PERMISSION_DENIED", "POLICY_UNAVAILABLE"])
+def test_permission_lost_on_the_second_lookup_hides_the_first_results(
+    tmp_path, monkeypatch, denied
+):
+    request, permitted, second = HttpTools.request, FakePermissions.__call__, []
+    searches = [{"erp_pr_no": "PR-0003"}, {"item_name": "모터"}, {"erp_pr_no": "PR-9999"}]
+
+    def reply(messages):
+        if "이번에 답할 구매요청은" in messages[0].text:
+            second.append(1)
+            return call(searches[0])
+        done = sum(message.type == "tool" for message in messages)
+        return call(searches[done]) if done < len(searches) else AIMessage("섞인 답")
+
+    async def rejected(self, method, path, *args, **kwargs):
+        if second and isinstance(denied, int) and path.endswith("/status"):
+            raise ToolError(denied)
+        return await request(self, method, path, *args, **kwargs)
+
+    async def lookup(self, scope):
+        if second and denied == "POLICY_UNAVAILABLE":
+            raise TimeoutError
+        return None if second and denied == "PERMISSION_DENIED" else await permitted(self, scope)
+
+    monkeypatch.setattr(HttpTools, "request", rejected)
+    monkeypatch.setattr(FakePermissions, "__call__", lookup)
+    [result] = ask_statuses(
+        tmp_path, {}, reply=reply, text="PR-0003, 모터 건, PR-9999 어떻게 됐어?"
+    )
+    reason = "PERMISSION_DENIED" if isinstance(denied, int) else denied
+    assert (result.status, result.reason, result.answer) == ("STOPPED", reason, None)
+    # 중단해도 조회 기록은 남긴다. 권한이 먼저 막히면 네 번째 조회는 시작하지 않는다.
+    count = 4 if isinstance(denied, int) else 3
+    assert (result.artifacts, lookups(result), len(result.steps)) == ((), ["T-05"] * count, 2)
 
 
 def test_work_records_open_once_the_line_is_known(tmp_path):

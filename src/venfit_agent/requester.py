@@ -209,6 +209,9 @@ async def run_intent(
             else:
                 # 다른 건을 조회했거나 못 찾았어도 처음 찾은 건은 함께 보여 준다.
                 result = _ask_target(result, _merge([list(clear.values()), *again]))
+        if result.reason in {"PERMISSION_DENIED", "POLICY_UNAVAILABLE"}:
+            # 권한을 확인하지 못하면 앞서 조회한 내용도 답하지 않는다.
+            unclear, missed = [], []
         results.append(result)
     rest = replace(first, calls=(), steps=())
     if unclear:
