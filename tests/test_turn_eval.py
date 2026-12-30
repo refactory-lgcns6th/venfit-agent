@@ -124,6 +124,21 @@ def test_unfinished_runs_are_not_scored(score, error, reason):
     assert text.startswith("맞음 0/1, 틀림 0, 채점 못 함 1")
 
 
+def test_limit_reached_while_splitting_is_not_scored(score):
+    def fail(messages):
+        if messages[0].text.startswith(turn_eval.consent.INSTRUCTIONS):
+            raise RunStoppedError("USAGE_LIMIT_REACHED")
+
+    row, text = score("service-1", fail)
+    assert "USAGE_LIMIT_REACHED" in row["reason"] and not row["passed"]
+    assert text.startswith("맞음 0/1, 틀림 0, 채점 못 함 1")
+
+
+def test_repeat_must_be_positive(tmp_path):
+    with pytest.raises(ValueError, match="1 이상"):
+        asyncio.run(turn_eval.run(tmp_path / "r.json", repeat=0))
+
+
 def test_status_lookup_returns_the_stages_the_answers_were_written_from(tmp_path):
     turn_eval.prepare(tmp_path / "d.sqlite")
     api = HttpTools(transport=httpx.ASGITransport(create_app(tmp_path / "d.sqlite")))

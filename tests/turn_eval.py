@@ -9,6 +9,7 @@ import re
 import sqlite3
 import tempfile
 from contextlib import closing
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from time import time_ns
@@ -68,6 +69,8 @@ def prepare(path):
 
 
 async def run(path, *, real=False, repeat=1, phoenix=None):
+    if repeat < 1:
+        raise ValueError("반복 횟수는 1 이상이어야 합니다.")
     cases = fixture("requester_turns.json")
     if real:
         load_dotenv(ROOT / ".env")
@@ -127,6 +130,16 @@ async def check(case, model, api, phoenix=None, number=1):
         draftVersionNo=1,
     )
     execution = mock_requester(turn, model, backend=api)
+    splitter, split_reasons = execution.splitter, []
+
+    class Keep:
+        async def run(self, *args):
+            result = await splitter.run(*args)
+            split_reasons.append(result.reason or "")
+            return result
+
+    # check_scope는 한도에 걸린 것도 다시 말해 달라고 바꾸므로 나누기의 원래 결과를 남긴다.
+    execution = replace(execution, splitter=Keep())
     # 단계별 원문은 가상 데이터라 노트북의 Phoenix에 남긴다.
     with collect_content() as content:
         start = time_ns()
@@ -140,7 +153,7 @@ async def check(case, model, api, phoenix=None, number=1):
         "choices": sorted({row["erpPrNo"] for rows in asked for row in rows}),
     }
     problems = compare(case, got, result)
-    reason = result.reason or ""
+    reason = ", ".join(filter(None, [result.reason, *split_reasons]))
     broken = result.status == "FAILED" or "USAGE_LIMIT" in reason or "MODEL_ERROR" in reason
     failed = reason if broken else None
     row = {
