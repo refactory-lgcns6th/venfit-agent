@@ -12,8 +12,9 @@ class RunContext(
 ):
     """Identifiers supplied by the trusted caller, never by the model."""
 
-    tenant_id: str
-    actor_id: str
+    # 백엔드는 고객사와 직원 번호를 넘기지 않는다. 필요한 곳에서는 task_run_id로 찾는다.
+    tenant_id: str | None = None
+    actor_id: str | None = None
     task_run_id: str
     trace_id: str
     agent_id: AgentId

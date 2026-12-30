@@ -13,10 +13,10 @@
 | `python -m pytest -q -rs tests/test_architecture.py` | 정적 import 규칙과 실제 제품 모듈의 위반 위치. `src/`가 비어 있으면 제품 검사를 건너뛴다. |
 | `python -m pytest -q tests/test_runtime.py` | FastAPI 상태 응답, 고정 응답을 쓰는 LangChain 에이전트의 LangGraph 실행, 예시 설정으로 Anthropic 클라이언트 초기화. 외부 모델은 호출하지 않는다. |
 | `python -m pytest -q tests/test_harness.py` | 모의 T-06 브리핑, 역할·품목행 범위, 호출 전 일괄 검증, 횟수·동시 실행 제한, 토큰 기록, 동시 실행 중 한 품목행의 실패 격리 |
-| `python -m pytest -q tests/test_tool_permissions.py` | 7개 역할의 도구 노출과 호출, 권한 철회·정책 장애·다른 품목행 차단, T-10 예약 전후의 권한 재검사 |
+| `python -m pytest -q tests/test_tool_permissions.py` | 7개 역할의 도구 노출과 호출, 권한 철회·정책 장애·다른 품목행 차단, 백엔드의 403·404 거절, T-10 예약 전후의 권한 재검사 |
 | `python -m pytest -q tests/test_orchestration.py` | 등록된 7개 노드, 위임 허용·거부, 위임 전후 동일 품목행과 도구 한도 유지, 모의 T-10 예약·반환·실패 격리 |
 | `python -m pytest -q tests/test_local_chat.py` | [로컬 채팅](../README.md#로컬-채팅-테스트)의 역할 선택·위임 경로·브리핑·업무 기록·발송 차단, 제품 앱과의 경로 분리, 외부 출처 차단과 모델 선택. 실모델 분기도 대역으로 검사한다. |
-| `python -m pytest -q tests/test_service.py` | 서비스 토큰의 서명·발급자·대상·만료·호출 계정 검증, 공개 키 조회 실패와 설정 누락 차단, 키 교체, 토큰 미노출, 실행 API 공통 오류 형식. 공개 키는 로컬 모의 서버에서 받는다. |
+| `python -m pytest -q tests/test_service.py` | 서비스 토큰의 서명·발급자·대상·만료·호출 계정 검증, 공개 키 조회 실패와 설정 누락 차단, 키 교체, 토큰 미노출, 실행 API 공통 오류 형식, 확인된 요청자 채팅의 실행 범위와 모델 설정 누락 차단. 공개 키는 로컬 모의 서버에서 받는다. |
 | `python -m pytest -q tests/test_runs.py` | R-02의 작업별 입력 검증, 202 즉시 응답, 중복 실행 방지, 재개 거절, 견적 비교 성공·실패와 서버 종료 시 T-34 보고. 도구 API는 로컬 모의 서버를 쓴다. |
 | `python -m pytest -q tests/test_rfq_mail.py` | 업체별 견적요청 메일 초안의 본문 값, 모델 입력 범위, 숫자·다른 업체 이름 검사와 한 번 다시 쓰기, 필수 값 누락과 저장 실패의 업체별 격리. 모델과 T-14는 대역을 쓴다. |
 | `python -m pytest -q tests/test_quotes_api.py tests/test_quotation_extraction.py` | R-04의 입력 검증, 백엔드 응답 형식, 재시도할 실패의 503, 원문 위치 찾기와 품목 일치 여부. 고정 모델을 쓰며 실제 추출 정확도는 확인하지 않는다. |
