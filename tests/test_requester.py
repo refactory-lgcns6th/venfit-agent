@@ -17,7 +17,15 @@ from venfit_agent.harness.middleware import MAX_TOOL_CALLS
 from venfit_agent.harness.state import ToolArtifact, ToolError
 from venfit_agent.intent import Intent
 from venfit_agent.orchestration import AgentGraph
-from venfit_agent.requester import NOT_SAVED, ROUTES, SHARES, _split_targets, run_intent, run_turn
+from venfit_agent.requester import (
+    NOT_LOOKED_UP,
+    NOT_SAVED,
+    ROUTES,
+    SHARES,
+    _split_targets,
+    run_intent,
+    run_turn,
+)
 from venfit_agent.roles import AGENTS
 
 from .fakes.backend import FakePermissions, grant_test_tools
@@ -105,8 +113,8 @@ def test_handoff_stops_before_any_model_call_when_permission_is_gone():
 
 def test_status_answer_without_a_lookup_is_thrown_away():
     result, _, lookups = run("STATUS", lambda _: AIMessage(content="현재 견적 단계입니다."))
-    assert (result.status, result.reason, lookups) == ("STOPPED", "LOOKUP_REQUIRED", 0)
-    assert result.answer is None
+    assert (result.status, result.reason, lookups) == ("DONE", "LOOKUP_REQUIRED", 0)
+    assert result.answer == NOT_LOOKED_UP
 
 
 @pytest.mark.parametrize("registered", [[], ["T-26"]])
@@ -695,7 +703,7 @@ def test_one_failed_part_does_not_drop_the_others():
     # 조회하지 않은 상태 답변은 버리지만, 뒤의 요청 접수는 이어서 처리한다.
     results, _ = turn(["STATUS", "NEW_REQUEST"], lambda _: AIMessage(content="답변"))
     assert [(r.reason, r.answer) for r in results] == [
-        ("LOOKUP_REQUIRED", None),
+        ("LOOKUP_REQUIRED", NOT_LOOKED_UP),
         (None, f"답변\n\n{NOT_SAVED}"),
     ]
 
@@ -730,13 +738,10 @@ def test_goods_mixed_with_services_wait_for_consent(intents, has_draft):
     gloves = {"quotes": ["장갑"], "itemName": "장갑", "requestedQty": None, "requestedUom": None}
     split = divided([BOLT, gloves])
     results, seen = turn([*intents, "OUT_OF_SCOPE"], has_draft=has_draft, text=MIXED, split=split)
-    assert [(r.status, r.reason) for r in results] == [
-        ("DONE", None),
-        ("DONE", "SCOPE_CONSENT_REQUIRED"),
-    ]
-    # 동의하기 전에는 요청 접수를 부르지 않는다.
-    assert [role for role, _, _ in seen] == [AGENTS["requester"].name]
-    [event] = results[1].artifacts
+    # 받을 품목까지 거절하는 말이 섞이지 않게 되묻는 글만 보내고, 동의하기 전에는 접수를 부르지 않는다.
+    assert [(r.status, r.reason) for r in results] == [("DONE", "SCOPE_CONSENT_REQUIRED")]
+    assert seen == []
+    [event] = results[0].artifacts
     raw = "M8 볼트 1,000개 다음 주까지"
     assert (event.tool_id, event.data) == (
         EVENT,
@@ -758,14 +763,14 @@ def test_goods_mixed_with_services_wait_for_consent(intents, has_draft):
             "excludedServices": ["설비 점검"],
         },
     )
-    assert results[1].answer.splitlines()[:-1] == [
+    assert results[0].answer.splitlines()[:-1] == [
         "접수할 품목",
         f"- 볼트 1000개 (말씀하신 내용: {raw})",
         "- 장갑 수량 확인 필요 (말씀하신 내용: 장갑)",
         "접수하지 않는 일",
         "- 설비 점검",
     ]
-    assert [call.name for call in results[1].calls] == ["model"]
+    assert [call.name for call in results[0].calls] == ["model"]
 
 
 def goods(*quotes, item="볼트", qty=None, uom=None):
@@ -844,9 +849,9 @@ def test_quantity_is_kept_only_when_the_requester_said_it(said, qty, uom, expect
     split = divided([goods(said, item="호스" if "호스" in said else "볼트", qty=qty, uom=uom)])
     text = f"{said} 사고 설비 점검도 해 줘"
     results, _ = turn(["NEW_REQUEST", "OUT_OF_SCOPE"], text=text, split=split)
-    [line] = results[1].artifacts[0].data["includedLines"]
+    [line] = results[0].artifacts[0].data["includedLines"]
     assert (line["requestedQty"], line["requestedUom"]) == expected
-    assert ("수량 확인 필요" in results[1].answer) == (expected[0] is None)
+    assert ("수량 확인 필요" in results[0].answer) == (expected[0] is None)
 
 
 @pytest.mark.parametrize(
@@ -861,15 +866,15 @@ def test_quantity_is_kept_only_when_the_requester_said_it(said, qty, uom, expect
 def test_text_around_the_quantity_does_not_block_consent(text, quotes, uom):
     split = divided([goods(*quotes, qty="10", uom=uom)])
     results, _ = turn(["NEW_REQUEST", "OUT_OF_SCOPE"], text=text, split=split)
-    assert results[1].reason == "SCOPE_CONSENT_REQUIRED"
-    assert results[1].artifacts[0].data["includedLines"][0]["requestedQty"] == "10"
+    assert results[0].reason == "SCOPE_CONSENT_REQUIRED"
+    assert results[0].artifacts[0].data["includedLines"][0]["requestedQty"] == "10"
 
 
 def test_quantity_said_only_for_the_service_does_not_support_a_cut_quote():
     split = divided([goods("볼트", "두 개", qty="2", uom="개")], ["설비 두 개 점검"])
     text = "볼트 열두 개 사고 설비 두 개 점검해 줘"
     results, _ = turn(["NEW_REQUEST", "OUT_OF_SCOPE"], text=text, split=split)
-    assert results[1].reason == "SCOPE_RESTATE_REQUIRED"
+    assert results[0].reason == "SCOPE_RESTATE_REQUIRED"
 
 
 @pytest.mark.parametrize(
@@ -890,7 +895,7 @@ def test_quantity_cut_out_of_a_longer_phrase_is_asked_again(said, cut, qty, uom)
     split = divided([goods("볼트", cut, qty=qty, uom=uom)])
     text = f"{said} 사고 설비 점검도 해 줘"
     results, _ = turn(["NEW_REQUEST", "OUT_OF_SCOPE"], text=text, split=split)
-    assert (results[1].reason, results[1].artifacts) == ("SCOPE_RESTATE_REQUIRED", ())
+    assert (results[0].reason, results[0].artifacts) == ("SCOPE_RESTATE_REQUIRED", ())
 
 
 @pytest.mark.parametrize(
@@ -904,8 +909,8 @@ def test_quantity_cut_out_of_a_longer_phrase_is_asked_again(said, cut, qty, uom)
 def test_word_said_for_both_goods_and_service_does_not_block_consent(text, quotes, item, excluded):
     split = divided([goods(*quotes, item=item)], [excluded])
     results, _ = turn(["NEW_REQUEST", "OUT_OF_SCOPE"], text=text, split=split)
-    assert results[1].reason == "SCOPE_CONSENT_REQUIRED"
-    data = results[1].artifacts[0].data
+    assert results[0].reason == "SCOPE_CONSENT_REQUIRED"
+    data = results[0].artifacts[0].data
     assert data["includedLines"][0]["rawText"] == " ".join(quotes)
     assert data["excludedServices"] == [" ".join(excluded.split())]
 
@@ -953,15 +958,15 @@ def test_word_said_for_both_goods_and_service_does_not_block_consent(text, quote
 )
 def test_untrusted_split_asks_the_requester_to_restate(split):
     results, seen = turn(["NEW_REQUEST", "OUT_OF_SCOPE"], text=MIXED, split=split)
-    assert (results[1].status, results[1].reason) == ("DONE", "SCOPE_RESTATE_REQUIRED")
-    assert "아직 처리하지 않았습니다" in results[1].answer and results[1].artifacts == ()
-    assert [role for role, _, _ in seen] == [AGENTS["requester"].name]
+    assert (results[0].status, results[0].reason) == ("DONE", "SCOPE_RESTATE_REQUIRED")
+    assert "아직 처리하지 않았습니다" in results[0].answer and results[0].artifacts == ()
+    assert len(results) == 1 and seen == []
 
 
 @pytest.mark.parametrize("intents", [["DRAFT_UPDATE"], ["NEW_REQUEST", "DRAFT_UPDATE"]])
 def test_consent_is_not_offered_while_changing_an_existing_draft(intents):
     results, seen = turn([*intents, "OUT_OF_SCOPE"], has_draft=True, text=MIXED, split=divided())
-    assert [r.reason for r in results] == [None, "SCOPE_RESTATE_REQUIRED"] and len(seen) == 1
+    assert [r.reason for r in results] == ["SCOPE_RESTATE_REQUIRED"] and seen == []
 
 
 @pytest.mark.parametrize("intent", ["NEW_REQUEST", "DRAFT_UPDATE"])
@@ -977,6 +982,23 @@ def test_change_to_a_registered_request_does_not_block_intake(intent):
     assert SHARES[intent] in seen[1][1] and SHARES["OUT_OF_SCOPE"] not in seen[1][1]
     # 나누는 데 쓴 모델 호출도 비용에 잡히도록 남긴다.
     assert [call.agent_id for call in results[1].calls] == ["requester", "intake"]
+
+
+@pytest.mark.parametrize("other", ["GENERAL", "STATUS"])
+def test_other_parts_are_still_answered_next_to_the_consent_question(other):
+    results, seen = turn([other, "NEW_REQUEST", "OUT_OF_SCOPE"], text=MIXED, split=divided())
+    assert [r.reason for r in results] == [None, "SCOPE_CONSENT_REQUIRED"]
+    assert all(SHARES[other] in prompt for _, prompt, _ in seen)
+    assert not any(SHARES["OUT_OF_SCOPE"] in prompt for _, prompt, _ in seen)
+
+
+def test_broken_split_leaves_the_other_answers(monkeypatch):
+    async def broken(*_, **__):
+        raise RuntimeError("synthetic")
+
+    monkeypatch.setattr("venfit_agent.requester.check_scope", broken)
+    results, _ = turn(["GENERAL", "NEW_REQUEST", "OUT_OF_SCOPE"], text=MIXED)
+    assert [(r.status, r.reason) for r in results] == [("DONE", None), ("FAILED", "ROUTE_ERROR")]
 
 
 def test_failed_split_does_not_reach_intake():
