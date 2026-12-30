@@ -969,6 +969,28 @@ def test_consent_is_not_offered_while_changing_an_existing_draft(intents):
     assert [r.reason for r in results] == ["SCOPE_RESTATE_REQUIRED"] and seen == []
 
 
+@pytest.mark.parametrize(
+    ("intent", "reason"),
+    [("NEW_REQUEST", "SCOPE_CONSENT_REQUIRED"), ("DRAFT_UPDATE", "SCOPE_RESTATE_REQUIRED")],
+)
+def test_change_to_a_registered_request_is_answered_while_asking(intent, reason):
+    lines = [goods("볼트 10개")] if intent == "NEW_REQUEST" else []
+    split = divided(lines, registered=["PR-0001 수량도 20개로 바꿔"])
+    text = "볼트 10개 사고 설비 점검도 해 주고 PR-0001 수량도 20개로 바꿔 줘"
+    results, _ = turn([intent, "OUT_OF_SCOPE"], has_draft=True, text=text, split=split)
+    assert [r.reason for r in results] == [reason]
+    told = "ERP에서 삭제해야 합니다\n- PR-0001 수량도 20개로 바꿔"
+    assert told in results[0].answer
+    # 동의하면 초안이 될 내용이라 등록한 요청에 관한 말은 넣지 않는다.
+    assert "PR-0001" not in str([artifact.data for artifact in results[0].artifacts])
+
+
+def test_registered_change_the_requester_did_not_say_is_not_shown():
+    split = divided(registered=["PR-9999 취소해"])
+    results, _ = turn(["NEW_REQUEST", "OUT_OF_SCOPE"], text=MIXED, split=split)
+    assert results[0].reason == "SCOPE_RESTATE_REQUIRED" and "PR-9999" not in results[0].answer
+
+
 @pytest.mark.parametrize("intent", ["NEW_REQUEST", "DRAFT_UPDATE"])
 def test_change_to_a_registered_request_does_not_block_intake(intent):
     lines = [goods("볼트 10개")] if intent == "NEW_REQUEST" else []
