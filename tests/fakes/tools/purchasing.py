@@ -99,7 +99,7 @@ def status(ctx: Context, pr_id: PrId, request: Request):
         "status": {
             "purchaseRequestId": pr["purchaseRequestId"],
             "erpPrNo": pr["erpPrNo"],
-            "stage": "IN_PROGRESS",
+            "stage": pr.get("stage", "IN_PROGRESS"),
             "lines": [
                 {"erpItemCode" if k == "itemCode" else k: v for k, v in line.items()}
                 for line in lines

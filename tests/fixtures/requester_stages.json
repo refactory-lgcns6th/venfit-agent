@@ -1,0 +1,327 @@
+{
+  "PR-0001": {
+    "lines": [
+      [
+        "밸브",
+        "RFQ"
+      ],
+      [
+        "볼트",
+        "REPLY"
+      ]
+    ],
+    "stage": "RFQ"
+  },
+  "PR-0003": {
+    "lines": [
+      [
+        "너트",
+        "RECOMMEND"
+      ],
+      [
+        "평와셔",
+        "COMPARE"
+      ]
+    ],
+    "stage": "RECOMMEND"
+  },
+  "PR-0005": {
+    "lines": [
+      [
+        "베어링",
+        null
+      ],
+      [
+        "육각볼트",
+        "ERP_TRANSFER"
+      ]
+    ],
+    "stage": null
+  },
+  "PR-0007": {
+    "lines": [
+      [
+        "오링",
+        "ERP_TRANSFER"
+      ],
+      [
+        "가스켓",
+        null
+      ]
+    ],
+    "stage": null
+  },
+  "PR-0009": {
+    "lines": [
+      [
+        "압력계",
+        "COMPARE"
+      ],
+      [
+        "커플링",
+        "RECOMMEND"
+      ]
+    ],
+    "stage": "RECOMMEND"
+  },
+  "PR-0011": {
+    "lines": [
+      [
+        "실린더",
+        "REPLY"
+      ],
+      [
+        "체크밸브",
+        "RFQ"
+      ]
+    ],
+    "stage": "RFQ"
+  },
+  "PR-0013": {
+    "lines": [
+      [
+        "에어필터",
+        "RFQ"
+      ],
+      [
+        "호스",
+        "REPLY"
+      ]
+    ],
+    "stage": "RFQ"
+  },
+  "PR-0015": {
+    "lines": [
+      [
+        "릴레이",
+        "RECOMMEND"
+      ],
+      [
+        "차단기",
+        "COMPARE"
+      ]
+    ],
+    "stage": "RECOMMEND"
+  },
+  "PR-0017": {
+    "lines": [
+      [
+        "센서",
+        null
+      ],
+      [
+        "모터",
+        "ERP_TRANSFER"
+      ]
+    ],
+    "stage": null
+  },
+  "PR-0019": {
+    "lines": [
+      [
+        "인버터",
+        "ERP_TRANSFER"
+      ],
+      [
+        "온도계",
+        null
+      ]
+    ],
+    "stage": null
+  },
+  "PR-0021": {
+    "lines": [
+      [
+        "리니어가이드",
+        "COMPARE"
+      ],
+      [
+        "타이밍벨트",
+        "RECOMMEND"
+      ]
+    ],
+    "stage": "RECOMMEND"
+  },
+  "PR-0023": {
+    "lines": [
+      [
+        "히터",
+        "REPLY"
+      ],
+      [
+        "스냅링",
+        "RFQ"
+      ]
+    ],
+    "stage": "RFQ"
+  },
+  "PR-0025": {
+    "lines": [
+      [
+        "로케이트핀",
+        "RFQ"
+      ],
+      [
+        "스프링",
+        "REPLY"
+      ]
+    ],
+    "stage": "RFQ"
+  },
+  "PR-0027": {
+    "lines": [
+      [
+        "볼트",
+        "RECOMMEND"
+      ],
+      [
+        "엘보",
+        "COMPARE"
+      ]
+    ],
+    "stage": "RECOMMEND"
+  },
+  "PR-0029": {
+    "lines": [
+      [
+        "평와셔",
+        null
+      ],
+      [
+        "진공패드",
+        "ERP_TRANSFER"
+      ]
+    ],
+    "stage": null
+  },
+  "PR-0031": {
+    "lines": [
+      [
+        "육각볼트",
+        "ERP_TRANSFER"
+      ],
+      [
+        "볼트",
+        null
+      ]
+    ],
+    "stage": null
+  },
+  "PR-0033": {
+    "lines": [
+      [
+        "가스켓",
+        "COMPARE"
+      ],
+      [
+        "평와셔",
+        "RECOMMEND"
+      ]
+    ],
+    "stage": "RECOMMEND"
+  },
+  "PR-0035": {
+    "lines": [
+      [
+        "커플링",
+        "REPLY"
+      ],
+      [
+        "육각볼트",
+        "RFQ"
+      ]
+    ],
+    "stage": "RFQ"
+  },
+  "PR-0037": {
+    "lines": [
+      [
+        "체크밸브",
+        "RFQ"
+      ],
+      [
+        "가스켓",
+        "REPLY"
+      ]
+    ],
+    "stage": "RFQ"
+  },
+  "PR-0039": {
+    "lines": [
+      [
+        "호스",
+        "RECOMMEND"
+      ],
+      [
+        "커플링",
+        "COMPARE"
+      ]
+    ],
+    "stage": "RECOMMEND"
+  },
+  "PR-0041": {
+    "lines": [
+      [
+        "차단기",
+        null
+      ],
+      [
+        "체크밸브",
+        "ERP_TRANSFER"
+      ]
+    ],
+    "stage": null
+  },
+  "PR-0043": {
+    "lines": [
+      [
+        "모터",
+        "ERP_TRANSFER"
+      ],
+      [
+        "호스",
+        null
+      ]
+    ],
+    "stage": null
+  },
+  "PR-0045": {
+    "lines": [
+      [
+        "온도계",
+        "COMPARE"
+      ],
+      [
+        "차단기",
+        "RECOMMEND"
+      ]
+    ],
+    "stage": "RECOMMEND"
+  },
+  "PR-0047": {
+    "lines": [
+      [
+        "타이밍벨트",
+        "REPLY"
+      ],
+      [
+        "모터",
+        "RFQ"
+      ]
+    ],
+    "stage": "RFQ"
+  },
+  "PR-0049": {
+    "lines": [
+      [
+        "스냅링",
+        "RFQ"
+      ],
+      [
+        "온도계",
+        "REPLY"
+      ]
+    ],
+    "stage": "RFQ"
+  }
+}
