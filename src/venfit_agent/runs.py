@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from functools import lru_cache
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -9,9 +10,13 @@ from fastapi import Depends, FastAPI, Request, Response
 from pydantic import BaseModel, Field, create_model, model_validator
 
 from .clients.backend import ToolClient
+from .harness import ExecutionHarness, RunContext
+from .harness.model import local_anthropic_model
 from .harness.state import ToolError
 from .log import current_trace
 from .service import ApiError, ErrorResponse, verify_caller
+from .tools.reinquiry_mail import QUESTIONS, draft_reinquiry, writer
+from .tools.rfq_mail import DraftFailed
 
 logger = logging.getLogger(__name__)
 PATH = "/agent/v1/runs"
@@ -38,7 +43,7 @@ FIELDS = {
     "REINQUIRY_DRAFT": {
         "draftId": UUID,
         "rfqVendorId": UUID,
-        "missingFields": Annotated[list[str], Field(min_length=1)],
+        "missingFields": Annotated[list[Literal[*QUESTIONS]], Field(min_length=1)],
     },
     "NOTICE_DRAFT": {"draftIds": Ids, "rfqVendorIds": Ids, "reason": str},
     "QUOTE_COMPARE": {"quoteId": UUID},
@@ -77,9 +82,31 @@ async def compare_quotes(run: RunRequest, tools: ToolClient, caller: dict[str, s
     await tools.call("POST", path, **caller, payload={})
 
 
+@lru_cache
+def reinquiry_writer() -> ExecutionHarness:
+    return writer(local_anthropic_model())
+
+
+async def write_reinquiry(run: RunRequest, tools: ToolClient, caller: dict[str, str]) -> None:
+    scope = RunContext(
+        task_run_id=caller["run_id"],
+        trace_id=current_trace.get(),
+        agent_id=caller["agent_id"],
+        stage=caller["stage"],
+        purchase_request_id=caller["pr_id"],
+        purchase_request_line_id=caller["line_id"],
+    )
+    asked = INPUTS[run.task].model_validate(run.input)
+    vendor_id = str(asked.rfqVendorId)
+    await draft_reinquiry(reinquiry_writer(), tools, scope, vendor_id, asked.missingFields)
+
+
 # Task name -> the X-Agent-Id and X-Stage the API spec sets for it, and the work.
 # Others are refused with 422.
-WORK = {"QUOTE_COMPARE": ("quotation", "COMPARE", compare_quotes)}
+WORK = {
+    "QUOTE_COMPARE": ("quotation", "COMPARE", compare_quotes),
+    "REINQUIRY_DRAFT": ("quotation", "REPLY", write_reinquiry),
+}
 
 
 class Runs:
@@ -117,6 +144,8 @@ class Runs:
             pass  # Only close() cancels, and only during the work. The report must still go out.
         except ToolError as exc:
             reason = exc.code or f"HTTP_{exc.status}"
+        except DraftFailed as exc:
+            status, reason = exc.status, str(exc)
         except Exception as exc:
             reason = type(exc).__name__
         finally:
