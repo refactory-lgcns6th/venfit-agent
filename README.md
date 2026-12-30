@@ -151,6 +151,8 @@ docling-tools models download layout tableformer easyocr --easyocr-lang ko --eas
 docker build -f Dockerfile.converter -t venfit-pdf-converter .
 ```
 
+배포할 이미지는 Jenkins가 [Jenkinsfile.converter](Jenkinsfile.converter)로 만듭니다. 에이전트 이미지의 [Jenkinsfile](Jenkinsfile)과 단계가 같으므로 한쪽을 고치면 다른 쪽도 봅니다.
+
 ## 어디서 시작할까
 
 | 하려는 일 | 읽을 문서 |
