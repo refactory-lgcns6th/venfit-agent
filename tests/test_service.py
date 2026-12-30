@@ -11,11 +11,15 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessage
 from pydantic import BaseModel
 
-from venfit_agent import service
+from venfit_agent import chat, service
 from venfit_agent.main import app as product
+from venfit_agent.roles import AGENTS
 from venfit_agent.service import install_errors, verify_caller
+
+from .fakes.chat import FixedChatModel
 
 BACKEND = "system:serviceaccount:venfit-app:backend"
 KEY = rsa.generate_private_key(65537, 2048)
@@ -238,15 +242,63 @@ def test_token_never_leaks(issuer, caplog, capsys, status):
         assert secret not in seen
 
 
-def test_r01_checks_the_caller_first_and_stays_closed_without_run_lookup(issuer):
-    def post(token=None, body=TURN):
+@pytest.fixture
+def ask(issuer):
+    """제품 앱에 채팅을 보낸다. 모델 설정은 검사마다 새로 읽는다."""
+
+    def post(token=None, **patch):
         headers = {"Authorization": f"Bearer {token}"} if token else {}
         with TestClient(product) as client:
-            return client.post("/agent/v1/chat", json=body, headers=headers)
+            return client.post("/agent/v1/chat", json=TURN | patch, headers=headers)
 
-    assert refused(post(body={}), 401)
-    assert refused(post(issuer.token(exp=1)), 401)
-    assert post(issuer.token(), {}).status_code == 422
-    verified = post(issuer.token())
-    assert refused(verified, 503)
-    assert verified.json()["error"]["message"] == "실행 권한을 확인할 수 없습니다."
+    chat._requester.cache_clear()
+    yield post
+    chat._requester.cache_clear()
+
+
+def test_r01_checks_the_caller_first(issuer, ask, monkeypatch):
+    monkeypatch.setattr(chat, "local_anthropic_model", lambda: pytest.fail("모델을 만들면 안 됨"))
+    assert refused(ask(taskRunId=""), 401)
+    assert refused(ask(issuer.token(exp=1), channel="REQUESTER"), 401)
+    assert ask(issuer.token(), taskRunId="").status_code == 422
+    buyer = ask(issuer.token())
+    assert refused(buyer, 503)
+    assert buyer.json()["error"]["message"] == "구매 담당자 채팅은 아직 지원하지 않습니다."
+
+
+def test_r01_without_model_settings_is_503(issuer, ask, monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "bedrock")
+    response = ask(issuer.token(), channel="REQUESTER")
+    assert refused(response, 503)
+    assert response.json()["error"]["message"] == "모델 설정을 확인할 수 없습니다."
+
+
+def test_r01_answers_a_verified_requester(issuer, ask, monkeypatch):
+    scopes = []
+    run = chat.run_turn
+
+    def spy(graph, scope, *args, **kwargs):
+        scopes.append(scope)
+        return run(graph, scope, *args, **kwargs)
+
+    def reply(messages):
+        if messages[0].text.startswith(AGENTS["requester"].name):
+            return AIMessage("무엇을 도와드릴까요?")
+        return AIMessage(json.dumps({"intents": ["GENERAL"]}))
+
+    monkeypatch.setattr(chat, "run_turn", spy)
+    monkeypatch.setattr(chat, "local_anthropic_model", lambda: FixedChatModel(reply=reply))
+    draft = {"purchaseRequestId": "draft-01", "draftVersionNo": 1}
+    response = ask(issuer.token(), channel="REQUESTER", text="안녕", **draft)
+    assert response.status_code == 200 and "무엇을 도와드릴까요?" in response.text
+    [scope] = scopes
+    assert scope.model_dump(exclude_none=True) == {
+        "task_run_id": "run-03",
+        "trace_id": response.headers["x-trace-id"],
+        "agent_id": "requester",
+        "stage": "CHAT",
+        "channel": "REQUESTER",
+        "conversation_id": "conversation-01",
+        "turn_id": "turn-02",
+        "purchase_request_id": "draft-01",
+    }

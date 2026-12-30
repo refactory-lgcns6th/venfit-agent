@@ -65,11 +65,31 @@ async function render(lab) {
   return renderToStaticMarkup(createElement(module.SessionLab, { session, progress: [], busy: false, buyer: true, error: '' }))
 }
 
+// 표의 행마다 하위 호출 여부와 열별 글자
+const rows = html => [...html.matchAll(/<tr( class="sub")?>(.*?)<\/tr>/g)].slice(1)
+  .map(([, sub, row]) => [!!sub, ...[...row.matchAll(/<t[hd][^>]*>(.*?)<\/t[hd]>/g)].map(m => m[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())])
+
+test('span을 실행 순서대로 한 행씩 표시하고 하위 호출을 구분한다', async () => {
+  const second = { ...run.steps[0], label: '견적 에이전트', status: 'OK', span_id: '04', error_code: null }
+  const child = { ...run.calls[0], span_id: '05', parent_id: '04', input_tokens: null, output_tokens: null }
+  const orphan = { ...run.calls[1], status: 'BLOCKED', span_id: '06', parent_id: null, http_status: null, error_code: 'TOOL_NOT_ALLOWED' }
+  const html = await render({ ...run, steps: [...run.steps, second], calls: [...run.calls, child, orphan] })
+  assert.deepEqual(rows(html).map(r => r.slice(0, 5)), [
+    [false, '구매 담당자 오케스트레이터', 'ERROR TOOL_ERROR', '9ms', '–'],
+    [true, '하위 호출 모델 fixed', 'OK', '4ms', '7 / 3'],
+    [true, '하위 호출 T-06 오늘 할 일 조회', 'ERROR HTTP 503 POLICY_UNAVAILABLE', '5ms', '–'],
+    [false, '견적 에이전트', 'OK', '9ms', '–'],
+    [true, '하위 호출 모델 fixed', 'OK', '4ms', '미집계'],
+    [false, 'T-06 오늘 할 일 조회', 'BLOCKED TOOL_NOT_ALLOWED', '5ms', '–'],
+  ])
+  assert.deepEqual(rows(html).map(r => r[5].split(' ')[0]), ['01', '02', '03', '04', '05', '06'])
+})
+
 test('실행과 호출은 전송에 성공했을 때만 해당 Phoenix 화면으로 연결한다', async () => {
   const html = await render(run)
   const links = [...html.matchAll(/href="([^"]+)"/g)].map(m => m[1].replace('http://127.0.0.1:6006/redirects/', ''))
   assert.deepEqual(links, ['traces/' + run.traceId, 'spans/01', 'spans/02', 'spans/03'])
-  for (const text of ['의도 BRIEFING · 허용된 도구 T-06', 'fixed · 토큰 7 / 3', 'HTTP 503 · POLICY_UNAVAILABLE', '5ms']) assert.ok(html.includes(text), text)
+  for (const text of ['의도 BRIEFING · 허용된 도구 T-06', 'HTTP 503 POLICY_UNAVAILABLE', '5ms']) assert.ok(html.includes(text), text)
   assert.ok(!html.includes('$') && !html.includes('비용'))
 
   for (const [phoenix, label] of [['missing', '추적 누락'], ['disabled', '사용 안 함']]) {
@@ -81,7 +101,7 @@ test('실행과 호출은 전송에 성공했을 때만 해당 Phoenix 화면으
 test('유료 모델은 실행과 호출의 비용을 표시한다', async () => {
   const [model, tool] = run.calls
   const html = await render({ ...run, mode: 'anthropic', costUsd: 0.0002, calls: [{ ...model, model_id: 'claude-test', cost_usd: 0.0002 }, tool] })
-  assert.ok(html.includes('비용 $0.000200') && html.includes('claude-test · 토큰 7 / 3 · $0.000200'))
+  assert.ok(html.includes('비용 $0.000200') && rows(html)[1][1] === '하위 호출 모델 claude-test $0.000200')
   assert.ok((await render({ ...run, mode: 'anthropic' })).includes('비용 미집계'))
 })
 
@@ -89,7 +109,9 @@ test('새 필드가 없는 예전 실행 기록도 표시한다', async () => {
   const { steps, intent, allowedTools, ...old } = run
   const calls = [{ agent_id: 'buyer', name: 'T-06', status: 'OK', input_tokens: null, output_tokens: null }]
   const html = await render({ ...old, calls })
-  assert.ok(html.includes('buyer · T-06') && html.includes('traces/' + run.traceId))
+  assert.deepEqual(rows(html), [[false, 'buyer · T-06', 'OK', '–', '–', '–']])
+  assert.ok(html.includes('traces/' + run.traceId))
+  assert.ok(!(await render({ ...old, calls: [] })).includes('<table'))
   assert.ok(!html.includes('undefined') && !html.includes('spans/') && !html.includes('의도'))
 })
 
@@ -111,9 +133,16 @@ test('사전 동의 설정이 true일 때만 Anthropic 확인창을 생략한다
   globalThis.confirm = prompt
   t.after(() => { delete globalThis.confirm })
   for (const value of ['true', 'false', '1']) {
-    const { module } = await runnerImport(`${import.meta.dirname}/src/app/api.ts`, {
+    const options = {
       define: { 'import.meta.env.VITE_ANTHROPIC_PREAPPROVED': JSON.stringify(value) },
-    })
+    }
+    const { module } = await runnerImport(`${import.meta.dirname}/src/app/api.ts`, options)
+    const { module: lab } = await runnerImport(`${import.meta.dirname}/src/app/Lab.tsx`, options)
+    const renderModel = mode => renderToStaticMarkup(createElement(lab.ModelSelect, { lab: { mode } }))
+    assert.ok(renderModel('mock').includes('모의 응답'))
+    assert.ok(renderModel('anthropic').includes('Anthropic · 유료'))
+    assert.equal(renderModel('anthropic').includes('합성 데이터만'), value !== 'true')
+    assert.equal(module.anthropicNote.includes('합성 데이터만'), value !== 'true')
     prompt.mock.resetCalls()
     assert.deepEqual(module.confirmTurn('연습', 'mock'), { text: '연습', mode: 'mock' })
     for (const text of ['질문', '후속 질문']) {

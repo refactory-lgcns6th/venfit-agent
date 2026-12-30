@@ -55,7 +55,7 @@ python scripts/local.py eval --case r01 --case history --repeat 3 --offline
 
 첫 명령은 14건을 두 번 실행한다. 모의 모델 기준 28건 모두 규칙 통과, 유료 호출 0건이면 된다. Phoenix의 Datasets에서 같은 데이터 버전의 실험을 비교한다. 두 번째 명령은 외부 모델과 Phoenix를 사용하지 않는다. [입력 사례](../tests/fixtures/experiment_cases.json) 중 r로 시작하는 8건은 기존 합성 PoC 대화 입력을 현재 품목과 조회 범위에 맞춘 것이다. 나머지는 무결과, 권한 철회, 기록과 근거 조회 등의 회귀 사례다.
 
-[규칙 검사](../tests/experiments.py)는 도구 종류와 횟수, 차단 여부, 결과의 필수 사실을 확인한다. 발송 차단과 권한 철회는 의도한 실패가 재현돼야 통과한다. 키워드로 도구 후보를 제한하므로 이 점수로 모델의 의도 분류 정확도를 추정할 수 없다. 요청자 의도 분류는 `python scripts/local.py intents`로 따로 채점한다. [정답을 붙인 문장](../tests/fixtures/requester_intents.json)의 맞은 개수와 틀린 문장을 출력한다. 기본값은 명령 확인용 모의 모델이고 `--real`을 붙이면 유료 모델로 채점한다. 정식 평가용 입력과 `ground_truth/`는 이 명령에서 읽지 않는다. 준비된 응답을 확인한 뒤 아래와 같이 실제 보고서 경로와 사유로 사람 검토를 추가한다.
+[규칙 검사](../tests/experiments.py)는 도구 종류와 횟수, 차단 여부, 결과의 필수 사실을 확인한다. 발송 차단과 권한 철회는 의도한 실패가 재현돼야 통과한다. 키워드로 도구 후보를 제한하므로 이 점수로 모델의 의도 분류 정확도를 추정할 수 없다. 요청자 의도 분류는 `python scripts/local.py intents`로 따로 채점한다. [정답을 붙인 문장](../tests/fixtures/requester_intents.json)의 맞은 개수와 틀린 문장을 출력한다. 기본값은 명령 확인용 모의 모델이고 `--real`을 붙이면 유료 모델로 채점한다. 부품과 용역 나누기는 `python scripts/local.py scopes`로 채점한다. [제미나이가 만든 문장과 정답](../tests/fixtures/requester_scopes.json)에 비춰 맞음, 확인 요청(다시 묻거나, 동의를 받으며 수량을 비움), 틀림으로 나눈다. 여기서 모의 모델은 정답대로 나누므로 점수는 코드의 한계만 보여 준다. 정식 평가용 입력과 `ground_truth/`는 이 명령에서 읽지 않는다. 준비된 응답을 확인한 뒤 아래와 같이 실제 보고서 경로와 사유로 사람 검토를 추가한다.
 
 ```sh
 python scripts/local.py review evals/reports/run-EXAMPLE.json r01 1 pm pass "회신 1건과 승인 목록 조회 실패를 구분함"
@@ -75,7 +75,7 @@ python scripts/local.py review evals/reports/run-EXAMPLE.json r01 1 pm pass "회
 | `VENFIT_INPUT_USD_PER_M` | 선택한 모델의 입력 100만 토큰당 달러 단가 |
 | `VENFIT_OUTPUT_USD_PER_M` | 선택한 모델의 출력 100만 토큰당 달러 단가 |
 
-개인 데모에서 Anthropic 전송에 미리 동의하려면 `tests/chat_ui/.env.local`에 `VITE_ANTHROPIC_PREAPPROVED=true`를 넣고 `npm run build --prefix tests/chat_ui`를 실행한 뒤 새로고침한다. 이 빌드로 접속한 모든 사용자가 Anthropic을 선택한 뒤 질문을 보내면 이전 대화도 확인창 없이 함께 전송된다. 견적요청 메일을 작성할 때는 품목명과 업체 이름이 확인창 없이 전송된다. 기본 모델과 비용 한도는 그대로다. 확인창을 복원하려면 이 설정을 지우고 다시 빌드한 뒤 새로고침한다. `VITE_` 값은 브라우저에 공개되므로 API 키는 저장소 루트의 `.env`에만 둔다.
+개인 데모에서 Anthropic 전송에 미리 동의하려면 `tests/chat_ui/.env.local`에 `VITE_ANTHROPIC_PREAPPROVED=true`를 넣고 `npm run build --prefix tests/chat_ui`를 실행한 뒤 새로고침한다. 이 빌드로 접속한 모든 사용자가 Anthropic을 선택하면 입력창과 실험실에는 모델명과 유료 표시만 남는다. 질문과 이전 대화는 확인창 없이 함께 전송된다. 견적요청 메일을 작성할 때는 품목명과 업체 이름이 확인창 없이 전송된다. 기본 모델과 비용 한도는 그대로다. 경고와 확인창을 복원하려면 이 설정을 지우고 다시 빌드한 뒤 새로고침한다. `VITE_` 값은 브라우저에 공개되므로 API 키는 저장소 루트의 `.env`에만 둔다.
 
 - `python scripts/local.py eval --case r01 --real`은 선택한 사례만 실모델로 실행한다. `--prompt`에 UTF-8 파일 경로를 주면 시스템 지시문을 바꿔 비교한다. `--judge`를 추가하면 답변 명확성을 AI가 유료로 채점한다. `--judge`만 사용하면 응답 모델은 모의 모델이다.
 - 모의 업무 한도는 구매요청당 100회, 100만 토큰, 10달러, 누적 응답 시간 600초다. 매 모델 호출 전 T-24로 조회하고 T-33으로 예상 비용을 예약한 뒤 실사용량으로 정산한다. 확인하지 못한 비용은 null로 두고 예약액을 유지한다.

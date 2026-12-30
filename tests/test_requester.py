@@ -9,12 +9,13 @@ import pytest
 from langchain.tools import tool
 from langchain_core.messages import AIMessage
 
+from venfit_agent.consent import EVENT, splitter
 from venfit_agent.harness import ExecutionHarness, RunResult
 from venfit_agent.harness.middleware import MAX_TOOL_CALLS
 from venfit_agent.harness.state import ToolArtifact
 from venfit_agent.intent import Intent
 from venfit_agent.orchestration import AgentGraph
-from venfit_agent.requester import ROUTES, _split_targets, run_intent, run_turn
+from venfit_agent.requester import NOT_SAVED, ROUTES, SHARES, _split_targets, run_intent, run_turn
 from venfit_agent.roles import AGENTS
 
 from .fakes.backend import FakePermissions, grant_test_tools
@@ -25,6 +26,13 @@ from .test_orchestration import context
 
 LOOKUP = AIMessage(content="", tool_calls=[{"name": "T-23", "args": {}, "id": "lookup-1"}])
 SCOPE = context("requester", None)
+
+
+def collect(results):
+    async def drain():
+        return [result async for result in results]
+
+    return asyncio.run(drain())
 
 
 def run(intent, reply, lookup=grant_test_tools):
@@ -532,7 +540,9 @@ def test_work_records_open_once_the_line_is_known(tmp_path):
     assert (result.status, result.reason) == ("STOPPED", "TOOL_NOT_ALLOWED")
 
 
-def turn(intents, reply=None, has_draft=False, lookup=grant_test_tools):
+def turn(
+    intents, reply=None, has_draft=False, lookup=grant_test_tools, *, text="합성 문장", split=None
+):
     """섞인 말을 실행한다. 결과와, 모델 호출마다 받은 (역할, 지시문, 문장)을 돌려준다."""
     seen = []
 
@@ -552,8 +562,20 @@ def turn(intents, reply=None, has_draft=False, lookup=grant_test_tools):
     harness = ExecutionHarness(
         FixedChatModel(reply=record), [conversations], lookup_permissions=lookup
     )
-    results = asyncio.run(
-        run_turn(AgentGraph(harness), SCOPE, "합성 문장", intents, has_draft=has_draft)
+
+    def divide(messages):
+        assert messages[1].text == text
+        return split if isinstance(split, AIMessage) else AIMessage(json.dumps(split))
+
+    results = collect(
+        run_turn(
+            AgentGraph(harness),
+            SCOPE,
+            text,
+            intents,
+            has_draft=has_draft,
+            splitter=splitter(FixedChatModel(reply=divide)),
+        )
     )
     return results, seen
 
@@ -596,6 +618,29 @@ def test_intents_on_the_same_route_run_once(intents, path):
     assert [r.path for r in results] == [path] and len(seen) == 1
 
 
+def test_finished_part_is_returned_before_the_next_one_starts():
+    seen = []
+    harness = ExecutionHarness(
+        FixedChatModel(reply=lambda m: seen.append(m) or AIMessage("답변")),
+        lookup_permissions=grant_test_tools,
+    )
+
+    async def first():
+        results = run_turn(
+            AgentGraph(harness),
+            SCOPE,
+            "합성 문장",
+            ["GENERAL", "NEW_REQUEST"],
+            has_draft=False,
+            splitter=harness,
+        )
+        result = await anext(results)
+        await results.aclose()
+        return result
+
+    assert asyncio.run(first()).path == ("requester",) and len(seen) == 1
+
+
 def test_one_failed_part_does_not_drop_the_others():
     async def revoked(_):
         return None
@@ -608,7 +653,10 @@ def test_one_failed_part_does_not_drop_the_others():
 
     # 조회하지 않은 상태 답변은 버리지만, 뒤의 요청 접수는 이어서 처리한다.
     results, _ = turn(["STATUS", "NEW_REQUEST"], lambda _: AIMessage(content="답변"))
-    assert [(r.reason, r.answer) for r in results] == [("LOOKUP_REQUIRED", None), (None, "답변")]
+    assert [(r.reason, r.answer) for r in results] == [
+        ("LOOKUP_REQUIRED", None),
+        (None, f"답변\n\n{NOT_SAVED}"),
+    ]
 
 
 def test_finished_status_answer_stays_when_permission_is_lost_later():
@@ -620,18 +668,293 @@ def test_finished_status_answer_stays_when_permission_is_lost_later():
     assert AGENTS["intake"].name not in [role for role, _, _ in seen]
 
 
+MIXED = "M8  볼트 1,000개랑 장갑 사고 설비 점검도 해 줘. 볼트는 다음 주까지"
+BOLT = {
+    "quotes": ["M8 볼트 1,000개", "다음 주까지"],
+    "itemName": "볼트",
+    "requestedQty": "1,000",
+    "requestedUom": "개",
+}
+
+
+def divided(lines=(BOLT,), excluded=("설비 점검",), registered=()):
+    return {"lines": lines, "excluded": excluded, "registeredChanges": registered}
+
+
 @pytest.mark.parametrize(
-    ("purchase", "has_draft"),
-    [("NEW_REQUEST", False), ("NEW_REQUEST", True), ("DRAFT_UPDATE", True)],
+    ("intents", "has_draft"),
+    [(["NEW_REQUEST"], False), (["NEW_REQUEST"], True), (["NEW_REQUEST", "DRAFT_UPDATE"], False)],
 )
-def test_goods_mixed_with_out_of_scope_work_wait_for_consent(purchase, has_draft):
-    results, seen = turn([purchase, "OUT_OF_SCOPE"], has_draft=has_draft)
+def test_goods_mixed_with_services_wait_for_consent(intents, has_draft):
+    gloves = {"quotes": ["장갑"], "itemName": "장갑", "requestedQty": None, "requestedUom": None}
+    split = divided([BOLT, gloves])
+    results, seen = turn([*intents, "OUT_OF_SCOPE"], has_draft=has_draft, text=MIXED, split=split)
     assert [(r.status, r.reason) for r in results] == [
         ("DONE", None),
         ("DONE", "SCOPE_CONSENT_REQUIRED"),
     ]
-    assert "아직 처리하지 않았습니다" in results[1].answer
+    # 동의하기 전에는 요청 접수를 부르지 않는다.
     assert [role for role, _, _ in seen] == [AGENTS["requester"].name]
+    [event] = results[1].artifacts
+    raw = "M8 볼트 1,000개 다음 주까지"
+    assert (event.tool_id, event.data) == (
+        EVENT,
+        {
+            "includedLines": [
+                {
+                    "rawText": raw,
+                    "itemName": "볼트",
+                    "requestedQty": "1000",
+                    "requestedUom": "개",
+                },
+                {
+                    "rawText": "장갑",
+                    "itemName": "장갑",
+                    "requestedQty": None,
+                    "requestedUom": None,
+                },
+            ],
+            "excludedServices": ["설비 점검"],
+        },
+    )
+    assert results[1].answer.splitlines()[:-1] == [
+        "접수할 품목",
+        f"- 볼트 1000개 (말씀하신 내용: {raw})",
+        "- 장갑 수량 확인 필요 (말씀하신 내용: 장갑)",
+        "접수하지 않는 일",
+        "- 설비 점검",
+    ]
+    assert [call.name for call in results[1].calls] == ["model"]
+
+
+def goods(*quotes, item="볼트", qty=None, uom=None):
+    return {"quotes": quotes, "itemName": item, "requestedQty": qty, "requestedUom": uom}
+
+
+@pytest.mark.parametrize(
+    ("said", "qty", "uom", "expected"),
+    [
+        ("볼트 2.5kg", "2.5", "kg", ("2.5", "kg")),
+        ("볼트 두 개", "2", "개", ("2", "개")),
+        ("M8 볼트 열개", "10", "개", ("10", "개")),
+        ("볼트 두 개", "3", "개", (None, "개")),
+        ("볼트 열두 개", "2", "개", (None, "개")),
+        ("볼트 열 두 개", "2", "개", (None, "개")),
+        ("10mm 호스 5m", "5", "m", ("5", "m")),
+        ("10mm 호스 5m", "10", "m", (None, "m")),
+        ("10개입 볼트 2박스", "10", "개", (None, "개")),
+        ("10개들이 볼트 2박스", "10", "개", (None, "개")),
+        ("3개월 쓸 볼트 10개", "3", "개", (None, "개")),
+        ("볼트 10개", "500", "개", (None, "개")),
+        ("볼트 5~10개", "10", "개", (None, "개")),
+        ("볼트 5-10개", "10", "개", (None, "개")),
+        ("볼트 5개 ~ 10개", "5", "개", (None, "개")),
+        ("볼트 두~세 개", "3", "개", (None, "개")),
+        ("볼트 두 개~세 개", "2", "개", (None, "개")),
+        ("볼트 10개쯤", "10", "개", (None, "개")),
+        ("볼트 10개 정도", "10", "개", (None, "개")),
+        ("볼트 약 10개", "10", "개", (None, "개")),
+        ("볼트 약10개", "10", "개", (None, "개")),
+        ("약 10개 볼트", "10", "개", (None, "개")),
+        ("볼트 대략 두 개", "2", "개", (None, "개")),
+        ("볼트 대략10개", "10", "개", (None, "개")),
+        ("볼트 한 10개", "10", "개", (None, "개")),
+        ("볼트 한10개", "10", "개", (None, "개")),
+        ("볼트 대충 10개", "10", "개", (None, "개")),
+        ("볼트 얼추 10개", "10", "개", (None, "개")),
+        ("볼트 10개가량", "10", "개", (None, "개")),
+        ("볼트 10개 내외", "10", "개", (None, "개")),
+        ("볼트 10개 안팎", "10", "개", (None, "개")),
+        ("볼트 10개 남짓", "10", "개", (None, "개")),
+        ("볼트 10개 전후", "10", "개", (None, "개")),
+        ("볼트 백열 두 개", "2", "개", (None, "개")),
+        ("볼트(약 10개)", "10", "개", (None, "개")),
+        ("볼트/한 10개", "10", "개", (None, "개")),
+        ("볼트(두 세 개)", "3", "개", (None, "개")),
+        ("볼트(10개)", "10", "개", ("10", "개")),
+        ("볼트 2,3개", "2,3", "개", (None, "개")),
+        ("볼트 2, 3개", "3", "개", (None, "개")),
+        ("볼트 10,20개", "20", "개", (None, "개")),
+        ("볼트 6205, 3개", "3", "개", ("3", "개")),
+        ("볼트 M8, 3개", "3", "개", ("3", "개")),
+        ("볼트 1/2, 10개", "10", "개", ("10", "개")),
+        ("볼트 M8×20, 30개", "30", "개", ("30", "개")),
+        ("볼트 M8 x 20, 30개", "30", "개", ("30", "개")),
+        ("볼트 M8*20,10개", "10", "개", ("10", "개")),
+        ("볼트 #20, 30개", "30", "개", ("30", "개")),
+        ("볼트 길이 50, 10개", "10", "개", ("10", "개")),
+        ("볼트 길이 10, 200개", "200", "개", ("200", "개")),
+        ("볼트 20,10개", "2010", "개", (None, "개")),
+        ("볼트 1,2,3개", "3", "개", (None, "개")),
+        ("볼트(2, 3개)", "3", "개", (None, "개")),
+        ("볼트 두 세 개", "3", "개", (None, "개")),
+        ("볼트 스물 두 개", "2", "개", (None, "개")),
+        ("볼트 시약 10개", "10", "개", ("10", "개")),
+        ("볼트 필요한 10개", "10", "개", ("10", "개")),
+        ("볼트 0개", "0", "개", (None, "개")),
+        ("볼트 1.2345kg", "2345", "kg", (None, "kg")),
+        ("M8 볼트", "8", None, (None, None)),
+        ("볼트 10", "10", None, (None, None)),
+        ("볼트", "500", "박스", (None, None)),
+        ("볼트 10개", "열 개쯤", "개", (None, "개")),
+    ],
+)
+def test_quantity_is_kept_only_when_the_requester_said_it(said, qty, uom, expected):
+    split = divided([goods(said, item="호스" if "호스" in said else "볼트", qty=qty, uom=uom)])
+    text = f"{said} 사고 설비 점검도 해 줘"
+    results, _ = turn(["NEW_REQUEST", "OUT_OF_SCOPE"], text=text, split=split)
+    [line] = results[1].artifacts[0].data["includedLines"]
+    assert (line["requestedQty"], line["requestedUom"]) == expected
+    assert ("수량 확인 필요" in results[1].answer) == (expected[0] is None)
+
+
+@pytest.mark.parametrize(
+    ("text", "quotes", "uom"),
+    [
+        ("필요한 건 볼트 10개입니다. 설비 점검도 부탁드립니다", ["볼트 10개"], "개"),
+        ("볼트 10박스입니다. 설비 점검도 부탁드립니다", ["볼트 10박스"], "박스"),
+        ("볼트-10개, 설비 점검", ["볼트", "10개"], "개"),
+        ("볼트 10개~ 설비 점검도요~", ["볼트 10개"], "개"),
+    ],
+)
+def test_text_around_the_quantity_does_not_block_consent(text, quotes, uom):
+    split = divided([goods(*quotes, qty="10", uom=uom)])
+    results, _ = turn(["NEW_REQUEST", "OUT_OF_SCOPE"], text=text, split=split)
+    assert results[1].reason == "SCOPE_CONSENT_REQUIRED"
+    assert results[1].artifacts[0].data["includedLines"][0]["requestedQty"] == "10"
+
+
+def test_quantity_said_only_for_the_service_does_not_support_a_cut_quote():
+    split = divided([goods("볼트", "두 개", qty="2", uom="개")], ["설비 두 개 점검"])
+    text = "볼트 열두 개 사고 설비 두 개 점검해 줘"
+    results, _ = turn(["NEW_REQUEST", "OUT_OF_SCOPE"], text=text, split=split)
+    assert results[1].reason == "SCOPE_RESTATE_REQUIRED"
+
+
+@pytest.mark.parametrize(
+    ("said", "cut", "qty", "uom"),
+    [
+        ("볼트 열두 개", "두 개", "2", "개"),
+        ("3개월 쓸 볼트 10개", "3개", "3", "개"),
+        ("10개입 볼트 2박스", "10개", "10", "개"),
+        ("10mm 볼트 5m", "10m", "10", "m"),
+        ("볼트 5~10개", "10개", "10", "개"),
+        ("볼트(약 10개)", "10개", "10", "개"),
+        ("볼트(두 세 개)", "세 개", "3", "개"),
+        ("볼트 2, 3개", "3개", "3", "개"),
+        ("볼트 10개쯤", "10개", "10", "개"),
+    ],
+)
+def test_quantity_cut_out_of_a_longer_phrase_is_asked_again(said, cut, qty, uom):
+    split = divided([goods("볼트", cut, qty=qty, uom=uom)])
+    text = f"{said} 사고 설비 점검도 해 줘"
+    results, _ = turn(["NEW_REQUEST", "OUT_OF_SCOPE"], text=text, split=split)
+    assert (results[1].reason, results[1].artifacts) == ("SCOPE_RESTATE_REQUIRED", ())
+
+
+@pytest.mark.parametrize(
+    ("text", "quotes", "item", "excluded"),
+    [
+        ("필터 사고 필터 교체도 해 줘", ["필터"], "필터", "필터  교체"),
+        ("모터 10개 사고 모터 설치도 해 줘", ["모터", "10개"], "모터", "모터 설치"),
+        ("내일까지 볼트 사고 내일까지 점검해 줘", ["볼트", "내일까지"], "볼트", "내일까지 점검"),
+    ],
+)
+def test_word_said_for_both_goods_and_service_does_not_block_consent(text, quotes, item, excluded):
+    split = divided([goods(*quotes, item=item)], [excluded])
+    results, _ = turn(["NEW_REQUEST", "OUT_OF_SCOPE"], text=text, split=split)
+    assert results[1].reason == "SCOPE_CONSENT_REQUIRED"
+    data = results[1].artifacts[0].data
+    assert data["includedLines"][0]["rawText"] == " ".join(quotes)
+    assert data["excludedServices"] == [" ".join(excluded.split())]
+
+
+@pytest.mark.parametrize(
+    "split",
+    [
+        divided(excluded=["설비 수리"]),
+        divided([{**BOLT, "quotes": ["M10 볼트"]}]),
+        divided([{**BOLT, "quotes": ["M8 볼트", " "]}]),
+        divided([goods()]),
+        divided([goods("장갑", item=" ")]),
+        divided([goods("장갑", item="서보 모터")]),
+        divided([goods("M8 볼트 1", qty="1")]),
+        divided([goods("000개", item="개")]),
+        divided(registered=["PR-0001 수량 변경"]),
+        divided([goods("장갑 사고 설비 점검도", item="장갑")]),
+        divided([goods("장갑 사고 설비", item="장갑")]),
+        divided([goods("장갑", item="장갑")], ["장갑 사고 설비 점검"]),
+        divided([], [], [" "]),
+        divided(excluded=[]),
+        divided(lines=[]),
+        divided([], [], ["볼트는 다음 주까지"]),
+        {"lines": "형식이 다른 답"},
+    ],
+    ids=[
+        "하지 않은 용역",
+        "바꾼 규격",
+        "빈 인용",
+        "인용 없음",
+        "빈 품목명",
+        "하지 않은 품목명",
+        "뒤가 잘린 수량",
+        "앞이 잘린 수량",
+        "하지 않은 수정",
+        "품목에 든 용역",
+        "일부만 겹친 용역",
+        "용역에 든 품목",
+        "빈 수정",
+        "뺄 일 없음",
+        "품목 없음",
+        "품목 없이 수정만",
+        "형식 오류",
+    ],
+)
+def test_untrusted_split_asks_the_requester_to_restate(split):
+    results, seen = turn(["NEW_REQUEST", "OUT_OF_SCOPE"], text=MIXED, split=split)
+    assert (results[1].status, results[1].reason) == ("DONE", "SCOPE_RESTATE_REQUIRED")
+    assert "아직 처리하지 않았습니다" in results[1].answer and results[1].artifacts == ()
+    assert [role for role, _, _ in seen] == [AGENTS["requester"].name]
+
+
+@pytest.mark.parametrize("intents", [["DRAFT_UPDATE"], ["NEW_REQUEST", "DRAFT_UPDATE"]])
+def test_consent_is_not_offered_while_changing_an_existing_draft(intents):
+    results, seen = turn([*intents, "OUT_OF_SCOPE"], has_draft=True, text=MIXED, split=divided())
+    assert [r.reason for r in results] == [None, "SCOPE_RESTATE_REQUIRED"] and len(seen) == 1
+
+
+@pytest.mark.parametrize("intent", ["NEW_REQUEST", "DRAFT_UPDATE"])
+def test_change_to_a_registered_request_does_not_block_intake(intent):
+    lines = [goods("볼트 10개")] if intent == "NEW_REQUEST" else []
+    split = divided(lines, [], ["PR-0001 수량 바꿔"])
+    text = "볼트 10개 사고 PR-0001 수량 바꿔 줘"
+    results, seen = turn([intent, "OUT_OF_SCOPE"], has_draft=True, text=text, split=split)
+    assert [(r.reason, r.path) for r in results] == [
+        (None, ("requester",)),
+        (None, ("requester", "intake")),
+    ]
+    assert SHARES[intent] in seen[1][1] and SHARES["OUT_OF_SCOPE"] not in seen[1][1]
+    # 나누는 데 쓴 모델 호출도 비용에 잡히도록 남긴다.
+    assert [call.agent_id for call in results[1].calls] == ["requester", "intake"]
+
+
+def test_failed_split_does_not_reach_intake():
+    def fail(_):
+        raise ValueError("synthetic prompt text")
+
+    model = FixedChatModel(reply=lambda _: AIMessage("답변"))
+    harness = ExecutionHarness(model, lookup_permissions=grant_test_tools)
+    results = collect(
+        run_turn(
+            AgentGraph(harness),
+            SCOPE,
+            MIXED,
+            ["NEW_REQUEST", "OUT_OF_SCOPE"],
+            has_draft=False,
+            splitter=splitter(FixedChatModel(reply=fail)),
+        )
+    )
+    assert [(r.status, r.reason) for r in results] == [("DONE", None), ("FAILED", "MODEL_ERROR")]
 
 
 @pytest.mark.parametrize("other", ["GENERAL", "OUT_OF_SCOPE"])
@@ -674,7 +997,14 @@ def test_several_requests_in_a_mixed_message_stay_separate(tmp_path):
         api.requester_tools(),
         lookup_permissions=FakePermissions(scope),
     )
-    results = asyncio.run(
-        run_turn(AgentGraph(harness), scope, "합성 문장", ["STATUS", "GENERAL"], has_draft=False)
+    results = collect(
+        run_turn(
+            AgentGraph(harness),
+            scope,
+            "합성 문장",
+            ["STATUS", "GENERAL"],
+            has_draft=False,
+            splitter=splitter(FixedChatModel(reply=lambda _: pytest.fail("나눌 말이 없음"))),
+        )
     )
     assert [r.answer for r in results] == ["답변", "[PR-0003]\n답변", "[PR-0001]\n답변"]

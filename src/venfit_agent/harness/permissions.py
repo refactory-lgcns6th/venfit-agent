@@ -27,6 +27,12 @@ class ToolGrant(BaseModel, frozen=True, extra="forbid", strict=True):
 type PermissionLookup = Callable[[RunContext], Awaitable[ToolGrant | None]]
 
 
+async def role_permissions(scope: RunContext) -> ToolGrant:
+    """역할 표의 도구를 모두 연다. 실행 상태와 직원의 현재 권한은 도구를 부를 때마다 백엔드가 확인한다."""
+    tools = frozenset(AGENTS[scope.agent_id].read_tools)
+    return ToolGrant(scope=scope, running=True, tools=tools)
+
+
 class ToolPolicy:
     def __init__(self, registered: frozenset[str], lookup: PermissionLookup | None):
         self.registered = registered

@@ -19,10 +19,18 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from venfit_agent.chat import ChatExecution, ChatTurn, install_chat, resolve_chat
+from venfit_agent.chat import (
+    ChatExecution,
+    ChatTurn,
+    RequesterExecution,
+    install_chat,
+    resolve_chat,
+)
+from venfit_agent.consent import splitter
 from venfit_agent.harness import ExecutionHarness, RunContext
-from venfit_agent.harness.model import local_anthropic_model
+from venfit_agent.harness.model import LocalModelConfigError, local_anthropic_model
 from venfit_agent.harness.progress import collect_content
+from venfit_agent.intent import classifier
 from venfit_agent.orchestration import AgentGraph
 from venfit_agent.roles import AGENTS
 from venfit_agent.service import ApiError, Bearer, install_errors
@@ -217,8 +225,8 @@ def mock_execution(
         trace_id=uuid4().hex,
         conversation_id=turn.conversation_id,
         turn_id=turn.turn_id,
-        purchase_request_id="pr-demo" if line else None,
-        purchase_request_line_id="line-10" if line else None,
+        purchase_request_id="pr-demo" if line else turn.purchase_request_id,
+        purchase_request_line_id="line-10" if line else turn.purchase_request_line_id,
     )
     tools = set()
     handoffs = set()
@@ -262,9 +270,35 @@ def local_tools():
         raise HTTPException(503, "로컬 더미 API의 주소를 확인해 주세요.") from None
 
 
-def resolve_mock_chat(turn: ChatTurn, credentials: Bearer) -> ChatExecution:
+def mock_intents(messages) -> AIMessage:
+    text = json.loads(messages[-1].text)["요청자의 말"].replace(" ", "")
+    if asks_definition(text):
+        intent = "GENERAL"
+    elif requester_lookup(text):
+        intent = "STATUS"
+    elif "보완" in text:
+        intent = "DRAFT_UPDATE"
+    else:
+        intent = "NEW_REQUEST" if "구매요청" in text else "GENERAL"
+    return AIMessage(content=json.dumps({"intents": [intent]}))
+
+
+def mock_requester(turn: ChatTurn) -> RequesterExecution:
+    execution = mock_execution(turn)
+    return RequesterExecution(
+        scope=execution.scope,
+        graph=execution.graph,
+        classifier=classifier(FixedChatModel(reply=mock_intents)),
+        # 모의 분류는 의도를 하나만 골라 나누기까지 가지 않는다.
+        splitter=splitter(FixedChatModel(reply=mock_intents)),
+    )
+
+
+def resolve_mock_chat(turn: ChatTurn, credentials: Bearer) -> ChatExecution | RequesterExecution:
     if not credentials or credentials.credentials != "local-mock":
         raise ApiError(401, "AUTH_REQUIRED", "로컬 테스트용 인증값을 확인해 주세요.")
+    if turn.channel == "REQUESTER":
+        return mock_requester(turn)
     return mock_execution(turn, backend=local_tools())
 
 
@@ -296,6 +330,8 @@ def paid_model():
     try:
         backend = local_tools() or HttpTools()
         return backend, metered(local_anthropic_model(), backend.request)
+    except LocalModelConfigError as exc:
+        raise HTTPException(503, str(exc)) from None
     except ValueError:
         raise HTTPException(
             503, ".env의 Anthropic 키·모델·한도·단가 설정을 확인해 주세요."

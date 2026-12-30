@@ -1,6 +1,8 @@
 """R-02: accept once, answer at once, and always report the result through T-34."""
 
+import asyncio
 import json
+import logging
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -9,11 +11,17 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessage
 
 from venfit_agent import runs
 from venfit_agent.clients import backend
+from venfit_agent.log import setup_logging
 from venfit_agent.main import app
 from venfit_agent.service import verify_caller
+from venfit_agent.tools import reinquiry_mail
+from venfit_agent.tools.reinquiry_mail import writer
+
+from .fakes.chat import FixedChatModel
 
 ID = str(uuid4())
 COMPARE = {"task": "QUOTE_COMPARE", "input": {"quoteId": ID}}
@@ -25,7 +33,7 @@ INPUTS = {
     "EVIDENCE_COLLECT": {"evalRunId": ID, "targets": [{"vendor": "sample"}]},
     "RFQ_DRAFT": {"rfqId": ID, "rfqVendorIds": [ID]},
     "REMINDER_DRAFT": {"rfqVendorIds": [ID]},
-    "REINQUIRY_DRAFT": {"draftId": ID, "rfqVendorId": ID, "missingFields": ["납기"]},
+    "REINQUIRY_DRAFT": {"draftId": ID, "rfqVendorId": ID, "missingFields": ["deliveryDate"]},
     "NOTICE_DRAFT": {"draftIds": [ID], "rfqVendorIds": [ID], "reason": "요청 취소"},
     "QUOTE_COMPARE": {"quoteId": ID},
     "NEGO_TARGET": {"rfqVendorIds": [ID], "quoteComparisonId": ID},
@@ -47,6 +55,7 @@ class Tools:
 
     def __init__(self):
         self.calls, self.compare = [], (200, {"data": {}})
+        self.rfq = {}  # T-35
         self.finish, self.finish_delay = [200], 0  # The last status repeats.
         self.open = threading.Event()
         self.open.set()
@@ -68,6 +77,12 @@ class Tools:
                     handler.wfile.write(json.dumps(answer).encode())
                 except OSError:
                     pass  # The agent cancelled the call.
+
+            def do_GET(handler):
+                self.calls.append((handler.path.removeprefix("/tools/v1"), handler.headers, None))
+                handler.send_response(200)
+                handler.end_headers()
+                handler.wfile.write(json.dumps({"data": self.rfq}).encode())
 
             def log_message(handler, *args): ...
 
@@ -181,7 +196,8 @@ def test_resume_without_a_running_task_is_409(tools):
 
 
 @pytest.mark.parametrize("task", INPUTS)
-def test_every_task_checks_its_input_and_only_compare_is_supported(tools, task):
+def test_every_task_checks_its_input_and_unsupported_ones_are_refused(tools, monkeypatch, task):
+    monkeypatch.delenv("LLM_PROVIDER", raising=False)
     given = INPUTS[task]
     bad = [{}, given | {"extra": 1}] + [given | {name: None} for name in given]
     bad += [given | {name: []} for name, value in given.items() if isinstance(value, list)]
@@ -190,12 +206,76 @@ def test_every_task_checks_its_input_and_only_compare_is_supported(tools, task):
             assert code(post(client, body(task=task, input=wrong))) == (422, "VALIDATION_FAILED")
         assert not tools.calls
         response = post(client, body(task=task, input=given))
-    if task == "QUOTE_COMPARE":
+    if task in runs.WORK:
         assert response.status_code == 202
     else:
         assert code(response) == (422, "VALIDATION_FAILED")
         assert "지원하지 않는" in response.json()["error"]["message"]
         assert not tools.calls
+
+
+# Synthetic T-35 answer.
+RFQ = {
+    "snapshot": {"itemName": "볼트", "erpItemCode": "ITEM-1", "qty": 5, "uom": "EA"},
+    "vendors": [{"rfqVendorId": ID, "vendorName": "가상볼트"}],
+}
+
+
+def reinquiry(*fields):
+    given = INPUTS["REINQUIRY_DRAFT"] | {"missingFields": list(fields)}
+    return body(task="REINQUIRY_DRAFT", input=given)
+
+
+def test_reinquiry_reads_the_rfq_and_saves_one_draft(tools, monkeypatch):
+    mail = {"subject": "견적 확인 요청", "greeting": "안녕하세요.", "closing": "감사합니다."}
+    model = FixedChatModel(reply=lambda _: AIMessage(content=json.dumps(mail)))
+    monkeypatch.setattr(runs, "reinquiry_writer", lambda: writer(model))
+    tools.rfq = RFQ
+    run = reinquiry("moq")
+    with TestClient(app) as client:
+        assert post(client, run).status_code == 202
+    assert [path for path, _, _ in tools.calls] == [
+        f"/rfq-vendors/{ID}/rfq",
+        "/mail-drafts",
+        f"/runs/{run['taskRunId']}/finish",
+    ]
+    assert {headers["X-Stage"] for _, headers, _ in tools.calls} == {"REPLY"}
+    assert "- 최소 주문 수량" in tools.calls[1][2]["body"]
+    assert tools.finishes() == [{"status": "DONE", "reason": None}]
+
+
+@pytest.mark.parametrize(
+    ("reply", "status", "reason"),
+    [
+        ({"greeting": "3일 안에 회신 바랍니다."}, "FAILED", "MAIL_CHECK_FAILED"),
+        # The harness stops a run whose answer breaks the format. T-34 has its own status for it.
+        ({"greeting": None}, "STOPPED", "VALIDATION_FAILED"),
+    ],
+)
+def test_reinquiry_reports_why_there_is_no_draft(tools, monkeypatch, reply, status, reason):
+    mail = {"subject": "견적 확인 요청", "closing": "감사합니다."} | reply
+    model = FixedChatModel(reply=lambda _: AIMessage(content=json.dumps(mail)))
+    monkeypatch.setattr(runs, "reinquiry_writer", lambda: writer(model))
+    tools.rfq = RFQ
+    with TestClient(app) as client:
+        assert post(client, reinquiry("moq")).status_code == 202
+        assert code(post(client, reinquiry("price"))) == (422, "VALIDATION_FAILED")
+    assert tools.finishes() == [{"status": status, "reason": reason}]
+
+
+def test_reinquiry_ends_when_the_model_never_answers(tools, monkeypatch):
+    class SilentModel(FixedChatModel):
+        async def _agenerate(self, *args, **kwargs):
+            await asyncio.Event().wait()
+
+    model = SilentModel(reply=lambda _: None)
+    monkeypatch.setattr(runs, "reinquiry_writer", lambda: writer(model))
+    monkeypatch.setattr(reinquiry_mail, "TIMEOUT", 0.01)
+    tools.rfq = RFQ
+    with TestClient(app) as client:
+        assert post(client, reinquiry("moq")).status_code == 202
+    assert tools.finishes() == [{"status": "STOPPED", "reason": "TIME_LIMIT"}]
+    assert not [path for path, _, _ in tools.calls if path == "/mail-drafts"]
 
 
 @pytest.mark.parametrize(
@@ -228,6 +308,22 @@ def test_unusable_tool_settings_are_503_so_the_backend_retries(tools, monkeypatc
     with TestClient(app) as client:
         assert code(post(client, body())) == (503, "POLICY_UNAVAILABLE")
     assert not tools.calls
+
+
+def test_logs_and_response_keep_the_callers_trace_id(tools, monkeypatch, capsys):
+    trace = "ab" * 16
+    root = logging.getLogger()
+    monkeypatch.setattr(root, "handlers", root.handlers[:])
+    setup_logging()
+    tools.compare = (500, {})
+    with TestClient(app, headers={"X-Trace-Id": trace}) as client:
+        assert post(client, body()).headers["X-Trace-Id"] == trace
+        wait_until(tools.finishes)
+        monkeypatch.delenv("TOOL_API_URL")
+        assert post(client, body()).json()["error"]["traceId"] == trace
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    ours = [x for x in lines if x["msg"].startswith(("작업 실패", "도구 API 설정"))]
+    assert [x["trace_id"] for x in ours] == [trace] * 2
 
 
 def test_shutdown_reports_unfinished_work_as_failed(tools, monkeypatch):

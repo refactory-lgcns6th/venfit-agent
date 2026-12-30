@@ -13,10 +13,19 @@ MAX_PAGES = 20
 MAX_PAGE_POINTS = 1700
 MAX_TOTAL_AREA = 10_500_000
 TIMEOUT_SECONDS = 300
+TOO_LARGE = f"{MAX_BYTES // 1024**2}MB를 넘는 파일입니다."
 
 logger = logging.getLogger(__name__)
 # A conversion was measured at up to 3.8 GB of memory, so run one at a time.
 _lock = Lock()
+
+
+class BusyError(Exception):
+    """Another conversion is running."""
+
+
+class UnreadableError(Exception):
+    """The file can never be read. The message is the reason and does not quote the file."""
 
 
 @dataclass(frozen=True)
@@ -50,45 +59,59 @@ def converter(ocr: bool):
     )
 
 
-def to_markdown(content: bytes) -> Converted | None:
-    """Return None if the file could not be read or any page that is not blank gave no text.
+def to_markdown(content: bytes) -> Converted:
+    """Raises UnreadableError if the file, or any page that is not blank, could not be read.
 
-    Blocking: call it from a worker thread.
+    Blocking: call it from a worker thread. Raises BusyError instead of waiting for another file,
+    because the wait would add up to more than the caller's time limit. Raises RuntimeError if the
+    conversion ran out of time or failed for a reason other than the file, so a retry can succeed.
     """
-    from docling.datamodel.base_models import ConversionStatus, DocumentStream
+    from docling.datamodel.base_models import ConversionStatus, DocumentStream, FailureCategory
     from docling_core.types.doc import ContentLayer
 
-    with _lock:
+    if not _lock.acquire(blocking=False):
+        raise BusyError
+    try:
         pages, scanned = _inspect(content)
         if not pages:
-            logger.warning("PDF 변환 실패: 읽을 수 없는 파일이거나 크기 초과")
-            return None
+            raise UnreadableError("내용이 없는 PDF입니다.")
         result = converter(ocr=scanned).convert(
             DocumentStream(name="quote.pdf", stream=BytesIO(content)),
             raises_on_error=False,
             max_num_pages=MAX_PAGES,
         )
+    finally:
+        _lock.release()
     if result.status != ConversionStatus.SUCCESS:
-        logger.warning("PDF 변환 실패: %s", result.status.value)
-        return None
+        causes = {error.category for error in result.errors}
+        # The messages can quote the file, so keep only the categories.
+        names = ", ".join(sorted(causes))
+        logger.warning("PDF 변환 실패: %s (%s)", result.status.value, names)
+        if causes - {FailureCategory.BACKEND_FAILURE, FailureCategory.POLICY}:
+            raise RuntimeError("PDF conversion did not finish")
+        raise UnreadableError("PDF의 내용을 읽지 못했습니다.")
     # Quotation numbers and terms are often in the header or footer, which Docling omits by default.
     layers = {ContentLayer.BODY, ContentLayer.FURNITURE}
     # Docling reports success even when a page, such as a blurred scan, gave no text.
     read = _pages_with_text(result.document, layers)
-    if not pages <= read:
-        logger.warning("PDF 변환 실패: 글자를 읽지 못한 쪽 있음")
-        return None
+    if unread := sorted(pages - read):
+        raise UnreadableError(f"글자를 읽지 못한 쪽이 있습니다: {', '.join(map(str, unread))}쪽")
     # An item that spans pages is exported once, on the page where it starts.
     parts = []
-    # A page that looked blank can still give text, such as a stamp added as an annotation.
+    # A page that looked blank can still give text, such as a stamp or a form field.
     for number in sorted(read):
         text = result.document.export_to_markdown(
             page_no=number,
             image_placeholder="",
             included_content_layers=layers,
             traverse_pictures=True,
+            # Escaped values, such as "R&amp;D", would not match the same value in the mail body.
+            escape_html=False,
+            escape_underscores=False,
         )
-        parts.append(f"<!-- page {number} -->\n\n{text.strip()}")
+        # Text in the file must not look like a page number.
+        text = text.replace("<!--", "<! --").strip()
+        parts.append(f"<!-- page {number} -->\n\n{text}")
     return Converted("\n\n".join(parts), scanned)
 
 
@@ -105,28 +128,38 @@ def _pages_with_text(document, layers) -> set[int]:
 
 
 def _inspect(content: bytes) -> tuple[set[int], bool]:
-    """Pages that are not blank, and whether any is a scan. No pages means do not convert."""
+    """Pages that are not blank, and whether any is a scan."""
     from pypdfium2 import PdfDocument, PdfiumError
+    from pypdfium2.raw import FPDF_ERR_PASSWORD, FPDF_ERR_SECURITY, FPDF_PAGEOBJ_IMAGE
 
     if len(content) > MAX_BYTES:
-        return set(), False
+        raise UnreadableError(TOO_LARGE)
     try:
         with PdfDocument(content) as document:
             if len(document) > MAX_PAGES:
-                return set(), False
+                raise UnreadableError(f"{MAX_PAGES}쪽을 넘는 PDF입니다.")
+            document.init_forms()  # Draws the values of form fields.
             pages, scanned, total = set(), False, 0
             for number, page in enumerate(document, 1):
                 width, height = page.get_size()
                 area = width * height
                 total += area
                 if max(width, height) > MAX_PAGE_POINTS or total > MAX_TOTAL_AREA:
-                    return set(), False
-                if next(page.get_objects(max_depth=1), None):
+                    raise UnreadableError("쪽 크기가 너무 큰 PDF입니다.")
+                # A page can hold only spaces, or glyphs that give no text, so look at the picture.
+                # A broken image is drawn as white, so a page with an image is never blank.
+                if (
+                    page.get_textpage().get_text_range().strip()
+                    or next(page.get_objects(filter=[FPDF_PAGEOBJ_IMAGE]), None)
+                    or any(low != high for low, high in page.render().to_pil().getextrema())
+                ):
                     pages.add(number)
                     scanned = scanned or _is_scan(page, area)
             return pages, scanned
-    except PdfiumError:
-        return set(), False
+    except PdfiumError as exc:
+        if exc.err_code in (FPDF_ERR_PASSWORD, FPDF_ERR_SECURITY):
+            raise UnreadableError("암호나 보안 설정이 걸린 PDF입니다.") from None
+        raise UnreadableError("PDF가 아니거나 손상된 파일입니다.") from None
 
 
 def _is_scan(page, area: float) -> bool:

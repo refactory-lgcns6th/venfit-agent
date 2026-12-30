@@ -13,13 +13,17 @@
 | `python -m pytest -q -rs tests/test_architecture.py` | 정적 import 규칙과 실제 제품 모듈의 위반 위치. `src/`가 비어 있으면 제품 검사를 건너뛴다. |
 | `python -m pytest -q tests/test_runtime.py` | FastAPI 상태 응답, 고정 응답을 쓰는 LangChain 에이전트의 LangGraph 실행, 예시 설정으로 Anthropic 클라이언트 초기화. 외부 모델은 호출하지 않는다. |
 | `python -m pytest -q tests/test_harness.py` | 모의 T-06 브리핑, 역할·품목행 범위, 호출 전 일괄 검증, 횟수·동시 실행 제한, 토큰 기록, 동시 실행 중 한 품목행의 실패 격리 |
-| `python -m pytest -q tests/test_tool_permissions.py` | 7개 역할의 도구 노출과 호출, 권한 철회·정책 장애·다른 품목행 차단, T-10 예약 전후의 권한 재검사 |
+| `python -m pytest -q tests/test_tool_permissions.py` | 7개 역할의 도구 노출과 호출, 권한 철회·정책 장애·다른 품목행 차단, 백엔드의 403·404 거절, T-10 예약 전후의 권한 재검사 |
 | `python -m pytest -q tests/test_orchestration.py` | 등록된 7개 노드, 위임 허용·거부, 위임 전후 동일 품목행과 도구 한도 유지, 모의 T-10 예약·반환·실패 격리 |
 | `python -m pytest -q tests/test_local_chat.py` | [로컬 채팅](../README.md#로컬-채팅-테스트)의 역할 선택·위임 경로·브리핑·업무 기록·발송 차단, 제품 앱과의 경로 분리, 외부 출처 차단과 모델 선택. 실모델 분기도 대역으로 검사한다. |
-| `python -m pytest -q tests/test_service.py` | 서비스 토큰의 서명·발급자·대상·만료·호출 계정 검증, 공개 키 조회 실패와 설정 누락 차단, 키 교체, 토큰 미노출, 실행 API 공통 오류 형식. 공개 키는 로컬 모의 서버에서 받는다. |
-| `python -m pytest -q tests/test_runs.py` | R-02의 작업별 입력 검증, 202 즉시 응답, 중복 실행 방지, 재개 거절, 견적 비교 성공·실패와 서버 종료 시 T-34 보고. 도구 API는 로컬 모의 서버를 쓴다. |
+| `python -m pytest -q tests/test_service.py` | 서비스 토큰의 서명·발급자·대상·만료·호출 계정 검증, 공개 키 조회 실패와 설정 누락 차단, 키 교체, 토큰 미노출, 실행 API 공통 오류 형식, 확인된 요청자 채팅의 실행 범위와 모델 설정 누락 차단. 공개 키는 로컬 모의 서버에서 받는다. |
+| `python -m pytest -q tests/test_runs.py` | R-02의 작업별 입력 검증, 202 즉시 응답, 중복 실행 방지, 재개 거절, 견적 비교와 재문의 초안의 성공·실패와 서버 종료 시 T-34 보고. 도구 API는 로컬 모의 서버를 쓴다. |
 | `python -m pytest -q tests/test_rfq_mail.py` | 업체별 견적요청 메일 초안의 본문 값, 모델 입력 범위, 숫자·다른 업체 이름 검사와 한 번 다시 쓰기, 필수 값 누락과 저장 실패의 업체별 격리. 모델과 T-14는 대역을 쓴다. |
+| `python -m pytest -q tests/test_reinquiry_mail.py` | 재문의 메일 초안이 고른 항목만 묻는지, 모델 입력 범위, 한 번 다시 쓰기, 값 누락·다른 업체·저장 거절 처리. 모델과 T-35·T-14는 대역을 쓴다. |
+| `python -m pytest -q tests/test_quotes_api.py tests/test_quotation_extraction.py` | R-04의 입력 검증, 백엔드 응답 형식, 재시도할 실패의 503, 원문 위치 찾기와 품목 일치 여부. 고정 모델을 쓰며 실제 추출 정확도는 확인하지 않는다. |
 | `python -m pytest -q tests/test_chat_api.py` | R-01의 인증 설정 누락 시 차단, 턴과 실행 범위 대조, SSE 이벤트, T-06 단일 호출 및 부분 실패 처리 |
+| `python -m pytest -q tests/test_requester_chat.py` | 요청자 채팅의 분류 전 권한 확인, 의도별 `intent` 이벤트와 답변 순서, 한 경로의 실패 격리, 빈 초안 판단. 고정 모델을 쓰며 실제 분류 정확도는 확인하지 않는다. |
+| `python -m pytest -q tests/test_converter.py` | R-05의 인증, 읽을 수 없는 PDF 422, 변환 중 겹친 요청의 즉시 503과 상태 확인 응답. PDF 변환 의존성 없이 실행 |
 | `python -m pytest -q` | 저장소의 전체 기본 테스트 |
 
 문서 검사는 Git이 추적하는 파일과 무시되지 않은 새 파일을 대상으로 한다. 외부 URL, 문서 안의 제목 앵커, 링크가 가리키는 내용의 정확성은 직접 확인한다. 파일명 검사는 비밀값 탐지를 대신할 수 없으므로 커밋 전에 변경 내용도 검토한다.
@@ -38,11 +42,11 @@ python scripts/check.py
 
 ## PR 자동 검사
 
-`main`에 병합하려면 GitHub Actions에서 아래 세 검사를 모두 통과하고, 리뷰 코멘트를 모두 해결하고, 리뷰어 1명 이상의 승인을 받아야 한다.
+`main`에 병합하려면 GitHub Actions에서 아래 세 검사를 모두 통과하고, 줄 코멘트를 모두 resolve하고, 리뷰어 1명 이상의 승인을 받아야 한다.
 
 - [agent-check](../.github/workflows/check.yml)는 PR을 열거나 다시 열 때, 새 커밋을 푸시할 때, 초안을 리뷰 가능 상태로 바꿀 때 Python 3.13에서 의존성을 설치하고 `python -m pip check`와 `python scripts/check.py`를 실행한다. `main` 푸시에도 같은 검사를 실행한다.
 - [pr-rules](../.github/workflows/pr-rules.yml)는 PR을 열거나 다시 열 때, 커밋을 푸시할 때, 제목이나 본문을 수정할 때 실행한다. 저장소를 체크아웃하지 않고 PR 정보와 `Closes`로 연결된 이슈만 읽는다.
-- [self-review](../.github/workflows/self-review.yml)는 PR을 열거나 다시 열 때, 커밋을 푸시할 때, 제목이나 본문을 수정할 때, 초안을 리뷰 가능 상태로 바꿀 때 실행한다. 본문에 적은 셀프 리뷰 커밋이 현재 변경과 맞는지 확인하며, 초안에서는 건너뛴다.
+- [self-review](../.github/workflows/self-review.yml)는 PR을 열거나 다시 열 때, 커밋을 푸시할 때, 제목이나 본문을 수정할 때, 초안을 리뷰 가능 상태로 바꿀 때 실행한다. PR 작성자의 마지막 셀프 리뷰가 "리뷰 요청 가능"이고 그때 본 커밋이 현재 변경과 맞는지 확인하며, 초안에서는 건너뛴다. 셀프 리뷰를 올려도 다시 실행되지 않으므로 초안을 리뷰 가능 상태로 바꾸거나 Re-run 한다. 검사를 고치면 `bash .github/tests/self-review.sh`를 실행한다.
 
 제목이나 본문만 수정하면 `pr-rules`와 `self-review`만 다시 실행한다. PR 대상을 다른 브랜치에서 `main`으로 바꾼 뒤 `agent-check` 결과가 없으면 PR을 닫았다가 다시 열어 세 검사를 실행한다.
 

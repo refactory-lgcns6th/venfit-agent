@@ -26,8 +26,17 @@ def always_general(messages):
 
 
 async def run(path, *, real=False):
+    async def check(harness, scope, case):
+        got, result = await classify(harness, scope, case["text"], has_draft=case["draft"])
+        passed = set(got) == set(case["expect"])
+        return {"got": got, "reason": result.reason, "passed": passed}
+
     cases = fixture("requester_intents.json")
-    model = FixedChatModel(reply=always_general)
+    return await evaluate(path, cases, always_general, classifier, INSTRUCTIONS, check, real)
+
+
+async def evaluate(path, cases, mock, build, instructions, check, real):
+    model = FixedChatModel(reply=mock)
     name = "mock"
     rows = []
     with tempfile.TemporaryDirectory() as tmp:
@@ -36,7 +45,7 @@ async def run(path, *, real=False):
             api = HttpTools(transport=httpx.ASGITransport(create_app(Path(tmp) / "demo.sqlite")))
             model = metered(local_anthropic_model(), api.request)
             name = model.model_id
-        harness = classifier(model)
+        harness = build(model)
         for case in cases:
             scope = RunContext(
                 tenant_id="local",
@@ -48,14 +57,12 @@ async def run(path, *, real=False):
                 conversation_id=uuid4().hex,
                 turn_id=uuid4().hex,
             )
-            got, result = await classify(harness, scope, case["text"], has_draft=case["draft"])
-            passed = set(got) == set(case["expect"])
-            rows.append({**case, "got": got, "reason": result.reason, "passed": passed})
-            if result.reason in ("USAGE_LIMIT_REACHED", "MODEL_ERROR"):
+            rows.append({**case, **await check(harness, scope, case)})
+            if rows[-1]["reason"] in ("USAGE_LIMIT_REACHED", "MODEL_ERROR"):
                 break
     usage = model.usage if real else []
     report = {
-        "versions": versions([c["id"] for c in cases], INSTRUCTIONS, name) | {"routing": "none"},
+        "versions": versions([c["id"] for c in cases], instructions, name) | {"routing": "none"},
         "total": len(cases),
         "paidCalls": len(usage),
         # Unsettled calls keep their estimate, so the sum never understates spending.

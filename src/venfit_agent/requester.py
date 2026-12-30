@@ -1,14 +1,18 @@
 """요청자 경로. 의도는 모델이 고르고, 어디로 보낼지는 이 표가 정한다."""
 
+import logging
 import re
-from collections.abc import Collection
+from collections.abc import AsyncIterator, Collection
 from dataclasses import replace
 
-from .harness import RunContext, RunResult
+from .consent import check_scope
+from .harness import ExecutionHarness, RunContext, RunResult
 from .harness.state import ToolArtifact
 from .intent import Intent
 from .orchestration import AgentGraph
 from .roles import AGENTS, AgentId
+
+logger = logging.getLogger(__name__)
 
 # 의도: (요청자가 조회할 수 있는 도구, 이어받을 에이전트)
 # 섞인 말은 이 순서로 답한다. 조건을 되묻는 요청 접수가 마지막이다.
@@ -33,6 +37,9 @@ TARGET_FOCUS = (
     "이번에 답할 구매요청은 {}이다. 이미 찾아 두었으므로 검색 조건 없이 조회한다. "
     "다른 구매요청은 조회하거나 언급하지 않는다."
 )
+
+# shortcut: 접수 모델이 저장한 것처럼 답할 수 있어 코드가 붙인다. T-03으로 초안을 저장하면 지운다.
+NOT_SAVED = "아직 초안에 저장되지 않았습니다. 채팅으로 저장하는 기능은 준비 중입니다."
 
 
 def _require_lookup(result: RunResult, tools: tuple[str, ...]) -> RunResult:
@@ -173,37 +180,54 @@ async def run_turn(
     intents: Collection[Intent],
     *,
     has_draft: bool,
-) -> list[RunResult]:
-    """섞인 말을 경로별로 나눠 처리한다. 한 경로가 중단돼도 나머지 답변은 남긴다."""
+    splitter: ExecutionHarness,
+) -> AsyncIterator[RunResult]:
+    """섞인 말을 경로별로 나눠 처리하고 끝나는 대로 돌려준다. 한 경로가 실패해도 나머지는 이어 간다."""
     parts: dict[tuple[tuple[str, ...], AgentId | None], list[Intent]] = {}
     for intent, route in ROUTES.items():
         if intent in intents:
             parts.setdefault(route, []).append(intent)
 
-    def ask(reason: str, answer: str) -> RunResult:
-        return RunResult(scope, "DONE", (), (), answer=answer, reason=reason)
-
-    results = []
-    for (_, handoff), part in parts.items():
+    async def handle(handoff: AgentId | None, part: list[Intent]) -> list[RunResult]:
         # 새 요청이 함께 있으면 고칠 대상이 그 요청이므로 초안이 없어도 접수로 넘긴다.
         if part == ["DRAFT_UPDATE"] and not has_draft:
             answer = (
                 "작성 중인 초안이 없습니다. 새로 요청하시려면 품목과 수량을 알려 주세요. "
                 "이미 등록한 요청은 고칠 수 없고 ERP에서 삭제해야 합니다."
             )
-            results.append(ask("DRAFT_NOT_FOUND", answer))
-        elif handoff == "intake" and "OUT_OF_SCOPE" in intents:
-            # shortcut: 뺄 일을 짚어 주지 않고 다시 말하게 한다. 용역 제외 동의를 만들면 바꾼다.
-            answer = (
-                "접수할 수 없는 일이 함께 있어 새 요청이나 초안을 아직 처리하지 않았습니다. "
-                "진행하시려면 부품·자재나 초안에 관한 내용만 다시 알려 주세요."
+            return [RunResult(scope, "DONE", (), (), answer=answer, reason="DRAFT_NOT_FOUND")]
+        checked = ()
+        if handoff == "intake" and "OUT_OF_SCOPE" in intents:
+            scoped = await check_scope(
+                splitter,
+                scope,
+                text,
+                new_request="NEW_REQUEST" in part,
+                changes_draft="DRAFT_UPDATE" in part and has_draft,
             )
-            results.append(ask("SCOPE_CONSENT_REQUIRED", answer))
-        else:
-            share = ", ".join(SHARES[intent] for intent in part)
-            focus = f"다음 부분만 처리하고 나머지는 언급하지 않는다: {share}"
-            # 도구를 여는 경로가 STATUS뿐이라 호출 한도를 경로끼리 합쳐 세지 않는다.
-            results += await run_intent(
-                graph, scope, text, part[0], focus=focus if len(parts) > 1 else ""
+            if scoped.reason:
+                return [scoped]
+            checked = scoped.calls
+        share = ", ".join(SHARES[intent] for intent in part)
+        focus = f"다음 부분만 처리하고 나머지는 언급하지 않는다: {share}"
+        # 도구를 여는 경로가 STATUS뿐이라 호출 한도를 경로끼리 합쳐 세지 않는다.
+        answers = await run_intent(
+            graph, scope, text, part[0], focus=focus if len(parts) > 1 else ""
+        )
+        if handoff == "intake" and answers[0].answer:
+            answers = [replace(answers[0], answer=f"{answers[0].answer}\n\n{NOT_SAVED}")]
+        return [replace(answers[0], calls=checked + answers[0].calls), *answers[1:]]
+
+    for (_, handoff), part in parts.items():
+        try:
+            answers = await handle(handoff, part)
+        except Exception:
+            # 예외 내용은 로그 형식이 가린다. 앞에서 보낸 답은 남고 뒤의 경로도 이어 간다.
+            logger.exception(
+                "requester route failed: %s",
+                ", ".join(part),
+                extra={"pr_id": scope.purchase_request_id, "agent_id": scope.agent_id},
             )
-    return results
+            answers = [RunResult(scope, "FAILED", (), (), reason="ROUTE_ERROR")]
+        for answer in answers:
+            yield answer

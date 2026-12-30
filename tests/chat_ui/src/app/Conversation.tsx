@@ -4,7 +4,7 @@ import { ChatScreen } from '../components/ChatScreen'
 import type { SidebarProps } from '../components/Sidebar'
 import { NextStep } from '../components/ui'
 import { SessionLab, type LabSettings } from './Lab'
-import { api, confirmModel, confirmTurn, stamp, toChat, type Turn } from './api'
+import { anthropicNote, api, confirmModel, confirmTurn, stamp, toChat, type Turn } from './api'
 import { CardView, panelFor, type PanelRef } from './cards'
 import { FlowText } from './FlowText'
 import { StageBar, TraceSummary, WorkLive, type LiveStep } from './Work'
@@ -240,7 +240,7 @@ export function Conversation({ id, role, lab, sidebar, stampFromList, takePendin
       above={error && <div className="warn-box" role="alert">{error}</div>}
       header={<>{session?.sample && <strong className="sample-label">샘플</strong>}<h1>{session?.sample ? session.title.replace(/^샘플 · /, '') : session?.title || '새 대화'}</h1>{session?.prKey && <span className="mono muted">{session.prKey}</span>}</>}
       stages={session?.stage ? <StageBar key={id} stage={session.stage} live={busy} held={!!session.hold} /> : undefined}
-      note={mode === 'anthropic' ? '유료 모델 · 합성 데이터만 입력해 주세요.' : role === 'requester' ? '등록 버튼을 누르면 모의 ERP에만 반영돼요.' : '메일 발송과 ERP 전송은 승인 후 모의로 진행돼요.'}
+      note={mode === 'anthropic' ? anthropicNote : role === 'requester' ? '등록 버튼을 누르면 모의 ERP에만 반영돼요.' : '메일 발송과 ERP 전송은 승인 후 모의로 진행돼요.'}
       chips={chips}
       predictions={predictions}
       working={busy}
