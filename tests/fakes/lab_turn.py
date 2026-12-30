@@ -4,6 +4,9 @@ import re
 from time import monotonic
 from uuid import uuid4
 
+from venfit_agent.consent import EVENT as CONSENT_EVENT
+from venfit_agent.requester import CHOICE_EVENT
+
 from .lab_store import now
 from .tools.seed import fixture
 
@@ -182,6 +185,21 @@ def result_message(session, result, text, vendor, mode):
         "실행이 차단되었습니다." if result["status"] == "STOPPED" else "실행을 완료하지 못했습니다."
     )
     reply = message("assistant", answer, lab=lab, mascot="completed" if ok else "error")
+    # 버튼을 누르면 그 문장을 새로 보낸다. PR 번호가 없는 초안은 말로 가리킬 수 없어 뺀다.
+    actions = []
+    for artifact in result["artifacts"]:
+        if artifact.tool_id == CHOICE_EVENT:
+            rows = artifact.data["candidates"]
+            actions += [f"{row['erpPrNo']} 상태 알려줘" for row in rows if row["erpPrNo"]]
+        elif artifact.tool_id == CONSENT_EVENT:
+            # shortcut: 동의하면 백엔드가 초안을 만드는 U-015 대신, 남긴 품목만 다시 요청한다.
+            lines = artifact.data["includedLines"]
+            actions.append(", ".join(line["rawText"] for line in lines) + " 구매 요청")
+    if actions:
+        reply["next"] = {
+            "question": "이어서 할 일을 골라 주세요.",
+            "actions": list(dict.fromkeys(actions)),
+        }
     if not ok:
         return reply
     if partial:

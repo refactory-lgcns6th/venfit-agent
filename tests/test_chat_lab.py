@@ -10,6 +10,7 @@ from langchain_core.messages import AIMessage
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 
 from venfit_agent.main import app as product
+from venfit_agent.requester import NOT_SAVED
 
 from . import local_chat
 from .fakes import lab, lab_store, metered
@@ -234,6 +235,72 @@ def test_requester_status_chip_cannot_start_a_new_purchase(api):
     ask(api, url, "내 구매 요청 상태 조회")
     assert not api.get(url).json()["canSample"]
     assert post(api, url + "/sample").status_code == 409
+
+
+def said(api, url, text):
+    ask(api, url, text)
+    return api.get(url).json()["messages"][-1]
+
+
+def test_requester_picks_one_of_several_requests_with_a_button(api):
+    api.headers.update(REQUESTER)
+    url = new(api)
+    msg = said(api, url, "모터 건 상태 알려줘")
+    assert msg["lab"]["reason"] == "TARGET_CHOICE" and msg["lab"]["allowedTools"] == [
+        "T-05",
+        "T-23",
+    ]
+    first, *others = msg["next"]["actions"]
+    assert others and all(action.split()[0] in msg["text"] for action in msg["next"]["actions"])
+    picked = said(api, url, first)
+    assert picked["text"].startswith(f"[{first.split()[0]}]\n") and "모터 · " in picked["text"]
+    assert "next" not in picked
+
+
+def test_requester_agrees_to_leave_services_out_with_a_button(api):
+    api.headers.update(REQUESTER)
+    url = new(api)
+    msg = said(api, url, "볼트 10개 구매 요청하고 설치도 해줘")
+    assert msg["lab"]["reason"] == "SCOPE_CONSENT_REQUIRED"
+    assert "- 설치도 해줘" in msg["text"] and not api.get(url).json()["canSample"]
+    assert msg["next"]["actions"] == ["볼트 10개 구매 요청"]
+    agreed = said(api, url, "볼트 10개 구매 요청")
+    assert agreed["lab"]["roles"][-1] == "요청 접수 에이전트" and NOT_SAVED in agreed["text"]
+
+
+def test_requester_mixed_questions_are_answered_in_order(api):
+    api.headers.update(REQUESTER)
+    msg = said(api, new(api), "PR-0003 상태 알려주고 육각볼트 10개 구매 요청")
+    assert msg["lab"]["intent"] == "STATUS, NEW_REQUEST"
+    assert msg["text"].startswith("[PR-0003]\n너트") and msg["text"].endswith(NOT_SAVED)
+    spans = [row["span_id"] for row in msg["lab"]["calls"] + msg["lab"]["steps"]]
+    assert len(spans) == len(set(spans))
+
+
+def test_requester_live_turn_sends_only_the_current_text(api, monkeypatch):
+    seen = []
+
+    def respond(messages):
+        seen.append(" ".join(m.text for m in messages))
+        return AIMessage(content='{"intents": ["GENERAL"]}')
+
+    monkeypatch.setattr(local_chat, "load_dotenv", lambda *_: None)
+    monkeypatch.setattr(local_chat, "local_anthropic_model", lambda: FixedChatModel(reply=respond))
+    monkeypatch.setattr(local_chat, "metered", lambda model, _: model)
+    api.headers.update(REQUESTER)
+    url = new(api)
+    ask(api, url, "앞선 합성 질문")
+    live = post(api, url + "/messages", text="후속 질문", mode="anthropic", confirmed=True)
+    assert live.is_success and len(seen) == 2
+    assert all("후속 질문" in text and "앞선" not in text for text in seen)
+
+
+def test_r01_sends_the_choice_event_locally(api):
+    body = {"taskRunId": "run", "conversationId": "c", "turnId": "t", "channel": "REQUESTER"}
+    body |= {"text": "모터 건 상태", "purchaseRequestId": "pr-demo", "draftVersionNo": 1}
+    auth = {"Authorization": "Bearer local-mock"}
+    response = api.post("/agent/v1/chat", headers=auth, json=body)
+    assert "event: target.choice\n" in response.text and "PR-0017" in response.text
 
 
 def test_fork_is_opt_in_and_reset_rejects_late_result(api):
