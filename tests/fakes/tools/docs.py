@@ -224,7 +224,8 @@ TOOLS = {
         "`versionNo`와 `If-Match`에 넣음.",
         {
             "NOT_FOUND": COMMON["NOT_FOUND"]
-            + ". `purchaseRequestLineId`와 `lineNo`가 서로 다른 행일 때도 같음",
+            + ". `purchaseRequestLineId`와 `lineNo`가 서로 다른 행이거나, "
+            "`X-Pr-Line-Id`가 고칠 행에 없을 때도 같음",
             "VERSION_MISMATCH": "`versionNo`나 `If-Match`가 현재 초안과 다르거나, "
             "이미 확인된 품목명·단위를 바꾸려 함",
             "VALIDATION_FAILED": f"{INVALID}. `lineNo`가 겹칠 때도 같음",
@@ -459,7 +460,8 @@ HEADERS = {
     "X-Agent-Id": "호출하는 에이전트. 인증값의 끝부분과 같아야 함",
     "X-Run-Id": "실행 ID(`taskRunId`). 목업은 구매요청과 품목행이 정해진 실행만 받음",
     "X-Pr-Id": "구매요청 ID. T-02와 T-23만 생략할 수 있음",
-    "X-Pr-Line-Id": "품목행 ID. T-02, T-03, T-23과 요청자의 T-05만 생략할 수 있음",
+    "X-Pr-Line-Id": "품목행 ID. T-02, T-23과 요청자의 T-05는 생략할 수 있음. "
+    "T-03은 새 품목행만 저장할 때 생략하고, 기존 행을 고칠 때는 그중 하나를 넣음",
     "X-Stage": "업무 단계. 목업은 `DEMO`만 받고, 다르면 403임",
 }
 SCENARIOS = ["partial", "complete", "empty", "revoked", "unavailable", "graph-offline"]

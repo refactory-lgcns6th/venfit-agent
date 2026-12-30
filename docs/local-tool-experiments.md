@@ -123,7 +123,7 @@ T-06에 `X-Demo-Scenario` 헤더로 `partial`(기본), `complete`, `empty`, `rev
 
 ### API 명세와 다른 점
 
-2026-12-28에 API 명세 v0.6(12/28)의 도구 33개와 대조했다. 명세에 값이 적혀 있지 않은 상태값은 DB v5.6으로 확인했다. 경로, 메서드, 호출 주체, 요청 필드 이름은 같다. 명세에 없는 에이전트 이름 `handoff`(ERP 전송 준비)와 T-34의 호출 주체는 [백엔드 구현](https://github.com/refactory-lgcns6th/venfit-backend/blob/289c97559c2be0e6e881bc1c58ca082568675bf7/src/main/java/com/venfit/backend/common/ToolCallers.java)을 따른다. 아래 차이는 더미에만 해당하므로 에이전트가 이 값에 의존하지 않는다.
+2026-12-28에 API 명세 v0.6(12/28)의 도구 33개와 대조했다. 명세에 값이 적혀 있지 않은 상태값은 DB v5.6으로 확인했다. 경로, 메서드, 호출 주체, 요청 필드 이름은 같다. ERP 전송 준비 워크플로의 이름은 `handoff`다. 아래 차이는 더미에만 해당하므로 에이전트가 이 값에 의존하지 않는다.
 
 | 항목 | 더미 | 명세 |
 | --- | --- | --- |

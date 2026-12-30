@@ -424,11 +424,11 @@
       "versionNo": 1,
       "lines": [
         {
-          "purchaseRequestLineId": "line-20",
-          "lineNo": 20,
-          "rawText": "볼트 스무 개",
-          "itemName": "볼트",
-          "requestedQty": "20.000",
+          "purchaseRequestLineId": "line-10",
+          "lineNo": 10,
+          "rawText": "밸브 열 개",
+          "itemName": "밸브",
+          "requestedQty": "10.000",
           "requestedUom": "EA",
           "requestedDeliveryDate": "2027-01-30",
           "missingFields": []
