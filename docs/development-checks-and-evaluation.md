@@ -21,7 +21,7 @@
 | `python -m pytest -q tests/test_rfq_mail.py` | 업체별 견적요청 메일 초안의 본문 값, 모델 입력 범위, 숫자·다른 업체 이름 검사와 한 번 다시 쓰기, 필수 값 누락과 저장 실패의 업체별 격리. 모델과 T-14는 대역을 쓴다. |
 | `python -m pytest -q tests/test_quotes_api.py tests/test_quotation_extraction.py` | R-04의 입력 검증, 백엔드 응답 형식, 재시도할 실패의 503, 원문 위치 찾기와 품목 일치 여부. 고정 모델을 쓰며 실제 추출 정확도는 확인하지 않는다. |
 | `python -m pytest -q tests/test_chat_api.py` | R-01의 인증 설정 누락 시 차단, 턴과 실행 범위 대조, SSE 이벤트, T-06 단일 호출 및 부분 실패 처리 |
-| `python -m pytest -q tests/test_requester_chat.py` | 요청자 채팅의 분류 전 권한 확인, 의도별 `intent` 이벤트와 답변 순서, 한 경로의 실패 격리, 빈 초안 판단. 고정 모델을 쓰며 실제 분류 정확도는 확인하지 않는다. |
+| `python -m pytest -q tests/test_requester_chat.py` | 요청자 채팅의 분류 전 권한 확인, 의도별 `intent` 이벤트와 답변 순서, 한 경로의 실패 격리, 빈 초안 판단, 되묻는 후보와 용역 제외 동의 이벤트. 고정 모델을 쓰며 실제 분류 정확도는 확인하지 않는다. |
 | `python -m pytest -q tests/test_converter.py` | R-05의 인증, 읽을 수 없는 PDF 422, 변환 중 겹친 요청의 즉시 503과 상태 확인 응답. PDF 변환 의존성 없이 실행 |
 | `python -m pytest -q` | 저장소의 전체 기본 테스트 |
 

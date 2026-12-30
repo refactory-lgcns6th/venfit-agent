@@ -138,6 +138,68 @@ def test_status_question_without_a_lookup_says_it_could_not_check(ask):
     assert "조회 결과를 확인하지 못해" in texts(events)[0] and seen == ["분류"]
 
 
+def search(*searches):
+    """첫 실행에서 차례로 찾고, 이어지는 실행에서는 첫 조건으로만 다시 찾는 모델"""
+
+    def reply(messages):
+        done = [m for m in messages if m.type == "tool"]
+        todo = searches[:1] if "이번에 답할 구매요청은" in messages[0].text else searches
+        if len(done) == len(todo):
+            return AIMessage("합성 답변")
+        call = {"name": "T-05", "args": todo[len(done)], "id": f"c{len(done)}"}
+        return AIMessage("", tool_calls=[call])
+
+    return reply
+
+
+@pytest.fixture
+def ask_status(ask, tmp_path):
+    api = HttpTools(transport=httpx.ASGITransport(app=create_app(tmp_path / "demo.sqlite")))
+
+    def send(*searches):
+        draft = {"purchaseRequestId": "pr-demo", "draftVersionNo": 1}
+        return ask(["STATUS"], reply=search(*searches), tools=api.requester_tools(), **draft)[0]
+
+    return send
+
+
+def test_unclear_request_sends_its_candidates_after_the_question(ask_status):
+    events = ask_status({"item_name": "너트"}, {"item_name": "모터"})
+    assert [name for name, _ in events[2:]] == [
+        "message.delta",
+        "message.delta",
+        "target.choice",
+        "turn.completed",
+    ]
+    answer, question = texts(events)
+    assert answer == "[PR-0003]\n합성 답변"
+    candidates = events[4][1]["candidates"]
+    assert len(candidates) > 1
+    for row in candidates:
+        assert row.keys() == {"purchaseRequestId", "erpPrNo", "itemNames"}
+        assert f"{row['erpPrNo']} ({', '.join(row['itemNames'])})" in question
+
+
+def test_request_not_found_sends_no_choice(ask_status):
+    events = ask_status({"erp_pr_no": "PR-9999"})
+    assert "찾지 못했습니다" in texts(events)[0]
+    assert "target.choice" not in [name for name, _ in events]
+
+
+def test_malformed_status_is_not_answered(ask_status, monkeypatch):
+    async def malformed(self, method, path, *args, **kwargs):
+        return (
+            {"status": "IN_PROGRESS"}
+            if path.endswith("/status")
+            else await request(self, method, path, *args, **kwargs)
+        )
+
+    request = HttpTools.request
+    monkeypatch.setattr(HttpTools, "request", malformed)
+    [answer] = texts(ask_status({}))
+    assert "조회 결과를 확인하지 못해" in answer
+
+
 def test_status_answer_without_calling_the_lookup_is_withheld(ask, tmp_path):
     api = HttpTools(transport=httpx.ASGITransport(app=create_app(tmp_path / "demo.sqlite")))
     draft = {"purchaseRequestId": "pr-demo", "draftVersionNo": 1}
@@ -219,6 +281,9 @@ def test_goods_mixed_with_services_are_not_sent_to_intake_before_consent(ask):
         ["NEW_REQUEST", "OUT_OF_SCOPE"], split=split, text="씰 2개 사고 교체 작업도 맡길게"
     )
     assert "교체 작업" in texts(events)[-1] and AGENTS["intake"].name not in seen
+    included = {"rawText": "씰 2개", "itemName": "씰", "requestedQty": "2", "requestedUom": "개"}
+    data = {"includedLines": [included], "excludedServices": ["교체 작업"]}
+    assert events[-2:] == [("scope.consent.required", data), ("turn.completed", {})]
 
 
 def test_mock_chat_reaches_intake(monkeypatch):
