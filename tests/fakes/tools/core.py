@@ -14,20 +14,29 @@ AS_OF = "2026-12-23T01:00:00Z"
 # Additional callers include code-only operations. This never expands LLM permissions.
 CODE_TOOLS = {
     "intake": {"T-03"},
-    "recommendation": {"T-10", "T-13"},
+    "recommendation": {"T-10", "T-13", "T-34"},
     "metadata": {"T-30"},
-    "quotation": {"T-14", "T-16", "T-17"},
-    "negotiation": {"T-14", "T-18", "T-20"},
+    "quotation": {"T-14", "T-16", "T-17", "T-34"},
+    "negotiation": {"T-14", "T-18", "T-20", "T-34"},
     "event": {"T-16", "T-31"},
-    "erp": {"T-09", "T-21", "T-22", "T-28"},
-    "harness": {"T-24", "T-33", "T-34"},
+    "handoff": {"T-09", "T-21", "T-22", "T-28", "T-34"},
+    "harness": {"T-24", "T-33"},
 }
+# A chat may call these before it has a target, so the header can be left out.
+NO_LINE = {
+    ("intake", "T-02"),
+    ("intake", "T-03"),
+    ("requester", "T-05"),
+    ("requester", "T-23"),
+    ("buyer", "T-23"),
+}
+NO_PR = {"T-02", "T-23"}
 
 
 def callers(tool, method):
     """Agents allowed to call one tool operation. Swagger lists the same set."""
     if tool == "T-17" and method == "GET":
-        return {"negotiation", "erp"}
+        return {"quotation", "negotiation", "handoff"}
     return {k for k, role in AGENTS.items() if tool in role.read_tools} | {
         k for k, tools in CODE_TOOLS.items() if tool in tools
     }
@@ -73,7 +82,16 @@ class Session:
         stage = request.headers.get("X-Stage")
         if self.agent not in callers(tool, request.method) or stage != "DEMO":
             fail(403, "ACTION_NOT_ALLOWED")
+        if (
+            not self.run
+            or not (self.pr or tool in NO_PR)
+            or not (self.line or (self.agent, tool) in NO_LINE)
+        ):
+            fail(422, "VALIDATION_FAILED")
         grant = self.require("grant", self.run)
+        # Leaving a header out never skips the check of the target linked to the run.
+        self.pr = self.pr or grant["pr"]
+        self.line = self.line or grant["line"]
         params = request.path_params
         if (
             self.scenario == "revoked"

@@ -60,6 +60,29 @@ def test_scope_failures_hide_data(client, values, status):
     assert "groups" not in r.text
 
 
+@pytest.mark.parametrize(
+    ("agent", "path", "missing", "status"),
+    [
+        ("intake", "/erp/items?code=ITEM-001", ("X-Pr-Id", "X-Pr-Line-Id"), 200),
+        ("requester", "/sessions", ("X-Pr-Id", "X-Pr-Line-Id"), 200),
+        ("buyer", "/sessions", ("X-Pr-Id", "X-Pr-Line-Id"), 200),
+        ("requester", "/purchase-requests/pr-demo/status", ("X-Pr-Line-Id",), 200),
+        # The run stays linked to pr-demo, so leaving the header out does not widen the scope.
+        ("requester", "/purchase-requests/pr-3/status", ("X-Pr-Line-Id",), 404),
+        ("requester", "/purchase-requests/pr-demo/status", ("X-Pr-Id",), 422),
+        ("buyer", "/purchase-requests/pr-demo/status", ("X-Pr-Line-Id",), 422),
+        ("buyer", "/purchase-request-lines/line-10/work-records", ("X-Pr-Line-Id",), 422),
+        ("buyer", "/sessions", ("X-Run-Id",), 422),
+    ],
+)
+def test_only_chat_tools_may_omit_the_target(client, agent, path, missing, status):
+    sent = {k: v for k, v in headers(agent).items() if k not in missing}
+    r = client.get(ROOT + path, headers=sent)
+    assert r.status_code == status, r.text
+    if status == 422:
+        assert r.json()["error"]["code"] == "VALIDATION_FAILED"
+
+
 def test_history_scope_and_sessions(client):
     records = client.get(LINE + "/work-records", headers=headers("buyer")).json()["data"]["records"]
     assert {r["targetId"] for r in records} == {"line-10", "pr-demo"}
@@ -144,6 +167,7 @@ def test_intake_persists_and_reset_only_demo(tmp_path):
             missingFields=[],
         )
         h["If-Match"] = '"1"'
+        del h["X-Pr-Line-Id"]
         payload = {"versionNo": 1, "lines": [line]}
         r = c.put(PR + "/draft", json=payload, headers=h)
         assert r.json()["data"]["versionNo"] == 2
@@ -203,7 +227,7 @@ def test_new_draft_invalidates_prior_comparison(client):
     assert client.put(PR + "/draft", json=payload, headers=h).status_code == 200
     r = client.post(
         LINE + "/final-reviews",
-        headers=headers("erp"),
+        headers=headers("handoff"),
         json=dict(basisQuoteComparisonId=first["quoteComparisonId"], explanations=[]),
     )
     assert r.status_code == 409

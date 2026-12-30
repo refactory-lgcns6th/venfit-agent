@@ -1,4 +1,4 @@
-"""Local purchase-request budgets and R-02 completion, called only by the harness."""
+"""Local purchase-request budgets and R-02 completion."""
 
 from decimal import Decimal
 from typing import Annotated, Literal
@@ -32,7 +32,21 @@ class Settlement(BaseModel, extra="forbid"):
     errorType: str | None = None
 
 
-class Finish(BaseModel, extra="forbid", str_strip_whitespace=True, str_min_length=1):
+# The backend refuses any other task_run.stop_reason.
+STOP_REASONS = {
+    "MODEL_CALL_LIMIT",
+    "TOKEN_LIMIT",
+    "COST_LIMIT",
+    "PR_BUDGET",
+    "TIME_LIMIT",
+    "REPEATED_CALL",
+    "VALIDATION_FAILED",
+    "TOOL_NOT_ALLOWED",
+    "BUYER_HOLD",
+}
+
+
+class Finish(BaseModel, extra="forbid"):
     status: Literal["DONE", "FAILED", "STOPPED"]
     reason: str | None = None
 
@@ -101,8 +115,14 @@ def usage(taskRunId: str, ctx: Context, body: Reservation | Settlement):
 def finish(taskRunId: str, ctx: Context, body: Finish):
     if ctx.run != "run-demo":
         fail(403, "ACTION_NOT_ALLOWED")
-    if body.status != "DONE" and not body.reason:
+    if body.status == "DONE":
+        body.reason = None
+    elif not (body.reason or "").strip() or (
+        body.status == "STOPPED" and body.reason not in STOP_REASONS
+    ):
         fail(422, "VALIDATION_FAILED")
+    else:
+        body.reason = body.reason[:500]
     previous = ctx.get("finished", ctx.run)
     if previous and previous != body.model_dump():
         fail(403, "ACTION_NOT_ALLOWED")

@@ -57,12 +57,16 @@ def test_mail_and_extraction_require_the_same_line_and_source(api):
 
 
 def test_comparison_versions_are_immutable_and_role_scoped(api):
-    api("erp", COMPARE, status=404)
+    api("handoff", COMPARE, status=404)
+    api("erp", COMPARE, status=403)
+    assert api("handoff", LINE + "/recommendation") == api("buyer", LINE + "/recommendation")
+    api("erp", LINE + "/recommendation", status=403)
     api("negotiation", COMPARE, {}, status=403)
     first = api("quotation", COMPARE, {})
     assert [row["quoteId"] for row in first["rows"]] == ["quote-2", "quote-3"]
     assert all(row["inclusion"] == "INCLUDED" for row in first["rows"])
-    assert first == api("quotation", COMPARE, {}) == api("erp", COMPARE)
+    assert first == api("quotation", COMPARE, {}) == api("handoff", COMPARE)
+    assert first == api("quotation", COMPARE)
     latest = api("quotation", COMPARE, {"assumedOrderDate": "2027-01-02"})
     assert latest["versionNo"] == first["versionNo"] + 1
     assert api("negotiation", COMPARE) == latest
@@ -162,32 +166,32 @@ def test_review_cannot_inject_numbers_and_transfer_excludes_selection_details(ap
         "explanations": [explanation],
     }
     api(
-        "erp",
+        "handoff",
         path,
         dict(review, explanations=[dict(explanation, text="금액 30,000원")]),
         status=422,
     )
     api(
-        "erp",
+        "handoff",
         path,
         dict(review, explanations=[dict(explanation, evidenceIds=["quote-1"])]),
         status=422,
     )
-    result = api("erp", path, review)
-    assert result == api("erp", path, review)
+    result = api("handoff", path, review)
+    assert result == api("handoff", path, review)
     api(
-        "erp",
+        "handoff",
         path,
         dict(review, explanations=[dict(explanation, text="납기 2027-01-21")]),
         status=422,
     )
-    draft = api("erp", LINE + "/erp-transfer-drafts", {})
+    draft = api("handoff", LINE + "/erp-transfer-drafts", {})
     assert [row["quoteId"] for row in draft["targets"]] == ["quote-2", "quote-3"]
     assert all("reason" not in row and "selection" not in row for row in draft["targets"])
     assert explanation["text"] not in str(draft)
-    api("erp", LINE + "/erp-transfer-drafts", {"approve": True}, status=422)
+    api("handoff", LINE + "/erp-transfer-drafts", {"approve": True}, status=422)
     api("quotation", COMPARE, {"assumedOrderDate": "2027-01-03"})
-    api("erp", LINE + "/erp-transfer-drafts", {}, status=409)
+    api("handoff", LINE + "/erp-transfer-drafts", {}, status=409)
 
 
 def test_incomplete_revision_and_unregistered_supplier_stay_out_of_erp(api):
@@ -195,11 +199,11 @@ def test_incomplete_revision_and_unregistered_supplier_stay_out_of_erp(api):
     c = api("quotation", line + "/comparisons", {}, **SECOND)
     assert c["rows"][0]["inclusion"] == "REFERENCE_ONLY"
     api(
-        "erp",
+        "handoff",
         line + "/final-reviews",
         {"basisQuoteComparisonId": c["quoteComparisonId"], "explanations": []},
         **SECOND,
     )
-    draft = api("erp", line + "/erp-transfer-drafts", {}, **SECOND)
+    draft = api("handoff", line + "/erp-transfer-drafts", {}, **SECOND)
     assert not draft["targets"]
     assert any(row["reason"] == "ERP_UNREGISTERED" for row in draft["excluded"])

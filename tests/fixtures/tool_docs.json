@@ -343,7 +343,7 @@
     }
   },
   "T-34_finish": {
-    "agent": "harness",
+    "agent": "quotation",
     "params": {
       "taskRunId": "run-demo"
     },
@@ -1184,7 +1184,7 @@
     }
   },
   "T-21_final_review": {
-    "agent": "erp",
+    "agent": "handoff",
     "params": {
       "purchaseRequestLineId": "line-10"
     },
@@ -1214,7 +1214,7 @@
     }
   },
   "T-22_transfer": {
-    "agent": "erp",
+    "agent": "handoff",
     "params": {
       "purchaseRequestLineId": "line-10"
     },
