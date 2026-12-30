@@ -1,7 +1,9 @@
+import asyncio
 from contextlib import closing
 from pathlib import Path
 
 import pytest
+from anthropic import APITimeoutError
 from dotenv import dotenv_values
 from fastapi.testclient import TestClient
 from langchain.agents import create_agent
@@ -51,6 +53,26 @@ def test_example_config_builds_local_models_without_calling_them(monkeypatch):
     assert model.model == settings["LLM_MODEL_DEFAULT"]
     assert model.max_retries == 0
     assert local_anthropic_model(upper=True).model == settings["LLM_MODEL_UPPER"]
+
+
+def test_model_call_gives_up_when_the_connection_stalls(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "anthropic")
+    monkeypatch.setenv("LLM_MODEL_DEFAULT", "test-model")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-only")
+    assert local_anthropic_model().default_request_timeout == 60
+
+    async def silent(reader, writer):
+        await reader.read()  # 요청만 받고 답하지 않는다.
+        writer.close()
+
+    async def call():
+        async with await asyncio.start_server(silent, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            monkeypatch.setenv("ANTHROPIC_BASE_URL", f"http://127.0.0.1:{port}")
+            await asyncio.wait_for(local_anthropic_model(timeout=0.2).ainvoke("합성 질문"), 3)
+
+    with pytest.raises(APITimeoutError):
+        asyncio.run(call())
 
 
 @pytest.mark.parametrize("missing", ["LLM_PROVIDER", "LLM_MODEL_DEFAULT", "ANTHROPIC_API_KEY"])
