@@ -133,9 +133,16 @@ test('사전 동의 설정이 true일 때만 Anthropic 확인창을 생략한다
   globalThis.confirm = prompt
   t.after(() => { delete globalThis.confirm })
   for (const value of ['true', 'false', '1']) {
-    const { module } = await runnerImport(`${import.meta.dirname}/src/app/api.ts`, {
+    const options = {
       define: { 'import.meta.env.VITE_ANTHROPIC_PREAPPROVED': JSON.stringify(value) },
-    })
+    }
+    const { module } = await runnerImport(`${import.meta.dirname}/src/app/api.ts`, options)
+    const { module: lab } = await runnerImport(`${import.meta.dirname}/src/app/Lab.tsx`, options)
+    const renderModel = mode => renderToStaticMarkup(createElement(lab.ModelSelect, { lab: { mode } }))
+    assert.ok(renderModel('mock').includes('모의 응답'))
+    assert.ok(renderModel('anthropic').includes('Anthropic · 유료'))
+    assert.equal(renderModel('anthropic').includes('합성 데이터만'), value !== 'true')
+    assert.equal(module.anthropicNote.includes('합성 데이터만'), value !== 'true')
     prompt.mock.resetCalls()
     assert.deepEqual(module.confirmTurn('연습', 'mock'), { text: '연습', mode: 'mock' })
     for (const text of ['질문', '후속 질문']) {
