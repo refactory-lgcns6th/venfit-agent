@@ -26,7 +26,7 @@
 /* 기본 모드의 실행 기록과 입력칸은 밝은 바탕을 유지한다. */
 :root:not([data-theme~="team"]) .lab {
   --bg: var(--canvas);
-  background: linear-gradient(180deg, #191B3E, #0F1129);
+  background: linear-gradient(180deg, #34364B, #262838);
   color: white;
 }
 :root:not([data-theme~="team"]) .lab :is(.panel-head, section + section) { border-color: var(--side-on); }

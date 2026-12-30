@@ -70,11 +70,22 @@ async def check_scope(
         # 동의(U-015)는 새 초안만 만든다. 작성 중인 초안을 고치는 말에는 쓰지 않는다.
         if not changes_draft:
             return _ask_consent(result, split)
+    # 나누기를 믿지 못해 다시 묻는 중이므로, 요청자가 실제로 한 말만 보여 준다.
+    changes = [q for q in split.registeredChanges if _has(_plain(text), _plain(q))] if split else []
     answer = (
         "접수할 수 없는 일이 함께 있어 새 요청이나 초안을 아직 처리하지 않았습니다. "
         "진행하시려면 부품·자재나 초안에 관한 내용만 다시 알려 주세요."
     )
+    answer = "\n".join([answer, *_registered(changes)])
     return replace(result, status="DONE", answer=answer, reason="SCOPE_RESTATE_REQUIRED")
+
+
+def _registered(changes: list[str]) -> list[str]:
+    """등록한 요청의 수정과 취소는 동의받을 일이 아니라 따로 안내한다."""
+    if not changes:
+        return []
+    title = "이미 등록한 요청은 고칠 수 없어 ERP에서 삭제해야 합니다"
+    return [title, *(f"- {_plain(quote)}" for quote in changes)]
 
 
 def _plain(text: str) -> str:
@@ -171,7 +182,14 @@ def _ask_consent(result: RunResult, split: ScopeSplit) -> RunResult:
         "접수하지 않는 일을 빼고 위 품목만 진행할까요? 동의하시기 전에는 초안을 만들지 않습니다."
     )
     answer = "\n".join(
-        ["접수할 품목", *shown, "접수하지 않는 일", *(f"- {quote}" for quote in excluded), question]
+        [
+            "접수할 품목",
+            *shown,
+            "접수하지 않는 일",
+            *(f"- {quote}" for quote in excluded),
+            *_registered(split.registeredChanges),
+            question,
+        ]
     )
     artifact = ToolArtifact(EVENT, {"includedLines": lines, "excludedServices": excluded})
     return replace(result, answer=answer, reason="SCOPE_CONSENT_REQUIRED", artifacts=(artifact,))

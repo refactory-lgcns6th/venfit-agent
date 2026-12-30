@@ -15,7 +15,7 @@ from .harness.model import local_anthropic_model
 from .harness.state import ToolError
 from .log import current_trace
 from .service import ApiError, ErrorResponse, verify_caller
-from .tools.reinquiry_mail import QUESTIONS, draft_reinquiry, writer
+from .tools.reinquiry_mail import QUESTIONS, TIMEOUT, draft_reinquiry, writer
 from .tools.rfq_mail import DraftFailed
 
 logger = logging.getLogger(__name__)
@@ -84,7 +84,7 @@ async def compare_quotes(run: RunRequest, tools: ToolClient, caller: dict[str, s
 
 @lru_cache
 def reinquiry_writer() -> ExecutionHarness:
-    return writer(local_anthropic_model())
+    return writer(local_anthropic_model(timeout=TIMEOUT))
 
 
 async def write_reinquiry(run: RunRequest, tools: ToolClient, caller: dict[str, str]) -> None:
