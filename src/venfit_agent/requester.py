@@ -82,10 +82,12 @@ def _require_lookup(result: RunResult, tools: tuple[str, ...]) -> RunResult:
     reason = None
     if not any(call.name in tools and call.status == "OK" for call in result.calls):
         reason = "LOOKUP_REQUIRED"
+    received = [artifact.data for artifact in _lookups(result)]
+    looked_up = sum(call.name == "T-05" for call in result.calls)
     try:
-        for artifact in result.artifacts:
-            if artifact.tool_id == "T-05":
-                _StatusLookup.model_validate(artifact.data)
+        # 빈 응답(null)은 근거로 남지 않으므로 조회 횟수와 비교해 찾는다. 실패한 조회는 여기까지 오지 않는다.
+        for data in received + [None] * (looked_up - len(received)):
+            _StatusLookup.model_validate(data)
     except ValidationError:
         # 예외 메시지에 조회 내용이 들어 있어 남기지 않는다.
         scope = result.scope

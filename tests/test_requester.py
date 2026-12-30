@@ -431,6 +431,7 @@ def without(data, key):
 @pytest.mark.parametrize(
     "data",
     [
+        None,
         [],
         {},
         {"candidates": None, "status": None},

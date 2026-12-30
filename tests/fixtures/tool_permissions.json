@@ -2,7 +2,7 @@
   "tenant_id": "demo",
   "stage": "DEMO",
   "running": true,
-  "lines": {"line-10": "pr-demo", "line-50": "pr-3"},
+  "lines": {"line-10": "pr-demo"},
   "actors": {
     "local-buyer": {
       "buyer": ["T-06", "T-26"],

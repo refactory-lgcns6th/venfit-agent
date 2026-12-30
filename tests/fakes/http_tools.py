@@ -20,8 +20,6 @@ from .tools.server import headers
 URL = "http://127.0.0.1:18081/tools/v1"
 LINE = "/purchase-request-lines/line-10"
 ACTORS = {("local-buyer", "buyer"), ("local-requester", "requester")}
-# 요청자가 조회할 수 있는 구매요청과, 그 구매요청으로 만든 더미 실행
-REQUESTER_RUNS = {"pr-demo": {"run": "chat-demo"}, "pr-3": {"pr": "pr-3", "line": "line-50"}}
 LOOKUPS = {
     "T-05": ("/purchase-requests/pr-demo/status", {}, "현재 구매요청의 품목별 진행 상태"),
     "T-06": ("/briefing", {}, "오늘의 업무 브리핑"),
@@ -54,10 +52,8 @@ class HttpTools:
         self.transport = transport
         self.scenario = scenario
 
-    async def request(
-        self, method, path, payload=None, *, agent="harness", params=None, key=None, pr="pr-demo"
-    ):
-        h = headers(agent, **REQUESTER_RUNS[pr])
+    async def request(self, method, path, payload=None, *, agent="harness", params=None, key=None):
+        h = headers(agent, run="chat-demo")
         h["X-Demo-Scenario"] = self.scenario
         if key:
             h["Idempotency-Key"] = str(key)
@@ -118,20 +114,19 @@ class HttpTools:
         ) -> tuple[str, dict]:
             """본인 구매요청의 진행 상태. 요청자가 PR 번호나 품목명을 말했으면 그 값을 넣는다."""
             scope = runtime.context.scope
-            pr = scope.purchase_request_id
-            if (scope.tenant_id, scope.actor_id, scope.agent_id) != (
-                "demo",
-                "local-requester",
-                "requester",
-            ) or pr not in REQUESTER_RUNS:
+            if (
+                scope.tenant_id,
+                scope.actor_id,
+                scope.agent_id,
+                scope.purchase_request_id,
+            ) != ("demo", "local-requester", "requester", "pr-demo"):
                 raise ValueError("합성 요청자의 구매요청 범위를 확인하세요.")
             await self.check()
             query = {"erpPrNo": erp_pr_no, "itemName": item_name}
             data = await self.request(
                 "GET",
-                f"/purchase-requests/{pr}/status",
+                "/purchase-requests/pr-demo/status",
                 agent=scope.agent_id,
-                pr=pr,
                 params={k: v for k, v in query.items() if v},
             )
             return json.dumps(data, ensure_ascii=False), data
