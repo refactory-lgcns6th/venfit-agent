@@ -72,21 +72,37 @@ def records(ctx: Context, line_id: LineId, request: Request, kind: str | None = 
 def status(ctx: Context, pr_id: PrId, request: Request):
     q = request.query_params
     if "itemName" in q or "erpPrNo" in q:
+        # 등록한 본인 요청에서만 찾는다. 경로의 구매요청은 바뀌지 않는다.
         matches = [
-            {"purchaseRequestId": pr["purchaseRequestId"], "erpPrNo": pr["erpPrNo"]}
+            (pr, lines)
             for pr, lines in visible(ctx)
-            if pr["erpPrNo"] == q.get("erpPrNo", pr["erpPrNo"])
+            if pr["erpPrNo"]
+            and pr["erpPrNo"] == q.get("erpPrNo", pr["erpPrNo"])
             and any(q.get("itemName", "") in line["itemName"] for line in lines)
         ]
-        if len(matches) != 1 or matches[0]["purchaseRequestId"] != pr_id:
-            return {"candidates": matches}
-    pr = ctx.require("pr", pr_id)
+        if len(matches) != 1:
+            return {
+                "candidates": [
+                    {
+                        "purchaseRequestId": pr["purchaseRequestId"],
+                        "erpPrNo": pr["erpPrNo"],
+                        "itemNames": [line["itemName"] for line in lines],
+                    }
+                    for pr, lines in matches
+                ]
+            }
+        [(pr, lines)] = matches
+    else:
+        pr = ctx.require("pr", pr_id)
+        lines = [ctx.require("line", key) for key in pr["lines"]]
     return {
         "status": {
+            "purchaseRequestId": pr["purchaseRequestId"],
+            "erpPrNo": pr["erpPrNo"],
             "stage": "IN_PROGRESS",
             "lines": [
                 {"erpItemCode" if k == "itemCode" else k: v for k, v in line.items()}
-                for line in (ctx.require("line", key) for key in pr["lines"])
+                for line in lines
             ],
             "asOf": AS_OF,
         }

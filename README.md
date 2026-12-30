@@ -57,6 +57,8 @@ python -m uvicorn tests.local_chat:app --app-dir src --host 127.0.0.1 --port 801
 | 역할 | 예시 질문 | 모의 모델에서 확인할 결과 |
 | --- | --- | --- |
 | 요청자 | 볼트 10개 구매 요청 | 요청 접수에 위임하고 희망 입고일을 질문. 등록 0건 |
+| 요청자 | 모터 건 상태 알려줘 | 의도 분류 → T-05 조회. 해당하는 구매요청이 여러 건이면 고르는 버튼 표시 |
+| 요청자 | 볼트 10개 구매 요청하고 설치도 해줘 | 접수하지 않는 일을 나눠 보여 주고, 남긴 품목만 요청하는 버튼 표시 |
 | 구매 담당자 | 오늘 할 일 보여줘 | T-06 한 번 호출. 회신 1건과 승인 목록 조회 실패를 구분 |
 | 구매 담당자 | 10번 품목 기록 보여줘 | T-26으로 품목행을 조회하고 기록이 없다고 응답 |
 | 구매 담당자 | 10번 품목 업체 추천해줘 | 업체 추천 → 모의 T-10 예약 → 메타데이터 수집 → 업체 추천에서 근거 검토 |
@@ -64,7 +66,7 @@ python -m uvicorn tests.local_chat:app --app-dir src --host 127.0.0.1 --port 801
 | 구매 담당자 | 10번 품목 협상 도와줘 | 협상 에이전트에 위임 |
 | 구매 담당자 | 견적 메일 보내줘 | 하네스가 허용되지 않은 호출을 차단. 발송 0건 |
 
-유료 호출에는 더미 API와 [개인 한도 설정](docs/local-tool-experiments.md#실모델과-ai-채점)이 필요합니다. **Anthropic · 유료**를 선택하고 안내를 확인한 뒤 질문을 보내면 서버가 저장소 루트의 `.env`에서 [모델 설정](.env.example)을 읽습니다. `LLM_PROVIDER=anthropic`, `LLM_MODEL_DEFAULT`, `ANTHROPIC_API_KEY`가 필요합니다. 해당 대화의 이전 발화와 질문, 모의 도구 결과가 Anthropic으로 전송되며 비용이 발생할 수 있습니다. 합성 자료만 입력하세요. 설정 변경 후에는 테스트 서버를 다시 시작하세요.
+유료 호출에는 더미 API와 [개인 한도 설정](docs/local-tool-experiments.md#실모델과-ai-채점)이 필요합니다. **Anthropic · 유료**를 선택하고 안내를 확인한 뒤 질문을 보내면 서버가 저장소 루트의 `.env`에서 [모델 설정](.env.example)을 읽습니다. `LLM_PROVIDER=anthropic`, `LLM_MODEL_DEFAULT`, `ANTHROPIC_API_KEY`가 필요합니다. 구매 담당자는 해당 대화의 이전 발화와 질문, 모의 도구 결과가, 요청자는 이번 질문과 모의 도구 결과가 Anthropic으로 전송되며 비용이 발생할 수 있습니다. 합성 자료만 입력하세요. 설정 변경 후에는 테스트 서버를 다시 시작하세요.
 
 위임 시 한 질문에 모델을 여러 번 호출할 수 있습니다. 두 모드 모두 업무 데이터는 모의 백엔드에서 가져옵니다. 대화는 계정별 로컬 SQLite에 저장합니다. 새 대화에는 이전 발화가 전달되지 않습니다. T-10은 품목행당 3회입니다. JSON 단독 모드에서는 프로세스 재시작으로, HTTP 모드에서는 명시적인 더미 DB 초기화로 복원합니다. [테스트 서버](tests/local_chat.py)의 `POST /chat`은 기존 단일 질문용이며 [화면](tests/chat_ui/src/app/RealApp.tsx)은 로컬 전용 `/api/sessions`를 사용합니다. 계정 선택은 합성 역할을 바꾸는 기능입니다. 외부에 공개하지 마세요.
 
@@ -79,7 +81,7 @@ curl -sS --fail -N http://127.0.0.1:8010/agent/v1/chat \
   --data '{"taskRunId":"run-03","conversationId":"conversation-01","turnId":"turn-02","channel":"BUYER","text":"오늘 할 일 보여줘"}'
 ```
 
-SSE로 `turn.started` → `intent` → `message.delta` → `turn.completed`가 도착합니다. 구매 담당자의 답변은 한 조각으로 보냅니다. `channel`을 `REQUESTER`로 바꾸고 `볼트 10개 구매 요청`을 보내면 의도를 분류한 뒤 요청 접수로 넘어갑니다. [R-01 테스트](tests/test_chat_api.py)에서 실행 ID 유지, 채널별 조회 제한, 정상·부분 실패·전체 실패를 확인합니다.
+SSE로 `turn.started` → `intent` → `message.delta` → `turn.completed`가 도착합니다. 구매 담당자의 답변은 한 조각으로 보냅니다. `channel`을 `REQUESTER`로 바꾸고 `볼트 10개 구매 요청`을 보내면 의도를 분류한 뒤 요청 접수로 넘어갑니다. 상태 질문에는 `purchaseRequestId`를 `pr-demo`, `draftVersionNo`를 1로 함께 보냅니다. [R-01 테스트](tests/test_chat_api.py)에서 실행 ID 유지, 채널별 조회 제한, 정상·부분 실패·전체 실패를 확인합니다.
 
 ## 공통 실행 하네스 확인
 

@@ -76,6 +76,8 @@
     "response": {
       "data": {
         "status": {
+          "purchaseRequestId": "pr-demo",
+          "erpPrNo": "PR-0001",
           "stage": "IN_PROGRESS",
           "lines": [
             {

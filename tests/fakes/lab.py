@@ -197,7 +197,11 @@ def install_lab(app, run, http_enabled, draft_rfq):
         chips = (
             ["오늘 할 일 보여줘", "10번 품목 기록 보여줘", "견적 요청 준비해줘"]
             if buyer
-            else ["볼트 10개 구매 요청", "밸브 2개 구매 요청", "내 구매 요청 상태 조회"]
+            else [
+                "볼트 10개 구매 요청",
+                "볼트 10개 구매 요청하고 설치도 해줘",
+                "모터 건 상태 알려줘",
+            ]
         )
         items = [
             dict(
