@@ -64,7 +64,6 @@ def test_mock_explains_unsupported_requests_without_tools(client):
     ("channel", "text", "path"),
     [
         ("REQUESTER", "볼트 10개 구매 요청", ["requester", "intake"]),
-        ("REQUESTER", "내 구매 요청 상태 조회", ["requester"]),
         ("BUYER", "10번 품목 견적 비교해줘", ["buyer", "quotation"]),
         ("BUYER", "10번 품목 협상 도와줘", ["buyer", "negotiation"]),
         (
@@ -82,6 +81,13 @@ def test_chat_shows_agent_path_and_never_writes(client, channel, text, path):
     assert turn["path"] == path and turn["status"] == "DONE"
     assert {c["name"] for c in turn["calls"]} <= {"model", "T-06", "T-10", "T-26"}
     assert list(dict.fromkeys(c["agent_id"] for c in turn["calls"])) == list(dict.fromkeys(path))
+
+
+def test_requester_status_needs_the_dummy_api(client):
+    payload = {"text": "내 구매 요청 상태 조회", "channel": "REQUESTER"}
+    turn = client.post("/chat", json=payload).json()
+    assert (turn["status"], turn["reason"]) == ("STOPPED", "LOOKUP_UNAVAILABLE")
+    assert turn["path"] == ["requester"] and "조회 결과를 확인하지 못해" in turn["answer"]
 
 
 def test_client_cannot_start_a_business_agent(client):
