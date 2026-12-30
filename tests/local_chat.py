@@ -28,7 +28,7 @@ from venfit_agent.chat import (
 )
 from venfit_agent.consent import splitter
 from venfit_agent.harness import ExecutionHarness, RunContext
-from venfit_agent.harness.model import local_anthropic_model
+from venfit_agent.harness.model import LocalModelConfigError, local_anthropic_model
 from venfit_agent.harness.progress import collect_content
 from venfit_agent.intent import classifier
 from venfit_agent.orchestration import AgentGraph
@@ -225,7 +225,7 @@ def mock_execution(
         conversation_id=turn.conversation_id,
         turn_id=turn.turn_id,
         purchase_request_id="pr-demo" if line else turn.purchase_request_id,
-        purchase_request_line_id="line-10" if line else None,
+        purchase_request_line_id="line-10" if line else turn.purchase_request_line_id,
     )
     tools = set()
     handoffs = set()
@@ -338,6 +338,8 @@ async def execute(question, session=None, vendor_id=None):
                     for m in session["messages"][:-1]
                     if m["role"] in {"user", "assistant"} and m["text"]
                 ]
+        except LocalModelConfigError as exc:
+            raise HTTPException(503, str(exc)) from None
         except ValueError:
             raise HTTPException(
                 503, ".env의 Anthropic 키·모델·한도·단가 설정을 확인해 주세요."

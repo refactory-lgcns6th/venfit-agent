@@ -15,7 +15,7 @@ from venfit_agent.harness.middleware import MAX_TOOL_CALLS
 from venfit_agent.harness.state import ToolArtifact
 from venfit_agent.intent import Intent
 from venfit_agent.orchestration import AgentGraph
-from venfit_agent.requester import ROUTES, SHARES, _split_targets, run_intent, run_turn
+from venfit_agent.requester import NOT_SAVED, ROUTES, SHARES, _split_targets, run_intent, run_turn
 from venfit_agent.roles import AGENTS
 
 from .fakes.backend import FakePermissions, grant_test_tools
@@ -653,7 +653,10 @@ def test_one_failed_part_does_not_drop_the_others():
 
     # 조회하지 않은 상태 답변은 버리지만, 뒤의 요청 접수는 이어서 처리한다.
     results, _ = turn(["STATUS", "NEW_REQUEST"], lambda _: AIMessage(content="답변"))
-    assert [(r.reason, r.answer) for r in results] == [("LOOKUP_REQUIRED", None), (None, "답변")]
+    assert [(r.reason, r.answer) for r in results] == [
+        ("LOOKUP_REQUIRED", None),
+        (None, f"답변\n\n{NOT_SAVED}"),
+    ]
 
 
 def test_finished_status_answer_stays_when_permission_is_lost_later():

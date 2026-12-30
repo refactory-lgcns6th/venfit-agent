@@ -3,7 +3,7 @@ import type { Home as HomeData } from '../../shared/contract'
 import { ChatScreen } from '../components/ChatScreen'
 import type { SidebarProps } from '../components/Sidebar'
 import type { LabSettings } from './Lab'
-import { api, confirmTurn, stamp, type Turn } from './api'
+import { anthropicNote, api, confirmTurn, stamp, type Turn } from './api'
 import { BriefList } from './cards'
 import { FlowText } from './FlowText'
 
@@ -57,7 +57,7 @@ export function Home({ sidebar, onStart, lab }: { sidebar: SidebarProps; lab: La
       lab={lab}
       header={<span className="top-meta">{today()}</span>}
       home
-      note={lab.mode === 'anthropic' ? '유료 모델 · 합성 데이터만 입력해 주세요.' : '로컬 실험실 · 메일 발송과 ERP 전송은 모의로 진행돼요.'}
+      note={lab.mode === 'anthropic' ? anthropicNote : '로컬 실험실 · 메일 발송과 ERP 전송은 모의로 진행돼요.'}
       chips={home?.chips ?? []}
       predictions={home?.chips ?? []}
       placeholder=""

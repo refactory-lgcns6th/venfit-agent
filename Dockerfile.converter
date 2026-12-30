@@ -4,13 +4,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
 COPY requirements.txt requirements-pdf.txt ./
 # 서버에 필요한 것만 requirements.txt의 버전으로 설치함. torch는 GPU용 파일이 없는 CPU용을 받음
+# pip과 setuptools는 실행에 필요 없고 취약점 검사에 걸려 설치 뒤 지움
 # 모델은 이미지에 넣음. 파드에서는 인터넷이 막혀 있어 실행 중에 받을 수 없음
 RUN pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu \
     && grep -E '^(fastapi|uvicorn|PyJWT)' requirements.txt > requirements-server.txt \
     && pip install --no-cache-dir -r requirements-pdf.txt -r requirements-server.txt \
     && HOME=/tmp docling-tools models download layout tableformer easyocr --easyocr-lang ko --easyocr-lang en -o /models \
     && rm -rf /tmp/* /tmp/.[!.]* \
-    && pip uninstall -y pip
+    && pip uninstall -y pip setuptools
 COPY src/ src/
 # 파일 시스템이 읽기 전용이라 EasyOCR이 쓰는 홈 폴더를 /tmp로 둠
 ENV HOME=/tmp DOCLING_ARTIFACTS_PATH=/models HF_HUB_OFFLINE=1

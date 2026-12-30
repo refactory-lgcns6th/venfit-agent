@@ -38,6 +38,9 @@ TARGET_FOCUS = (
     "다른 구매요청은 조회하거나 언급하지 않는다."
 )
 
+# shortcut: 접수 모델이 저장한 것처럼 답할 수 있어 코드가 붙인다. T-03으로 초안을 저장하면 지운다.
+NOT_SAVED = "아직 초안에 저장되지 않았습니다. 채팅으로 저장하는 기능은 준비 중입니다."
+
 
 def _require_lookup(result: RunResult, tools: tuple[str, ...]) -> RunResult:
     """조회에 성공한 답변만 통과시킨다. 조회 내용과 답변이 맞는지는 보지 않는다."""
@@ -211,6 +214,8 @@ async def run_turn(
         answers = await run_intent(
             graph, scope, text, part[0], focus=focus if len(parts) > 1 else ""
         )
+        if handoff == "intake" and answers[0].answer:
+            answers = [replace(answers[0], answer=f"{answers[0].answer}\n\n{NOT_SAVED}")]
         return [replace(answers[0], calls=checked + answers[0].calls), *answers[1:]]
 
     for (_, handoff), part in parts.items():

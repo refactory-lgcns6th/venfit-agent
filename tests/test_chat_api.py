@@ -26,6 +26,10 @@ TURN = {
 }
 
 
+DRAFT = {"channel": "REQUESTER", "purchaseRequestId": "pr-demo", "draftVersionNo": 1}
+LINE = {"purchaseRequestId": "pr-demo", "purchaseRequestLineId": "line-10"}
+
+
 def events(response):
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/event-stream")
@@ -118,6 +122,13 @@ def test_requester_and_general_questions_never_read_buyer_data(backend, patch):
         {"draftVersionNo": 0},
         {"purchaseRequestId": " ", "draftVersionNo": 0},
         {"purchaseRequestId": "draft-01", "draftVersionNo": -1},
+        {"purchaseRequestLineId": "line-01"},
+        {"purchaseRequestId": "pr-01", "purchaseRequestLineId": " "},
+        {"purchaseRequestId": "pr-01", "draftVersionNo": 1},
+        {"purchaseRequestId": "pr-01", "purchaseRequestLineId": "line-01", "draftVersionNo": 1},
+        {"channel": "REQUESTER", "purchaseRequestId": "draft-01"},
+        {"channel": "REQUESTER", "purchaseRequestId": "pr-01", "purchaseRequestLineId": "line-01"},
+        DRAFT | {"purchaseRequestLineId": "line-01"},
     ],
 )
 def test_bad_input_is_rejected_before_execution(backend, patch):
@@ -152,22 +163,30 @@ def test_verified_scope_is_bound_to_the_turn(backend, monkeypatch):
     assert response.status_code == 403 and not backend.calls
 
 
-DRAFT = {"channel": "REQUESTER", "purchaseRequestId": "pr-demo", "draftVersionNo": 1}
-
-
-def test_linked_draft_is_accepted(backend):
+@pytest.mark.parametrize("target", [DRAFT, LINE])
+def test_linked_target_is_accepted(backend, target):
     with TestClient(app) as client:
-        events(client.post(PATH, json=TURN | DRAFT, headers=HEADERS))
+        events(client.post(PATH, json=TURN | target, headers=HEADERS))
 
 
-def test_draft_must_match_the_verified_scope(backend, monkeypatch):
-    def other_draft(turn: ChatTurn):
-        return local_chat.mock_execution(turn.model_copy(update={"purchase_request_id": "other"}))
+@pytest.mark.parametrize(
+    ("target", "field"),
+    [
+        (DRAFT, "purchase_request_id"),
+        (LINE, "purchase_request_id"),
+        (LINE, "purchase_request_line_id"),
+    ],
+)
+def test_target_must_match_the_verified_scope(backend, monkeypatch, target, field):
+    def other(turn: ChatTurn):
+        return local_chat.mock_execution(turn.model_copy(update={field: "other"}))
 
-    monkeypatch.setitem(app.dependency_overrides, resolve_chat, other_draft)
+    monkeypatch.setitem(app.dependency_overrides, resolve_chat, other)
     with TestClient(app) as client:
-        response = client.post(PATH, json=TURN | DRAFT, headers=HEADERS)
-    assert response.status_code == 403
+        # 도구가 없는 일반 질문은 권한을 조회하지 않으므로 대조만으로 거절해야 한다.
+        body = TURN | target | {"text": "일반 질문"}
+        response = client.post(PATH, json=body, headers=HEADERS)
+    assert response.status_code == 403 and not backend.calls
 
 
 def test_r01_line_tool_without_a_line_is_not_advertised(backend, monkeypatch):

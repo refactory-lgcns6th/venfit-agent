@@ -2,6 +2,7 @@ import pytest
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 
+from venfit_agent.harness.model import local_anthropic_model
 from venfit_agent.main import app as service
 
 from . import local_chat
@@ -108,6 +109,37 @@ def test_other_origins_cannot_use_the_model(client):
         == 403
     )
     assert client.post("/chat", headers={"Host": "example.org"}, json=payload).status_code == 400
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"ANTHROPIC_API_KEY": " "},
+        {"LLM_PROVIDER": "private"},
+        {"LLM_MODEL_DEFAULT": ""},
+        {
+            "VENFIT_MAX_CALLS": "",
+            "VENFIT_MAX_TOKENS": "private",
+            "VENFIT_MAX_USD": "0",
+            "VENFIT_INPUT_USD_PER_M": "-1",
+            "VENFIT_OUTPUT_USD_PER_M": "NaN",
+        },
+    ],
+)
+def test_live_mode_reports_only_invalid_setting_names(client, monkeypatch, invalid):
+    monkeypatch.setattr(local_chat, "load_dotenv", lambda *_: None)
+    monkeypatch.setattr(local_chat, "local_anthropic_model", local_anthropic_model)
+    for name, value in {
+        "LLM_PROVIDER": "anthropic",
+        "LLM_MODEL_DEFAULT": "test-model",
+        "ANTHROPIC_API_KEY": "private",
+        **invalid,
+    }.items():
+        monkeypatch.setenv(name, value)
+    error = client.post("/chat", json={"mode": "anthropic", "text": "테스트"})
+    assert error.status_code == 503
+    assert all(name in error.text for name in invalid)
+    assert "private" not in error.text
 
 
 def test_live_mode_requires_explicit_selection_and_local_config(client, monkeypatch):

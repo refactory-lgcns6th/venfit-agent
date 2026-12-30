@@ -1,22 +1,28 @@
 """R-01. Only the service authentication layer can supply an execution scope."""
 
 import json
+import logging
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from typing import Annotated, Literal, Self
 
 from fastapi import Depends, FastAPI
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, model_validator
 
+from .consent import splitter
 from .harness import ExecutionHarness, RunContext, RunResult
-from .harness.permissions import PermissionDeniedError
-from .intent import classify
+from .harness.model import local_anthropic_model
+from .harness.permissions import PermissionDeniedError, role_permissions
+from .intent import classifier, classify
 from .log import current_trace
 from .orchestration import AgentGraph
 from .requester import ROUTES, run_turn
 from .roles import AgentId
 from .service import ApiError, ErrorResponse, verify_caller
+
+logger = logging.getLogger(__name__)
 
 PATH = "/agent/v1/chat"
 
@@ -27,14 +33,20 @@ class ChatTurn(BaseModel, extra="forbid", str_strip_whitespace=True, str_min_len
     turn_id: str = Field(alias="turnId")
     channel: Literal["REQUESTER", "BUYER"]
     text: str
-    # 요청자 대화에 연결된 초안. 품목행이 아직 없는 빈 초안일 수 있다.
+    # 요청자는 대화에 연결된 초안(아직 빈 초안일 수 있음), 구매 담당자는 품목별 대화의 구매요청
     purchase_request_id: str | None = Field(default=None, alias="purchaseRequestId")
     draft_version_no: int | None = Field(default=None, alias="draftVersionNo", ge=0)
+    purchase_request_line_id: str | None = Field(default=None, alias="purchaseRequestLineId")
 
     @model_validator(mode="after")
-    def check_draft(self) -> Self:
-        if (self.purchase_request_id is None) != (self.draft_version_no is None):
-            raise ValueError("초안은 구매요청 ID와 버전이 모두 필요합니다.")
+    def check_target(self) -> Self:
+        pair, other = self.draft_version_no, self.purchase_request_line_id
+        if self.channel == "BUYER":
+            pair, other = other, pair
+        if (self.purchase_request_id is None) != (pair is None) or other is not None:
+            raise ValueError(
+                "초안은 버전, 품목별 대화는 품목행 ID가 구매요청 ID와 함께 필요합니다."
+            )
         return self
 
 
@@ -65,11 +77,36 @@ class RequesterExecution:
     splitter: ExecutionHarness
 
 
+@lru_cache
+def _requester() -> tuple[AgentGraph, ExecutionHarness, ExecutionHarness]:
+    model = local_anthropic_model()
+    # shortcut: 연결한 조회 도구가 없어 상태 질문에는 확인하지 못했다고 답한다. T-05와 T-23을 만들면 넣는다.
+    harness = ExecutionHarness(model, lookup_permissions=role_permissions)
+    return AgentGraph(harness), classifier(model), splitter(model)
+
+
 def resolve_chat(
     turn: ChatTurn, caller: Annotated[None, Depends(verify_caller)]
 ) -> ChatExecution | RequesterExecution:
-    # No trusted task_run lookup is configured yet.
-    raise ApiError(503, "POLICY_UNAVAILABLE", "실행 권한을 확인할 수 없습니다.")
+    """호출자를 확인한 뒤에만 불리므로 백엔드가 보낸 값을 그대로 실행 범위로 쓴다."""
+    if turn.channel == "BUYER":
+        raise ApiError(503, "POLICY_UNAVAILABLE", "구매 담당자 채팅은 아직 지원하지 않습니다.")
+    try:
+        graph, intents, split = _requester()
+    except ValueError as exc:
+        logger.error("모델 설정 확인 실패: %s", type(exc).__name__)
+        raise ApiError(503, "POLICY_UNAVAILABLE", "모델 설정을 확인할 수 없습니다.") from None
+    scope = RunContext(
+        task_run_id=turn.task_run_id,
+        trace_id=current_trace.get(),
+        agent_id="requester",
+        stage="CHAT",
+        channel=turn.channel,
+        conversation_id=turn.conversation_id,
+        turn_id=turn.turn_id,
+        purchase_request_id=turn.purchase_request_id,
+    )
+    return RequesterExecution(scope, graph, intents, split)
 
 
 def _event(name: str, **data: object) -> str:
@@ -126,6 +163,7 @@ async def chat(
         or scope.channel != turn.channel
         or scope.agent_id != turn.channel.lower()
         or turn.purchase_request_id not in (None, scope.purchase_request_id)
+        or turn.purchase_request_line_id not in (None, scope.purchase_request_line_id)
     ):
         raise ApiError(403, "FORBIDDEN", "대화와 실행 범위가 일치하지 않습니다.")
 

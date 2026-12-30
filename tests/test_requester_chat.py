@@ -14,6 +14,7 @@ from venfit_agent.harness import ExecutionHarness, RunContext, ToolGrant
 from venfit_agent.intent import classifier
 from venfit_agent.main import app
 from venfit_agent.orchestration import AgentGraph
+from venfit_agent.requester import NOT_SAVED
 from venfit_agent.roles import AGENTS
 
 from .fakes.backend import FakePermissions
@@ -103,7 +104,7 @@ def test_each_part_is_answered_in_order_with_its_own_intent_event(ask):
         ("intent", {"intentKind": "GENERAL", "toolInvocationAllowed": False}),
         ("intent", {"intentKind": "NEW_REQUEST", "toolInvocationAllowed": False}),
         ("message.delta", {"text": f"{requester_name} 답변"}),
-        ("message.delta", {"text": f"\n\n{intake} 답변"}),
+        ("message.delta", {"text": f"\n\n{intake} 답변\n\n{NOT_SAVED}"}),
         ("turn.completed", {}),
     ]
     assert seen == ["분류", requester_name, intake]
@@ -208,6 +209,7 @@ def test_empty_draft_does_not_count_as_a_draft(ask, draft, expected):
     assert drafts == [expected]
     assert ("작성 중인 초안이 없습니다" in texts(events)[0]) is not expected
     assert (AGENTS["intake"].name in seen) is expected
+    assert (NOT_SAVED in texts(events)[0]) is expected
 
 
 def test_goods_mixed_with_services_are_not_sent_to_intake_before_consent(ask):
