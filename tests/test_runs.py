@@ -1,5 +1,6 @@
 """R-02: accept once, answer at once, and always report the result through T-34."""
 
+import asyncio
 import json
 import logging
 import threading
@@ -17,6 +18,7 @@ from venfit_agent.clients import backend
 from venfit_agent.log import setup_logging
 from venfit_agent.main import app
 from venfit_agent.service import verify_caller
+from venfit_agent.tools import reinquiry_mail
 from venfit_agent.tools.reinquiry_mail import writer
 
 from .fakes.chat import FixedChatModel
@@ -259,6 +261,21 @@ def test_reinquiry_reports_why_there_is_no_draft(tools, monkeypatch, reply, stat
         assert post(client, reinquiry("moq")).status_code == 202
         assert code(post(client, reinquiry("price"))) == (422, "VALIDATION_FAILED")
     assert tools.finishes() == [{"status": status, "reason": reason}]
+
+
+def test_reinquiry_ends_when_the_model_never_answers(tools, monkeypatch):
+    class SilentModel(FixedChatModel):
+        async def _agenerate(self, *args, **kwargs):
+            await asyncio.Event().wait()
+
+    model = SilentModel(reply=lambda _: None)
+    monkeypatch.setattr(runs, "reinquiry_writer", lambda: writer(model))
+    monkeypatch.setattr(reinquiry_mail, "TIMEOUT", 0.01)
+    tools.rfq = RFQ
+    with TestClient(app) as client:
+        assert post(client, reinquiry("moq")).status_code == 202
+    assert tools.finishes() == [{"status": "STOPPED", "reason": "TIME_LIMIT"}]
+    assert not [path for path, _, _ in tools.calls if path == "/mail-drafts"]
 
 
 @pytest.mark.parametrize(

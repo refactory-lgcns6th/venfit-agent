@@ -1,5 +1,6 @@
 """Ask a vendor again about quotation values. The model writes the tone, code writes every value."""
 
+import asyncio
 from decimal import Decimal
 from typing import Annotated
 
@@ -9,6 +10,10 @@ from pydantic import Field, ValidationError
 from ..clients.backend import ToolClient
 from ..harness import ExecutionHarness, RunContext
 from .rfq_mail import DraftFailed, Input, Mail, Text, compose, flat, missing_values
+
+# Seconds for writing one mail, rewrite included. The backend never resends an accepted run, so a
+# model that does not answer must not leave it running.
+TIMEOUT = 110
 
 # The field names of U-074, in the order the mail asks about them.
 QUESTIONS = {
@@ -40,7 +45,8 @@ INSTRUCTIONS = """\
 - closing: 확인을 부탁하고 감사를 전하는 한두 문장.
 
 품목명과 업체 이름은 입력에 적힌 글자 그대로 쓴다. 그 밖의 숫자, 날짜, 기한, 금액, 다른 업체, 보내는 회사와 사람의 \
-이름, 거래 약속은 쓰지 않는다. 가격 인하나 조건 변경을 요구하지 않고, 업체의 잘못으로 단정하지 않는다.
+이름, 거래 약속은 쓰지 않는다. 한글로 풀어 쓴 수량과 기한도 쓰지 않는다. 가격 인하나 조건 변경을 요구하지 않고, \
+업체의 잘못으로 단정하지 않는다.
 입력에 "다시 쓰는 이유"가 있으면 그 문제를 고쳐서 쓴다.
 """
 
@@ -99,7 +105,11 @@ async def draft_reinquiry(
     item, vendor = rfq.snapshot, rfq.vendors[0]
     if vendor.rfq_vendor_id != rfq_vendor_id:
         raise DraftFailed("VENDOR_MISMATCH")
-    mail = await compose(harness, scope, item.item_name, vendor.vendor_name, ())
+    try:
+        async with asyncio.timeout(TIMEOUT):
+            mail = await compose(harness, scope, item.item_name, vendor.vendor_name, ())
+    except TimeoutError:
+        raise DraftFailed("TIME_LIMIT", "STOPPED") from None
     # Never sent again: each T-14 call adds a version and expires the buyer's approval.
     await tools.request(
         scope,
