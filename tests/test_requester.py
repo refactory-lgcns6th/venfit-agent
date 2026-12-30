@@ -414,18 +414,6 @@ def test_unused_t05_fields_may_be_null(tmp_path, monkeypatch):
     assert ask_status(tmp_path, {}, reply=lambda _: next(lookup)).reason == "TARGET_CHOICE"
 
 
-@pytest.mark.parametrize("empty", [{"candidates": None, "status": None}, {}])
-def test_missing_candidates_mean_not_found(tmp_path, monkeypatch, empty):
-    request = HttpTools.request
-
-    async def without_candidates(self, method, path, *args, **kwargs):
-        data = await request(self, method, path, *args, **kwargs)
-        return empty if path.endswith("/status") else data
-
-    monkeypatch.setattr(HttpTools, "request", without_candidates)
-    assert ask_status(tmp_path, {"erp_pr_no": "PR-9999"}).reason == "TARGET_NOT_FOUND"
-
-
 GOOD_ROW = {"purchaseRequestId": "pr-3", "erpPrNo": "PR-0003", "itemNames": ["너트"]}
 GOOD_STATUS = {
     "purchaseRequestId": "pr-3",
@@ -444,6 +432,9 @@ def without(data, key):
     "data",
     [
         [],
+        {},
+        {"candidates": None, "status": None},
+        {"candidates": [], "status": GOOD_STATUS},
         {"candidates": {}},
         *({"candidates": [without(GOOD_ROW, key)]} for key in GOOD_ROW),
         {"candidates": [GOOD_ROW | {"purchaseRequestId": ""}]},

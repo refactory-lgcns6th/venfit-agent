@@ -5,7 +5,7 @@ import re
 from collections.abc import AsyncIterator, Collection
 from dataclasses import replace
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from .consent import check_scope
 from .harness import ExecutionHarness, RunContext, RunResult
@@ -63,10 +63,16 @@ class _Status(_Target):
 
 
 class _StatusLookup(BaseModel):
-    """T-05 응답에서 되묻기와 답변에 필요한 필드. 둘 다 비었으면 찾지 못한 것이다."""
+    """T-05 응답에서 되묻기와 답변에 필요한 필드. 둘 중 하나만 오고, 못 찾으면 빈 후보 목록이 온다."""
 
     candidates: list[_Candidate] | None = None
     status: _Status | None = None
+
+    @model_validator(mode="after")
+    def _only_one(self):
+        if (self.candidates is None) == (self.status is None):
+            raise ValueError("candidates and status are exclusive")
+        return self
 
 
 def _require_lookup(result: RunResult, tools: tuple[str, ...]) -> RunResult:
