@@ -170,6 +170,23 @@ def body(mail: Mail, rfq: Rfq) -> str:
     return "\n\n".join((mail.greeting.strip(), lines, request, mail.closing.strip()))
 
 
+async def compose(
+    harness: ExecutionHarness, scope: RunContext, item: str, vendor: str, others: Collection[str]
+) -> Mail | str:
+    """The checked mail, or why there is none. A mail that fails the check is rewritten once."""
+    question = {"품목명": item, "업체 이름": vendor}
+    for _ in range(2):
+        result = await harness.run(scope, json.dumps(question, ensure_ascii=False))
+        if result.status != "DONE":
+            return result.reason
+        mail = Mail.model_validate_json(result.answer)
+        wrong = problem(mail, item, vendor, others)
+        if not wrong:
+            return mail
+        question["다시 쓰는 이유"] = wrong
+    return "MAIL_CHECK_FAILED"
+
+
 async def draft_mails(
     harness: ExecutionHarness, tools: ToolClient, scope: RunContext, rfqs: dict[str, dict]
 ) -> list[Draft]:
@@ -198,19 +215,10 @@ async def draft_mails(
             return Draft(vendor_id, reason=failed[vendor_id])
         rfq = ready[vendor_id]
         item, vendor = rfq.snapshot.item_name, rfq.vendors[0].vendor_name
-        question = {"품목명": item, "업체 이름": vendor}
         try:
-            for _ in range(2):
-                result = await harness.run(scope, json.dumps(question, ensure_ascii=False))
-                if result.status != "DONE":
-                    return Draft(vendor_id, reason=result.reason)
-                mail = Mail.model_validate_json(result.answer)
-                wrong = problem(mail, item, vendor, names)
-                if not wrong:
-                    break
-                question["다시 쓰는 이유"] = wrong
-            else:
-                return Draft(vendor_id, reason="MAIL_CHECK_FAILED")
+            mail = await compose(harness, scope, item, vendor, names)
+            if isinstance(mail, str):
+                return Draft(vendor_id, reason=mail)
             # Never sent again: each T-14 call adds a version and expires the buyer's approval.
             saved = await tools.request(
                 scope,
