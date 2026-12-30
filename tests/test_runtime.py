@@ -1,15 +1,19 @@
+import asyncio
 from contextlib import closing
 from pathlib import Path
 
 import pytest
+from anthropic import APITimeoutError
 from dotenv import dotenv_values
 from fastapi.testclient import TestClient
 from langchain.agents import create_agent
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langgraph.graph.state import CompiledStateGraph
 
+from venfit_agent import quotes, runs
 from venfit_agent.harness.model import local_anthropic_model
 from venfit_agent.main import app
+from venfit_agent.tools import reinquiry_mail
 
 
 def test_server_health_and_readiness():
@@ -51,6 +55,42 @@ def test_example_config_builds_local_models_without_calling_them(monkeypatch):
     assert model.model == settings["LLM_MODEL_DEFAULT"]
     assert model.max_retries == 0
     assert local_anthropic_model(upper=True).model == settings["LLM_MODEL_UPPER"]
+
+
+def test_model_call_gives_up_when_the_connection_stalls(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "anthropic")
+    monkeypatch.setenv("LLM_MODEL_DEFAULT", "test-model")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-only")
+    assert local_anthropic_model().default_request_timeout == 60
+
+    async def silent(reader, writer):
+        await reader.read()  # 요청만 받고 답하지 않는다.
+        writer.close()
+
+    async def call():
+        async with await asyncio.start_server(silent, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            monkeypatch.setenv("ANTHROPIC_BASE_URL", f"http://127.0.0.1:{port}")
+            await asyncio.wait_for(local_anthropic_model(timeout=0.2).ainvoke("합성 질문"), 3)
+
+    with pytest.raises(APITimeoutError):
+        asyncio.run(call())
+
+
+@pytest.mark.parametrize(
+    ("module", "build", "limit"),
+    [
+        (quotes, quotes._extractor, quotes.TIMEOUT),
+        (runs, runs.reinquiry_writer, reinquiry_mail.TIMEOUT),
+    ],
+)
+def test_long_tasks_keep_their_own_time_limit(monkeypatch, module, build, limit):
+    # 모델이 먼저 끊으면 시간 초과가 아니라 모델 오류로 보고된다.
+    given = []
+    monkeypatch.setattr(module, "local_anthropic_model", lambda **kwargs: given.append(kwargs))
+    monkeypatch.setattr(module, "extractor" if module is quotes else "writer", lambda model: None)
+    build.__wrapped__()
+    assert given == [{"timeout": limit}]
 
 
 @pytest.mark.parametrize("missing", ["LLM_PROVIDER", "LLM_MODEL_DEFAULT", "ANTHROPIC_API_KEY"])

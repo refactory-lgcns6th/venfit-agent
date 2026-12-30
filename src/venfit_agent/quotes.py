@@ -41,7 +41,7 @@ class QuoteRequest(BaseModel, extra="forbid"):
 
 @lru_cache
 def _extractor() -> ExecutionHarness:
-    return extractor(local_anthropic_model())
+    return extractor(local_anthropic_model(timeout=TIMEOUT))
 
 
 def resolve_extractor(caller: Annotated[None, Depends(verify_caller)]) -> ExecutionHarness:
