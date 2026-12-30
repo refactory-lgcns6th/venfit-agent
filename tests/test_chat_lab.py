@@ -268,6 +268,38 @@ def test_requester_agrees_to_leave_services_out_with_a_button(api):
     assert agreed["lab"]["roles"][-1] == "요청 접수 에이전트" and NOT_SAVED in agreed["text"]
 
 
+@pytest.mark.parametrize(
+    ("text", "reason"),
+    [
+        ("볼트 구매 요청하고 설치도 해줘", "SCOPE_RESTATE_REQUIRED"),
+        ("초안 보완해줘", "DRAFT_NOT_FOUND"),
+    ],
+)
+def test_guidance_does_not_offer_a_sample(api, text, reason):
+    api.headers.update(REQUESTER)
+    url = new(api)
+    msg = said(api, url, text)
+    assert (msg["lab"]["status"], msg["lab"]["reason"]) == ("DONE", reason)
+    assert not api.get(url).json()["canSample"] and "샘플" not in msg["text"]
+
+
+def test_one_failed_part_marks_the_turn_but_keeps_the_other_answer(api, monkeypatch):
+    original = local_chat.mock_reply
+
+    def fail_intake(messages, **kwargs):
+        if messages[0].text.startswith("요청 접수"):
+            raise TimeoutError
+        return original(messages, **kwargs)
+
+    monkeypatch.setattr(local_chat, "mock_reply", fail_intake)
+    api.headers.update(REQUESTER)
+    url = new(api)
+    msg = said(api, url, "PR-0003 상태 알려주고 볼트 10개 구매 요청")
+    assert (msg["lab"]["status"], msg["lab"]["reason"]) == ("FAILED", "MODEL_ERROR")
+    assert msg["mascot"] == "error" and not api.get(url).json()["canSample"]
+    assert msg["text"].startswith("[PR-0003]\n너트") and "요청 처리에 실패했습니다" in msg["text"]
+
+
 def test_requester_mixed_questions_are_answered_in_order(api):
     api.headers.update(REQUESTER)
     msg = said(api, new(api), "PR-0003 상태 알려주고 육각볼트 10개 구매 요청")

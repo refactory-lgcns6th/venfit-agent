@@ -285,6 +285,8 @@ async def converse(session, text, mode, run, http):
             reply = result_message(session, result, query, vendor, mode)
             session["canSample"] = (
                 result["status"] == "DONE"
+                # 되묻거나 안내로 끝난 답에서는 샘플로 넘어가지 않는다.
+                and not result["reason"]
                 and not result["artifacts"]
                 and unsupported(session["user"]["role"], text)
             )
