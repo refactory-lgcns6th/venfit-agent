@@ -14,7 +14,7 @@ from venfit_agent.harness import ExecutionHarness, RunContext, ToolGrant
 from venfit_agent.intent import classifier
 from venfit_agent.main import app
 from venfit_agent.orchestration import AgentGraph
-from venfit_agent.requester import NOT_SAVED
+from venfit_agent.requester import NOT_LOOKED_UP, NOT_SAVED
 from venfit_agent.roles import AGENTS
 
 from .fakes.backend import FakePermissions
@@ -204,7 +204,7 @@ def test_status_answer_without_calling_the_lookup_is_withheld(ask, tmp_path):
     api = HttpTools(transport=httpx.ASGITransport(app=create_app(tmp_path / "demo.sqlite")))
     draft = {"purchaseRequestId": "pr-demo", "draftVersionNo": 1}
     events, _, _ = ask(["STATUS"], tools=api.requester_tools(), **draft)
-    assert "조회 결과를 확인하지 못해" in texts(events)[0]
+    assert texts(events) == [NOT_LOOKED_UP]
 
 
 def test_lookup_that_is_not_granted_is_not_advertised(ask, tmp_path):

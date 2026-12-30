@@ -42,6 +42,11 @@ TARGET_FOCUS = (
     "다른 구매요청은 조회하거나 언급하지 않는다."
 )
 
+NOT_LOOKED_UP = (
+    "어느 구매요청인지 정하지 못해 조회하지 않았습니다. "
+    "본인의 구매요청만 조회할 수 있으니 PR 번호나 품목명을 알려 주세요."
+)
+
 # shortcut: 접수 모델이 저장한 것처럼 답할 수 있어 코드가 붙인다. T-03으로 초안을 저장하면 지운다.
 NOT_SAVED = "아직 초안에 저장되지 않았습니다. 채팅으로 저장하는 기능은 준비 중입니다."
 
@@ -185,6 +190,9 @@ async def run_intent(
     if not tools:
         return [first]
     first = _require_lookup(first, tools)
+    if first.reason == "LOOKUP_REQUIRED":
+        # 남의 요청을 묻는 말처럼 모델이 조회하지 않기로 한 때다. 고장이 아니므로 다시 시도하라고 하지 않는다.
+        return [replace(first, status="DONE", answer=NOT_LOOKED_UP)]
     if first.status != "DONE":
         return [first]
     clear, unclear, missed = _split_targets(first, text)
@@ -237,6 +245,32 @@ async def run_turn(
     splitter: ExecutionHarness,
 ) -> AsyncIterator[RunResult]:
     """섞인 말을 경로별로 나눠 처리하고 끝나는 대로 돌려준다. 한 경로가 실패해도 나머지는 이어 간다."""
+
+    def failed(part: Collection[Intent]) -> RunResult:
+        # 예외 내용은 로그 형식이 가린다. 앞에서 보낸 답은 남고 뒤의 경로도 이어 간다.
+        logger.exception(
+            "requester route failed: %s",
+            ", ".join(part),
+            extra={"pr_id": scope.purchase_request_id, "agent_id": scope.agent_id},
+        )
+        return RunResult(scope, "FAILED", (), (), reason="ROUTE_ERROR")
+
+    scoped = None
+    changes_draft = "DRAFT_UPDATE" in intents and has_draft
+    if "OUT_OF_SCOPE" in intents and ("NEW_REQUEST" in intents or changes_draft):
+        try:
+            scoped = await check_scope(
+                splitter,
+                scope,
+                text,
+                new_request="NEW_REQUEST" in intents,
+                changes_draft=changes_draft,
+            )
+        except Exception:
+            scoped = failed(["OUT_OF_SCOPE"])
+        if scoped.status == "DONE" and scoped.reason:
+            # 접수하지 않는 일은 되묻는 글에서 알린다. 모델이 따로 답하면 받을 품목까지 거절할 수 있다.
+            intents = [intent for intent in intents if intent != "OUT_OF_SCOPE"]
     parts: dict[tuple[tuple[str, ...], AgentId | None], list[Intent]] = {}
     for intent, route in ROUTES.items():
         if intent in intents:
@@ -251,14 +285,7 @@ async def run_turn(
             )
             return [RunResult(scope, "DONE", (), (), answer=answer, reason="DRAFT_NOT_FOUND")]
         checked = ()
-        if handoff == "intake" and "OUT_OF_SCOPE" in intents:
-            scoped = await check_scope(
-                splitter,
-                scope,
-                text,
-                new_request="NEW_REQUEST" in part,
-                changes_draft="DRAFT_UPDATE" in part and has_draft,
-            )
+        if handoff == "intake" and scoped:
             if scoped.reason:
                 return [scoped]
             checked = scoped.calls
@@ -276,12 +303,6 @@ async def run_turn(
         try:
             answers = await handle(handoff, part)
         except Exception:
-            # 예외 내용은 로그 형식이 가린다. 앞에서 보낸 답은 남고 뒤의 경로도 이어 간다.
-            logger.exception(
-                "requester route failed: %s",
-                ", ".join(part),
-                extra={"pr_id": scope.purchase_request_id, "agent_id": scope.agent_id},
-            )
-            answers = [RunResult(scope, "FAILED", (), (), reason="ROUTE_ERROR")]
+            answers = [failed(part)]
         for answer in answers:
             yield answer
