@@ -13,13 +13,7 @@ from pydantic import Field
 
 from ..clients.backend import ToolClient
 from .rfq_mail import Input, Spec
-from .spec_values import (
-    Numbers,
-    Requested,
-    has_only_numbers,
-    read_request,
-    same_writing,
-)
+from .spec_values import Numbers, Requested, is_doubtful, read_request, same_writing
 
 ROWS = 100  # T-25 returns no more; every query returns one row per listing item.
 SpecType = Literal["수치", "범주"]
@@ -72,8 +66,7 @@ _LIMIT = "n.quantity IN ['temperature', 'pressure']"
 _NUMBERS = f"""MATCH (s:Spec {{specName: $specName}})-[:HAS_VALUE]->(v:SpecValue)
 WHERE v.listingItemId IN $listingItemIds AND v.specType = '수치'
 OPTIONAL MATCH (v)-[:HAS_NUMBER]->(n:SpecNumber)
-WHERE n.role = '기본값' AND n.quantity = $quantity AND ($quantity <> ''
-  OR (NOT s.specName CONTAINS '(' AND NOT s.specName CONTAINS '['))
+WHERE n.role = '기본값' AND n.quantity = $quantity
 WITH v, n,
   CASE WHEN n.bound = 'max' AND {_LIMIT} THEN -1e300 ELSE n.minValue END AS low,
   CASE WHEN n.bound = 'min' AND {_LIMIT} THEN 1e300 ELSE n.maxValue END AS high
@@ -85,15 +78,15 @@ RETURN v.listingItemId AS listingItemId, collect({{productSpecId: v.productSpecI
   evidenceId: v.evidenceId, rawValue: v.rawValue, status: v.status, met: met}}) AS values LIMIT {ROWS}"""
 
 
-def _one_number(condition: str) -> str:
+def _one_number(condition: str, agreed: str = "found[0]") -> str:
     # Options (220/380 V) need one match. Other values with several numbers must agree.
     return (
         _NUMBERS
-        + f"WITH v, collect(CASE WHEN n IS NULL THEN null ELSE {condition} END) AS found"
-        + """
+        + f"WITH v, collect(CASE WHEN n IS NULL THEN null ELSE {condition} END) AS found,"
+        + f""" count(n) AS numbers
 WITH v, CASE WHEN size(found) = 0 THEN null
   WHEN v.layout = '선택지' AND any(x IN found WHERE x) THEN true
-  WHEN all(x IN found WHERE x = found[0]) THEN found[0] ELSE null END AS met"""
+  WHEN all(x IN found WHERE x = found[0]) THEN {agreed} ELSE null END AS met"""
         + _VALUES
     )
 
@@ -117,7 +110,9 @@ ONE_NUMBER = {
 # The product must cover the whole requested range; a single value cannot tell.
 RANGE = _one_number(
     f"CASE WHEN low = high THEN null "
-    f"ELSE ({_at_least('$low', 'low')} AND {_at_least('high', '$high')}) END"
+    f"ELSE ({_at_least('$low', 'low')} AND {_at_least('high', '$high')}) END",
+    # Several ranges (0.1~1, 1~10) may cover the request together.
+    "CASE WHEN found[0] OR numbers = 1 THEN found[0] ELSE null END",
 )
 WITHIN = _one_number(f"({_at_least('$high', 'high')} AND {_at_least('low', '$low')})")
 SIZES = {
@@ -143,7 +138,7 @@ def number_query(requested: Requested, numbers: Numbers | None) -> tuple[str, di
         query = SIZES[requested.op]
     elif low == high:
         query = ONE_NUMBER[requested.op]
-    elif requested.op == "이하" and abs(low + high) <= 1e-9 * abs(high):
+    elif requested.op == "이하":
         query = WITHIN
     else:
         query = RANGE
@@ -205,18 +200,14 @@ async def compare_spec(
         return {item: [_check_text(v, requested) for v in vs] for item, vs in found.items()}
     first = requested.numbers or requested.nominal
     found = await judge(*number_query(requested, first), item_ids)
-    if first and not first.quantity:
-        for item, values in found.items():
-            found[item] = [_check_no_unit(v) for v in values]
     unknown = [i for i, values in found.items() if all(v.met is None for v in values)]
     if requested.nominal and requested.nominal != first and unknown:
         found |= await judge(*number_query(requested, requested.nominal), unknown)
-    return found
+    return {item: [_check_number(v, requested) for v in vs] for item, vs in found.items()}
 
 
-def _check_no_unit(value: SpecVerdict) -> SpecVerdict:
-    """A request without a unit is compared only with a value that has none either."""
-    if has_only_numbers(value.raw_value):
+def _check_number(value: SpecVerdict, requested: Requested) -> SpecVerdict:
+    if value.met is None or not is_doubtful(requested, value.raw_value, value.met):
         return value
     return value.model_copy(update={"met": None})
 

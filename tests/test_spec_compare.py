@@ -103,7 +103,7 @@ def test_nominal_size_is_asked_only_for_unknown_items(client):
     def answer(body):
         given = body["parameters"]
         sent.append((given["quantity"], given["listingItemIds"]))
-        first = given["quantity"] == "length"
+        first = given["quantity"] == "current"
         met = {1: True, 2: False, 3: None, 4: True} if first else {3: True}
         rows = [row(i, met.get(i)) for i in given["listingItemIds"]]
         for found in rows:
@@ -111,16 +111,16 @@ def test_nominal_size_is_asked_only_for_unknown_items(client):
                 found["values"] += row(5)["values"]
         return done(rows)
 
-    asked = Spec(specName="배관 구경", value="2인치")
+    asked = Spec(specName="배관 구경", value="65A")
     found = asyncio.run(compare_spec(client(answer), CALLER, asked, "Size", "수치", [1, 2, 3, 4]))
-    assert sent == [("length", [1, 2, 3, 4]), ("nominal_pipe", [3])]
+    assert sent == [("current", [1, 2, 3, 4]), ("nominal_pipe", [3])]
     assert [found[i][0].met for i in (1, 2, 3)] == [True, False, True]
 
 
 def test_nominal_only_request_is_asked_once(client):
     sent = []
     tools = client(lambda body: sent.append(body["parameters"]["quantity"]) or done([row(1)]))
-    asked = Spec(specName="토출 구경", value="100A")
+    asked = Spec(specName="토출 구경", value="DN100")
     asyncio.run(compare_spec(tools, CALLER, asked, "출구 크기", "수치", [1]))
     assert sent == ["nominal_pipe"]
 
@@ -202,12 +202,10 @@ def text(raw):
     return dict(rawValue=raw, status="글자", layout="", specType="범주")
 
 
-def number_case(
-    op, spans, numbers, met, layout="하나", quantity="length", asks=None, name="규격", raw="값"
-):
+def number_case(op, spans, numbers, met, layout="하나", quantity="length", asks=None):
     spans = tuple((float(s[0]), float(s[1])) if isinstance(s, tuple) else (s, s) for s in spans)
     asked = Numbers(quantity if asks is None else asks, spans)
-    return op, asked, numeric(raw, *numbers, quantity=quantity, layout=layout), met, name
+    return op, asked, numeric("값", *numbers, quantity=quantity, layout=layout), met
 
 
 NUMBER_CASES = [
@@ -224,6 +222,9 @@ NUMBER_CASES = [
     number_case("같음", [(0, 50)], [(-10, 60, "")], True),
     number_case("같음", [(0, 50)], [(10, 60, "")], False),
     number_case("같음", [(0, 50)], [20], None),
+    number_case("같음", [(1, 10)], [(0.1, 1, ""), (0.5, 5, "")], None, "선택지"),
+    number_case("같음", [(1, 10)], [3, (2, 5, "")], None, "조건별"),
+    number_case("같음", [(1, 10)], [(0.1, 1, ""), (1, 10, "")], True, "선택지"),
     number_case("같음", [180], [(220, 220, "max")], True, quantity="temperature"),
     number_case("같음", [230], [(220, 220, "max")], False, quantity="temperature"),
     number_case("이상", [200], [(220, 220, "max")], True, quantity="pressure"),
@@ -246,14 +247,6 @@ NUMBER_CASES = [
     number_case("같음", [4], [4, 5], None, "치수"),
     number_case("같음", [4, 5], [4, 5], None, "선택지"),
     number_case("이상", [5], [6], None, quantity="mass", asks="length"),
-    number_case("이상", [5], [6], True, quantity="", raw="6"),
-    number_case("이상", [5], [4], False, quantity="", raw="4"),
-    number_case("이상", [5], [6], None, quantity="", raw="6", name="유량(GPM)"),
-    number_case("이상", [5], [6], None, quantity="", raw="6", name="유량 [GPM]"),
-    number_case("이상", [5], [3], None, quantity="", raw="3 (GPM)"),
-    number_case("이상", [90], [85], None, quantity="", raw="85%RH"),
-    number_case("같음", [40, 40], [40, 40], True, "치수", quantity="", raw="40x40"),
-    number_case("같음", [40, 40], [30, 30], False, "치수", quantity="", raw="30x30"),
     number_case("이하", [(-0.5, 0.5)], [(-0.3, 0.3, "")], True, quantity="ratio"),
     number_case("이하", [-6], [-7.3], True),
     number_case("이하", [-6], [-5], False),
@@ -263,15 +256,15 @@ NUMBER_CASES = [
 
 def test_number_rules_on_the_graph(graph, monkeypatch):
     tools, load = graph
-    load({i: [(case[4], case[2])] for i, case in enumerate(NUMBER_CASES, 1)})
+    load({i: [("규격", case[2])] for i, case in enumerate(NUMBER_CASES, 1)})
     wrong = []
-    for i, (op, numbers, _, met, name) in enumerate(NUMBER_CASES, 1):
+    for i, (op, numbers, _, met) in enumerate(NUMBER_CASES, 1):
         monkeypatch.setattr(
             spec_compare,
             "read_request",
-            lambda spec, op=op, numbers=numbers: Requested("", "", op, numbers, None),
+            lambda spec, op=op, numbers=numbers: Requested("", op, numbers, None),
         )
-        found = asyncio.run(compare_spec(tools, CALLER, PRESSURE, name, "수치", [i]))
+        found = asyncio.run(compare_spec(tools, CALLER, PRESSURE, "규격", "수치", [i]))
         assert list(found) == [i]
         if found[i][0].met is not met:
             wrong.append((i, op, numbers, met, found[i][0].met))
@@ -316,93 +309,58 @@ def test_text_is_met_only_when_the_writing_is_the_same(graph):
     assert not wrong
 
 
-def test_tolerance_unknown_unit_and_unlisted_pipe_size(graph):
+# (request, graph value, met)
+VALUE_CASES = [
+    ("±0.5% 이하", numeric("±1%", (-1, 1, ""), quantity="ratio"), False),
+    ("±0.5% 이하", numeric("±0.3%", (-0.3, 0.3, ""), quantity="ratio"), True),
+    ("0.5% 이하", numeric("±1%", (-1, 1, ""), quantity="ratio"), None),
+    ("0.5% 이하", numeric("0.3%", 0.3, quantity="ratio"), True),
+    ("±0.5%", numeric("±0.5%", (-0.5, 0.5, ""), quantity="ratio"), None),
+    ("5 GPM 이상", numeric("3 GPM", 3, quantity="", status="단위 모름"), None),
+    ("5 이상", numeric("6", 6, quantity="", status="단위 모름"), None),
+    ("40x40 mm", numeric("50 mm", 0.05), False),
+    ("40x40 mm", numeric("50x50 mm", 0.05, 0.05, layout="치수"), False),
+    ("4인치", numeric("100 mm", 0.1), None),
+    ("4인치", numeric("3 inch", 0.0762), False),
+    ("DC24V", numeric("24 VAC", 24, quantity="voltage"), None),
+    ("DC24V", numeric("24V", 24, quantity="voltage"), True),  # Known limit.
+    ("DC 5A", numeric("AC 5A", 5, quantity="current"), None),
+    ("AC 24V", numeric("AC220V/DC24V", 220, 24, quantity="voltage", layout="선택지"), None),
+    ("65A", numeric("65A", 65, quantity="nominal_pipe"), True),
+    ("65A", numeric("50A", 50, quantity="nominal_pipe"), False),
+    ("65A", numeric("65A", 65, quantity="current"), True),
+]
+
+
+def test_requests_on_the_graph(graph):
     tools, load = graph
-    other_role = numeric("7 (최대 9)", 7, 9, quantity="mass", layout="하나")
-    other_role["numbers"][1]["role"] = "참고값"
-    load(
-        {
-            1: [("정확도", numeric("±1%", (-1, 1, ""), quantity="ratio"))],
-            2: [("정확도", numeric("±0.3%", (-0.3, 0.3, ""), quantity="ratio"))],
-            3: [("정확도", numeric("±0.5%", (-0.5, 0.5, ""), quantity="ratio"))],
-            4: [("유량", numeric("3 GPM", 3, quantity="", status="단위 모름"))],
-            5: [("Bore", numeric("750 mm", 0.75))],
-            6: [("무게", other_role)],
-        }
-    )
-
-    def judge(asked, name, items):
-        found = asyncio.run(compare_spec(tools, CALLER, asked, name, "수치", items))
-        return [found[i][0].met for i in items]
-
-    accuracy = Spec(specName="정확도", value="±0.5", unit="%")
-    assert judge(accuracy, "정확도", [1, 2, 3]) == [True, False, True]
-    accuracy = Spec(specName="정확도", value="±0.5% 이하")
-    assert judge(accuracy, "정확도", [1, 2, 3]) == [False, True, True]
-    # Known limit: only a request written with ± is compared with both sides.
-    assert judge(Spec(specName="정확도", maxValue=0.5, unit="%"), "정확도", [1]) == [True]
-    # A unit that is not in the unit table is never compared.
-    assert judge(Spec(specName="유량", minValue=5), "유량", [4]) == [None]
-    assert judge(Spec(specName="유량", minValue=5, unit="GPM"), "유량", [4]) == [None]
-    assert judge(Spec(specName="배관 구경", value="30인치"), "Bore", [5]) == [False]
-    assert judge(Spec(specName="무게", minValue=8, unit="kg"), "무게", [6]) == [False]
+    load({i: [("규격", value)] for i, (_, value, _) in enumerate(VALUE_CASES, 1)})
+    wrong = []
+    for i, (asked, value, met) in enumerate(VALUE_CASES, 1):
+        spec = Spec(specName="규격", value=asked)
+        found = asyncio.run(compare_spec(tools, CALLER, spec, "규격", "수치", [i]))
+        if found[i][0].met is not met:
+            wrong.append((asked, value["rawValue"], met, found[i][0].met))
+    assert not wrong
 
 
-def test_mixed_current_conditions_and_possible_pipe_sizes(graph):
+def test_reference_numbers_are_not_compared(graph):
     tools, load = graph
-    volts = numeric("AC220V / DC24V", 220, 24, quantity="voltage", layout="선택지")
-    accuracy = numeric(
-        "±0.5% (20℃), ±1% (0~50℃)", (-0.5, 0.5, ""), (-1, 1, ""), quantity="ratio", layout="조건별"
-    )
-    load(
-        {
-            1: [("전원", volts)],
-            2: [("정확도", accuracy)],
-            3: [("사이즈", numeric("100 mm", 0.1))],
-            4: [("유량(최대)", numeric("3 GPM", 3, quantity="", status="단위 모름"))],
-            5: [("크기", numeric("50 mm", 0.05))],
-            6: [
-                (
-                    "정확도",
-                    numeric("0.3%, ±1%", 0.3, (-1, 1, ""), quantity="ratio", layout="조건별"),
-                )
-            ],
-            7: [("크기", numeric("50x50 mm", 0.05, 0.05, layout="치수"))],
-        }
-    )
-
-    def judge(asked, name, item):
-        found = asyncio.run(compare_spec(tools, CALLER, asked, name, "수치", [item]))
-        return found[item][0].met
-
-    assert judge(Spec(specName="전원", value="AC 24V"), "전원", 1) is True  # Known limit.
-    assert judge(Spec(specName="정확도", value="±0.5%"), "정확도", 2) is True
-    assert judge(Spec(specName="사이즈", value="4인치"), "사이즈", 3) is False  # Known limit.
-    assert judge(Spec(specName="유량(최대)", minValue=5), "유량(최대)", 4) is None
-    assert judge(Spec(specName="크기", value="40x40 mm"), "크기", 5) is False
-    assert judge(Spec(specName="크기", value="40x40 mm"), "크기", 7) is False
-    assert judge(Spec(specName="정확도", maxValue=0.5, unit="%"), "정확도", 6) is True
+    weight = numeric("7 (최대 9)", 7, 9, quantity="mass")
+    weight["numbers"][1]["role"] = "참고값"
+    load({1: [("무게", weight)]})
+    asked = Spec(specName="무게", minValue=8, unit="kg")
+    found = asyncio.run(compare_spec(tools, CALLER, asked, "무게", "수치", [1]))
+    assert found[1][0].met is False
 
 
-def test_known_limits_of_electric_kind_and_pipe_length(graph):
+def test_number_and_text_values_of_one_name_stay_apart(graph):
     tools, load = graph
-    load(
-        {
-            1: [("전압", numeric("24 VAC", 24, quantity="voltage"))],
-            2: [("전압", numeric("24V", 24, quantity="voltage"))],
-            3: [("Bore", numeric("100 mm", 0.1))],
-            4: [("전류", numeric("AC 5A", 5, quantity="current"))],
-        }
-    )
-    volts = Spec(specName="전압", value="DC24V")
-    found = asyncio.run(compare_spec(tools, CALLER, volts, "전압", "수치", [1, 2]))
-    assert [found[i][0].met for i in (1, 2)] == [True, True]  # 24 VAC is not DC24V.
-    pipe = Spec(specName="배관 구경", value="4인치")
-    found = asyncio.run(compare_spec(tools, CALLER, pipe, "Bore", "수치", [3]))
-    assert found[3][0].met is False  # 4 in may be the 100A pipe.
-    amperes = Spec(specName="전류", value="DC 5A")
-    found = asyncio.run(compare_spec(tools, CALLER, amperes, "전류", "수치", [4]))
-    assert found[4][0].met is True  # AC 5A is not DC 5A.
+    load({1: [("두께", numeric("5 mm", 0.005)), ("두께", text("5mm"))]})
+    asked = Spec(specName="두께", value="5mm")
+    for spec_type, raw in (("수치", "5 mm"), ("범주", "5mm")):
+        found = asyncio.run(compare_spec(tools, CALLER, asked, "두께", spec_type, [1]))
+        assert [(v.raw_value, v.met) for v in found[1]] == [(raw, True)]
 
 
 def test_graph_keeps_items_and_evidence_apart(graph):
