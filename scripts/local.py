@@ -85,6 +85,10 @@ def main():
     intents.add_argument("--real", action="store_true", help="Paid Anthropic model")
     scopes = commands.add_parser("scopes", help="Score splitting goods from excluded services")
     scopes.add_argument("--real", action="store_true", help="Paid Anthropic model")
+    turns = commands.add_parser("turns", help="Score requester chat from message to answer")
+    turns.add_argument("--real", action="store_true", help="Paid Anthropic model")
+    turns.add_argument("--repeat", type=int, default=1)
+    turns.add_argument("--offline", action="store_true", help="Skip Phoenix")
     rev = commands.add_parser("review")
     rev.add_argument("file", type=Path)
     rev.add_argument("case")
@@ -103,12 +107,16 @@ def main():
         initialize(DB, True)
         print("더미 업무 데이터만 초기화했습니다.")
         return
-    if args.cmd in ("intents", "scopes"):
-        from tests import intent_eval, scope_eval
+    if args.cmd in ("intents", "scopes", "turns"):
+        from tests import intent_eval, scope_eval, turn_eval
+        from tests.fakes.phoenix import Phoenix
 
-        module = intent_eval if args.cmd == "intents" else scope_eval
+        module = {"intents": intent_eval, "scopes": scope_eval, "turns": turn_eval}[args.cmd]
         path = REPORTS / f"{args.cmd}-{uuid4().hex[:12]}.json"
-        report = asyncio.run(module.run(path, real=args.real))
+        extra = {}
+        if args.cmd == "turns":
+            extra = {"repeat": args.repeat, "phoenix": None if args.offline else Phoenix()}
+        report = asyncio.run(module.run(path, real=args.real, **extra))
         print(module.summary(report))
         print(path.relative_to(ROOT))
         if any(r["reason"] for r in report["runs"]):

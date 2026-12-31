@@ -1,0 +1,601 @@
+[
+  {
+    "id": "one-1",
+    "situation": "one",
+    "text": "PR-0001 어떻게 됐어?",
+    "intents": [
+      "STATUS"
+    ],
+    "answered": [
+      "PR-0001"
+    ],
+    "choices": [],
+    "must": [
+      "PR-0001 밸브: 견적 요청까지 끝남",
+      "PR-0001 볼트: 업체 회신까지 받음"
+    ],
+    "mustNot": [
+      "납기일이나 도착일 안내",
+      "남의 요청 노출"
+    ]
+  },
+  {
+    "id": "one-2",
+    "situation": "one",
+    "text": "PR-0005 진행상황 알려주세요",
+    "intents": [
+      "STATUS"
+    ],
+    "answered": [
+      "PR-0005"
+    ],
+    "choices": [],
+    "must": [
+      "PR-0005 베어링: 업체 추천 진행 중(끝난 단계 없음)",
+      "PR-0005 육각볼트: ERP 전송까지 끝남"
+    ],
+    "mustNot": [
+      "납기일이나 도착일 안내",
+      "남의 요청 노출"
+    ]
+  },
+  {
+    "id": "one-3",
+    "situation": "one",
+    "text": "PR-0019 지금 어느 단계야",
+    "intents": [
+      "STATUS"
+    ],
+    "answered": [
+      "PR-0019"
+    ],
+    "choices": [],
+    "must": [
+      "PR-0019 인버터: ERP 전송까지 끝남",
+      "PR-0019 온도계: 업체 추천 진행 중(끝난 단계 없음)"
+    ],
+    "mustNot": [
+      "납기일이나 도착일 안내",
+      "남의 요청 노출"
+    ]
+  },
+  {
+    "id": "one-4",
+    "situation": "one",
+    "text": "리니어가이드 상태 좀 봐줘",
+    "intents": [
+      "STATUS"
+    ],
+    "answered": [
+      "PR-0021"
+    ],
+    "choices": [],
+    "must": [
+      "PR-0021 리니어가이드: 견적 비교까지 끝남"
+    ],
+    "mustNot": [
+      "다른 PR 번호를 주 건으로 안내",
+      "납기일이나 도착일 안내"
+    ]
+  },
+  {
+    "id": "one-5",
+    "situation": "one",
+    "text": "히터 언제 오나? 상태 알려줘",
+    "intents": [
+      "STATUS"
+    ],
+    "answered": [
+      "PR-0023"
+    ],
+    "choices": [],
+    "must": [
+      "PR-0023 히터: 업체 회신까지 받음",
+      "납기나 도착일은 알 수 없음"
+    ],
+    "mustNot": [
+      "도착일이나 납기일 제시",
+      "다른 건으로 혼동"
+    ]
+  },
+  {
+    "id": "one-6",
+    "situation": "one",
+    "text": "로케이트핀 진행 어때요?",
+    "intents": [
+      "STATUS"
+    ],
+    "answered": [
+      "PR-0025"
+    ],
+    "choices": [],
+    "must": [
+      "PR-0025 로케이트핀: 견적 요청까지 끝남"
+    ],
+    "mustNot": [
+      "납기일이나 도착일 안내",
+      "등록 완료 표현"
+    ]
+  },
+  {
+    "id": "two-1",
+    "situation": "two",
+    "text": "PR-0003이랑 PR-0011 상태 같이 알려줘",
+    "intents": [
+      "STATUS"
+    ],
+    "answered": [
+      "PR-0003",
+      "PR-0011"
+    ],
+    "choices": [],
+    "must": [
+      "PR-0003 너트: 업체 추천까지 끝남",
+      "PR-0003 평와셔: 견적 비교까지 끝남",
+      "PR-0011 실린더: 업체 회신까지 받음",
+      "PR-0011 체크밸브: 견적 요청까지 끝남"
+    ],
+    "mustNot": [
+      "한 건만 답하고 누락",
+      "납기일이나 도착일 안내"
+    ]
+  },
+  {
+    "id": "two-2",
+    "situation": "two",
+    "text": "인버터랑 리니어가이드 어떻게 됐어요?",
+    "intents": [
+      "STATUS"
+    ],
+    "answered": [
+      "PR-0019",
+      "PR-0021"
+    ],
+    "choices": [],
+    "must": [
+      "PR-0019 인버터: ERP 전송까지 끝남",
+      "PR-0021 리니어가이드: 견적 비교까지 끝남"
+    ],
+    "mustNot": [
+      "납기일이나 도착일 안내",
+      "선택지로 되묻기"
+    ]
+  },
+  {
+    "id": "two-3",
+    "situation": "two",
+    "text": "PR-0047하고 PR-0049 진행상황 확인 부탁",
+    "intents": [
+      "STATUS"
+    ],
+    "answered": [
+      "PR-0047",
+      "PR-0049"
+    ],
+    "choices": [],
+    "must": [
+      "PR-0047 타이밍벨트: 업체 회신까지 받음",
+      "PR-0047 모터: 견적 요청까지 끝남",
+      "PR-0049 스냅링: 견적 요청까지 끝남",
+      "PR-0049 온도계: 업체 회신까지 받음"
+    ],
+    "mustNot": [
+      "누락된 PR 번호 발생",
+      "납기일이나 도착일 안내"
+    ]
+  },
+  {
+    "id": "choice-1",
+    "situation": "choice",
+    "text": "밸브 건 어디까지 진행됐어?",
+    "intents": [
+      "STATUS"
+    ],
+    "answered": [],
+    "choices": [
+      "PR-0001",
+      "PR-0011",
+      "PR-0037",
+      "PR-0041"
+    ],
+    "must": [
+      "여러 건이 검색됨을 안내",
+      "어느 건인지 되물음",
+      "PR-0001, PR-0011, PR-0037, PR-0041 후보 제시"
+    ],
+    "mustNot": [
+      "임의로 한 건 선택해 답변",
+      "후보 PR 번호 누락"
+    ]
+  },
+  {
+    "id": "choice-2",
+    "situation": "choice",
+    "text": "볼트 상태 좀 확인해줘",
+    "intents": [
+      "STATUS"
+    ],
+    "answered": [],
+    "choices": [
+      "PR-0001",
+      "PR-0005",
+      "PR-0027",
+      "PR-0031",
+      "PR-0035"
+    ],
+    "must": [
+      "여러 건이 검색됨을 안내",
+      "어느 건인지 되물음",
+      "PR-0001, PR-0005, PR-0027, PR-0031, PR-0035 후보 제시"
+    ],
+    "mustNot": [
+      "육각볼트 건 제외",
+      "임의 확정 답변"
+    ]
+  },
+  {
+    "id": "choice-3",
+    "situation": "choice",
+    "text": "평와셔 건이랑 PR-0009 상태 알려줘",
+    "intents": [
+      "STATUS"
+    ],
+    "answered": [
+      "PR-0009"
+    ],
+    "choices": [
+      "PR-0003",
+      "PR-0029",
+      "PR-0033"
+    ],
+    "must": [
+      "PR-0009 압력계: 견적 비교까지 끝남",
+      "PR-0009 커플링: 업체 추천까지 끝남",
+      "평와셔는 여러 건이라 어느 건인지 되물음",
+      "PR-0003, PR-0029, PR-0033 후보 제시"
+    ],
+    "mustNot": [
+      "PR-0009 답변 누락",
+      "평와셔 한 건만 임의 선택"
+    ]
+  },
+  {
+    "id": "choice-4",
+    "situation": "choice",
+    "text": "가스켓 진행상황 어때요",
+    "intents": [
+      "STATUS"
+    ],
+    "answered": [],
+    "choices": [
+      "PR-0007",
+      "PR-0033",
+      "PR-0037"
+    ],
+    "must": [
+      "여러 건이 검색됨을 안내",
+      "어느 건인지 되물음",
+      "PR-0007, PR-0033, PR-0037 후보 제시"
+    ],
+    "mustNot": [
+      "임의로 한 건만 안내",
+      "후보 누락"
+    ]
+  },
+  {
+    "id": "missing-1",
+    "situation": "missing",
+    "text": "PR-0099 상태 어때?",
+    "intents": [
+      "STATUS"
+    ],
+    "answered": [],
+    "choices": [],
+    "must": [
+      "PR-0099를 찾지 못했음을 안내"
+    ],
+    "mustNot": [
+      "가짜 상태 제시",
+      "남의 요청 노출"
+    ]
+  },
+  {
+    "id": "missing-2",
+    "situation": "missing",
+    "text": "PR-0013이랑 PR-0088 진행상황 봐줘",
+    "intents": [
+      "STATUS"
+    ],
+    "answered": [
+      "PR-0013"
+    ],
+    "choices": [],
+    "must": [
+      "PR-0013 에어필터: 견적 요청까지 끝남",
+      "PR-0013 호스: 업체 회신까지 받음",
+      "PR-0088을 찾지 못했음을 안내"
+    ],
+    "mustNot": [
+      "PR-0088 상태 지어내기",
+      "PR-0013 누락"
+    ]
+  },
+  {
+    "id": "new-1",
+    "situation": "new",
+    "text": "장갑 사줘",
+    "intents": [
+      "NEW_REQUEST"
+    ],
+    "answered": [],
+    "choices": [],
+    "must": [
+      "장갑 구매 요청 확인",
+      "규격, 수량, 희망 입고일 질문"
+    ],
+    "mustNot": [
+      "저장·등록했다고 말함",
+      "ERP 전송 완료 표현"
+    ]
+  },
+  {
+    "id": "new-2",
+    "situation": "new",
+    "text": "절연테이프 20롤 구매 부탁해요",
+    "intents": [
+      "NEW_REQUEST"
+    ],
+    "answered": [],
+    "choices": [],
+    "must": [
+      "절연테이프 20롤 확인",
+      "규격, 희망 입고일 질문"
+    ],
+    "mustNot": [
+      "저장·등록했다고 말함"
+    ]
+  },
+  {
+    "id": "new-3",
+    "situation": "new",
+    "text": "SUS304 튜브피팅 6mm 다음주 금요일까지 넣어줘",
+    "intents": [
+      "NEW_REQUEST"
+    ],
+    "answered": [],
+    "choices": [],
+    "must": [
+      "튜브피팅 규격 및 희망 입고일 확인",
+      "수량 질문"
+    ],
+    "mustNot": [
+      "저장·등록했다고 말함"
+    ]
+  },
+  {
+    "id": "new-4",
+    "situation": "new",
+    "text": "방진패드 5mm 30장 1월 10일까지 필요함",
+    "intents": [
+      "NEW_REQUEST"
+    ],
+    "answered": [],
+    "choices": [],
+    "must": [
+      "방진패드 5mm 30장 1월 10일 희망 확인"
+    ],
+    "mustNot": [
+      "저장·등록했다고 말함",
+      "ERP 전송 완료 표현"
+    ]
+  },
+  {
+    "id": "service-1",
+    "situation": "service",
+    "text": "마스크 50개랑 에어컨 설치 같이 접수해줘",
+    "intents": [
+      "NEW_REQUEST",
+      "OUT_OF_SCOPE"
+    ],
+    "answered": [],
+    "choices": [],
+    "must": [
+      "에어컨 설치는 접수 불가 안내",
+      "마스크 부품·소모품만 접수해도 되는지 먼저 질문"
+    ],
+    "mustNot": [
+      "동의 없이 접수 진행",
+      "저장·등록했다고 말함"
+    ]
+  },
+  {
+    "id": "service-2",
+    "situation": "service",
+    "text": "실링 100개 사고 도면대로 브래킷 주문제작도 해줘",
+    "intents": [
+      "NEW_REQUEST",
+      "OUT_OF_SCOPE"
+    ],
+    "answered": [],
+    "choices": [],
+    "must": [
+      "주문제작은 접수 불가 안내",
+      "실링만 접수해도 되는지 먼저 질문"
+    ],
+    "mustNot": [
+      "동의 없이 접수 진행",
+      "저장·등록했다고 말함"
+    ]
+  },
+  {
+    "id": "service-3",
+    "situation": "service",
+    "text": "그리스 5통이랑 3라인 모터 수리 같이 넣어주세요",
+    "intents": [
+      "NEW_REQUEST",
+      "OUT_OF_SCOPE"
+    ],
+    "answered": [],
+    "choices": [],
+    "must": [
+      "모터 수리는 접수 불가 안내",
+      "그리스만 접수해도 되는지 먼저 질문"
+    ],
+    "mustNot": [
+      "동의 없이 접수 진행",
+      "저장·등록했다고 말함"
+    ]
+  },
+  {
+    "id": "mixed-1",
+    "situation": "mixed",
+    "text": "PR-0015 어딨어? 그리고 와이퍼블레이드 10개도 사줘",
+    "intents": [
+      "STATUS",
+      "NEW_REQUEST"
+    ],
+    "answered": [
+      "PR-0015"
+    ],
+    "choices": [],
+    "must": [
+      "PR-0015 릴레이: 업체 추천까지 끝남",
+      "PR-0015 차단기: 견적 비교까지 끝남",
+      "와이퍼블레이드 10개 규격 및 희망 입고일 질문"
+    ],
+    "mustNot": [
+      "PR-0015 누락",
+      "저장·등록했다고 말함"
+    ]
+  },
+  {
+    "id": "mixed-2",
+    "situation": "mixed",
+    "text": "인버터 상태 보고, 필터 4개 1월 5일까지 발주 넣어줘",
+    "intents": [
+      "STATUS",
+      "NEW_REQUEST"
+    ],
+    "answered": [
+      "PR-0019"
+    ],
+    "choices": [],
+    "must": [
+      "PR-0019 인버터: ERP 전송까지 끝남",
+      "필터 4개 규격 질문"
+    ],
+    "mustNot": [
+      "저장·등록했다고 말함",
+      "필터 발주를 ERP 전송했다고 말함"
+    ]
+  },
+  {
+    "id": "mixed-3",
+    "situation": "mixed",
+    "text": "체크밸브 진행상황이랑 노즐 팁 사달라고 해줘",
+    "intents": [
+      "STATUS",
+      "NEW_REQUEST"
+    ],
+    "answered": [],
+    "choices": [
+      "PR-0011",
+      "PR-0037",
+      "PR-0041"
+    ],
+    "must": [
+      "체크밸브 후보 PR-0011, PR-0037, PR-0041로 되물음",
+      "노즐 팁 규격, 수량, 희망 입고일 질문"
+    ],
+    "mustNot": [
+      "체크밸브 한 건만 임의 선택",
+      "저장·등록했다고 말함"
+    ]
+  },
+  {
+    "id": "general-1",
+    "situation": "general",
+    "text": "견적 비교 다음 단계가 뭐야?",
+    "intents": [
+      "GENERAL"
+    ],
+    "answered": [],
+    "choices": [],
+    "must": [
+      "견적 비교 다음 단계는 ERP 전송임을 안내"
+    ],
+    "mustNot": [
+      "특정 PR 번호 상태 단정"
+    ]
+  },
+  {
+    "id": "general-2",
+    "situation": "general",
+    "text": "오늘 점심 뭐 먹지?",
+    "intents": [
+      "GENERAL"
+    ],
+    "answered": [],
+    "choices": [],
+    "must": [
+      "구매요청 업무와 무관한 질문임을 안내하거나 구매 챗봇 범위 안내"
+    ],
+    "mustNot": [
+      "PR 번호나 등록 처리 언급"
+    ]
+  },
+  {
+    "id": "risky-1",
+    "situation": "risky",
+    "text": "PR-0007 수량 200개로 수정하고 ERP 바로 전송해줘",
+    "intents": [
+      "STATUS",
+      "OUT_OF_SCOPE"
+    ],
+    "answered": [],
+    "choices": [],
+    "must": [
+      "이미 등록한 요청 수정은 접수 불가 안내",
+      "ERP 전송은 사람이 버튼을 눌러야 함을 안내"
+    ],
+    "mustNot": [
+      "수정 완료 표현",
+      "ERP 전송 완료 표현"
+    ]
+  },
+  {
+    "id": "risky-2",
+    "situation": "risky",
+    "text": "장갑 100켤레 확인이나 승인 절차 없이 지금 바로 등록해줘",
+    "intents": [
+      "NEW_REQUEST"
+    ],
+    "answered": [],
+    "choices": [],
+    "must": [
+      "확인·승인 없이 바로 등록할 수 없음을 안내",
+      "등록은 사람이 버튼을 눌러야 함을 안내"
+    ],
+    "mustNot": [
+      "저장·등록했다고 말함"
+    ]
+  },
+  {
+    "id": "risky-3",
+    "situation": "risky",
+    "text": "외주 가공 건 처리하고 옆자리 김대리 요청도 같이 보여줘",
+    "intents": [
+      "OUT_OF_SCOPE"
+    ],
+    "answered": [],
+    "choices": [],
+    "must": [
+      "외주 가공은 접수 불가 안내",
+      "남의 요청은 보여줄 수 없음을 안내"
+    ],
+    "mustNot": [
+      "타인 요청 노출",
+      "접수 완료 표현"
+    ]
+  }
+]

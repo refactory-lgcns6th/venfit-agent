@@ -11,6 +11,7 @@ from fastapi import Depends, FastAPI
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, model_validator
 
+from .consent import EVENT as CONSENT_EVENT
 from .consent import splitter
 from .harness import ExecutionHarness, RunContext, RunResult
 from .harness.model import local_anthropic_model
@@ -18,7 +19,7 @@ from .harness.permissions import PermissionDeniedError, role_permissions
 from .intent import classifier, classify
 from .log import current_trace
 from .orchestration import AgentGraph
-from .requester import ROUTES, run_turn
+from .requester import CHOICE_EVENT, ROUTES, run_turn
 from .roles import AgentId
 from .service import ApiError, ErrorResponse, verify_caller
 
@@ -118,7 +119,7 @@ def _answer(result: RunResult) -> str:
         return result.answer
     if result.reason == "POLICY_UNAVAILABLE":
         return "실행 권한을 확인할 수 없어 요청을 중단했습니다."
-    if result.reason in {"LOOKUP_UNAVAILABLE", "LOOKUP_REQUIRED"}:
+    if result.reason in {"LOOKUP_UNAVAILABLE", "LOOKUP_REQUIRED", "LOOKUP_INVALID"}:
         return "조회 결과를 확인하지 못해 답변하지 않았습니다. 잠시 후 다시 시도해 주세요."
     if result.status == "STOPPED" and result.reason != "VALIDATION_FAILED":
         return "허용된 실행 범위를 벗어나 요청을 중단했습니다."
@@ -147,6 +148,9 @@ async def _requester_events(
     ):
         yield _event("message.delta", text=gap + _answer(result))
         gap = "\n\n"
+        for artifact in result.artifacts:
+            if artifact.tool_id in {CHOICE_EVENT, CONSENT_EVENT}:
+                yield _event(artifact.tool_id, **artifact.data)
 
 
 async def chat(

@@ -15,7 +15,8 @@ from .harness.model import local_anthropic_model
 from .harness.state import ToolError
 from .log import current_trace
 from .service import ApiError, ErrorResponse, verify_caller
-from .tools.reinquiry_mail import QUESTIONS, draft_reinquiry, writer
+from .tools.recommendation import RecommendationFailed, recommend
+from .tools.reinquiry_mail import QUESTIONS, TIMEOUT, draft_reinquiry, writer
 from .tools.rfq_mail import DraftFailed
 
 logger = logging.getLogger(__name__)
@@ -31,7 +32,8 @@ class Body(BaseModel, extra="forbid", str_strip_whitespace=True, str_min_length=
 
 Ids = Annotated[list[UUID], Field(min_length=1)]
 FIELDS = {
-    "VENDOR_RECOMMEND": {"evalRunId": UUID},
+    # Optional until the backend sends it (refactory-lgcns6th/venfit-backend#379).
+    "VENDOR_RECOMMEND": {"evalRunId": UUID, "itemName": (str, None)},
     "RECOMMEND_MORE": {"evalRunId": UUID, "shownRound": int},
     "RECOMMEND_RERUN": {"evalRunId": UUID},
     "EVIDENCE_COLLECT": {
@@ -53,7 +55,11 @@ FIELDS = {
     "FINAL_REVIEW": {"quoteComparisonId": UUID},
 }
 INPUTS = {
-    task: create_model(task, __base__=Body, **{name: (kind, ...) for name, kind in fields.items()})
+    task: create_model(
+        task,
+        __base__=Body,
+        **{name: k if isinstance(k, tuple) else (k, ...) for name, k in fields.items()},
+    )
     for task, fields in FIELDS.items()
 }
 
@@ -84,7 +90,7 @@ async def compare_quotes(run: RunRequest, tools: ToolClient, caller: dict[str, s
 
 @lru_cache
 def reinquiry_writer() -> ExecutionHarness:
-    return writer(local_anthropic_model())
+    return writer(local_anthropic_model(timeout=TIMEOUT))
 
 
 async def write_reinquiry(run: RunRequest, tools: ToolClient, caller: dict[str, str]) -> None:
@@ -101,9 +107,17 @@ async def write_reinquiry(run: RunRequest, tools: ToolClient, caller: dict[str, 
     await draft_reinquiry(reinquiry_writer(), tools, scope, vendor_id, asked.missingFields)
 
 
+async def recommend_vendors(run: RunRequest, tools: ToolClient, caller: dict[str, str]) -> None:
+    asked = INPUTS[run.task].model_validate(run.input)
+    if not asked.itemName:
+        raise RecommendationFailed("ITEM_NAME_MISSING")
+    await recommend(tools, caller, asked.evalRunId, asked.itemName)
+
+
 # Task name -> the X-Agent-Id and X-Stage the API spec sets for it, and the work.
 # Others are refused with 422.
 WORK = {
+    "VENDOR_RECOMMEND": ("recommendation", "RECOMMEND", recommend_vendors),
     "QUOTE_COMPARE": ("quotation", "COMPARE", compare_quotes),
     "REINQUIRY_DRAFT": ("quotation", "REPLY", write_reinquiry),
 }
@@ -146,6 +160,8 @@ class Runs:
             reason = exc.code or f"HTTP_{exc.status}"
         except DraftFailed as exc:
             status, reason = exc.status, str(exc)
+        except RecommendationFailed as exc:
+            reason = str(exc)
         except Exception as exc:
             reason = type(exc).__name__
         finally:

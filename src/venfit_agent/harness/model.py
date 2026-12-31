@@ -13,7 +13,7 @@ class LocalModelConfigError(ValueError):
         super().__init__(f".env에서 다음 설정을 확인해 주세요. {', '.join(names)}")
 
 
-def local_anthropic_model(*, upper: bool = False) -> BaseChatModel:
+def local_anthropic_model(*, upper: bool = False, timeout: float = 60) -> BaseChatModel:
     invalid = []
     if os.getenv("LLM_PROVIDER") != "anthropic":
         invalid.append("LLM_PROVIDER")
@@ -26,4 +26,5 @@ def local_anthropic_model(*, upper: bool = False) -> BaseChatModel:
     if invalid:
         raise LocalModelConfigError(*invalid)
     # Each attempt must pass through the harness, including future retries.
-    return init_chat_model(model_id, model_provider="anthropic", max_retries=0)
+    # 기본값은 제한이 없어, 네트워크가 바뀌어 연결이 끊기면 끝없이 기다린다.
+    return init_chat_model(model_id, model_provider="anthropic", max_retries=0, timeout=timeout)

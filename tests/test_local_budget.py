@@ -71,23 +71,39 @@ def test_budget_limits_and_ownership(client):
 
 
 def test_only_r02_can_finish_and_retry_same_result(client):
+    def finish(body, agent="quotation", run="run-demo"):
+        return client.post(
+            f"/tools/v1/runs/{run}/finish", headers=headers(agent, run=run), json=body
+        )
+
     done = {"status": "STOPPED", "reason": "BUYER_HOLD"}
-    assert (
-        client.post(
-            "/tools/v1/runs/chat-demo/finish",
-            headers=headers("harness", run="chat-demo"),
-            json=done,
-        ).status_code
-        == 403
-    )
-    assert client.post(BASE + "/finish", json={"status": "FAILED"}).status_code == 422
-    for _ in range(2):
-        assert client.post(BASE + "/finish", json=done).json()["data"] == {
-            "taskRunId": "run-demo",
-            "status": "STOPPED",
-        }
-    assert client.post(BASE + "/finish", json={"status": "DONE"}).status_code == 403
+    assert finish(done, run="chat-demo").status_code == 403
+    for agent in ("harness", "buyer", "requester", "intake", "metadata", "event"):
+        assert finish(done, agent).status_code == 403
+    for body in (
+        {"status": "FAILED"},
+        {"status": "FAILED", "reason": " "},
+        {"status": "STOPPED"},
+        {"status": "STOPPED", "reason": "TOOL_CALL_LIMIT"},
+    ):
+        assert finish(body).status_code == 422
+    for agent in ("recommendation", "quotation", "negotiation", "handoff"):
+        assert finish(done, agent).json()["data"] == {"taskRunId": "run-demo", "status": "STOPPED"}
+    assert finish({"status": "DONE"}).status_code == 403
     assert client.get(BASE + "/budget").status_code == 403
+
+
+@pytest.mark.parametrize(
+    ("first", "again"),
+    [
+        ({"status": "DONE", "reason": "ignored"}, {"status": "DONE"}),
+        ({"status": "FAILED", "reason": "x" * 501}, {"status": "FAILED", "reason": "x" * 500}),
+    ],
+)
+def test_finish_compares_the_stored_reason(client, first, again):
+    for body in (first, again):
+        r = client.post(BASE + "/finish", headers=headers("quotation"), json=body)
+        assert r.status_code == 200, r.text
 
 
 @pytest.fixture

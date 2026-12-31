@@ -76,6 +76,8 @@
     "response": {
       "data": {
         "status": {
+          "purchaseRequestId": "pr-demo",
+          "erpPrNo": "PR-0001",
           "stage": "IN_PROGRESS",
           "lines": [
             {
@@ -341,7 +343,7 @@
     }
   },
   "T-34_finish": {
-    "agent": "harness",
+    "agent": "quotation",
     "params": {
       "taskRunId": "run-demo"
     },
@@ -422,11 +424,11 @@
       "versionNo": 1,
       "lines": [
         {
-          "purchaseRequestLineId": "line-20",
-          "lineNo": 20,
-          "rawText": "볼트 스무 개",
-          "itemName": "볼트",
-          "requestedQty": "20.000",
+          "purchaseRequestLineId": "line-10",
+          "lineNo": 10,
+          "rawText": "밸브 열 개",
+          "itemName": "밸브",
+          "requestedQty": "10.000",
           "requestedUom": "EA",
           "requestedDeliveryDate": "2027-01-30",
           "missingFields": []
@@ -1182,7 +1184,7 @@
     }
   },
   "T-21_final_review": {
-    "agent": "erp",
+    "agent": "handoff",
     "params": {
       "purchaseRequestLineId": "line-10"
     },
@@ -1212,7 +1214,7 @@
     }
   },
   "T-22_transfer": {
-    "agent": "erp",
+    "agent": "handoff",
     "params": {
       "purchaseRequestLineId": "line-10"
     },

@@ -4,7 +4,7 @@ import json
 import os
 import re
 from contextlib import nullcontext
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from functools import partial
 from pathlib import Path
 from time import time_ns
@@ -23,15 +23,17 @@ from venfit_agent.chat import (
     ChatExecution,
     ChatTurn,
     RequesterExecution,
+    _answer,
     install_chat,
     resolve_chat,
 )
 from venfit_agent.consent import splitter
-from venfit_agent.harness import ExecutionHarness, RunContext
+from venfit_agent.harness import ExecutionHarness, RunContext, RunResult
 from venfit_agent.harness.model import LocalModelConfigError, local_anthropic_model
 from venfit_agent.harness.progress import collect_content
-from venfit_agent.intent import classifier
+from venfit_agent.intent import classifier, classify
 from venfit_agent.orchestration import AgentGraph
+from venfit_agent.requester import ROUTES, SHARES, run_turn
 from venfit_agent.roles import AGENTS
 from venfit_agent.service import ApiError, Bearer, install_errors
 
@@ -39,13 +41,16 @@ from .fakes.backend import FakeBackend, FakePermissions, FakeReservations
 from .fakes.chat import FixedChatModel
 from .fakes.http_tools import LOOKUPS, HttpTools, summary
 from .fakes.lab import install_lab, same_origin
-from .fakes.lab_turn import asks_definition, requester_lookup, requests_write
+from .fakes.lab_turn import CATALOG, asks_definition, requester_lookup, requests_write
 from .fakes.metered import metered
 from .fakes.phoenix import local_phoenix, span_name
 
 app = FastAPI(openapi_url=None)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
 reservations = FakeReservations()
+# "육각볼트"를 "볼트"로 읽지 않게 긴 이름부터 찾는다.
+ITEMS = "|".join(sorted((name for name, _, _ in CATALOG["items"]), key=len, reverse=True))
+SERVICE = re.compile(r"(?:설치|수리|용역|외주)\S*(?:\s해\s?줘)?")
 LINE = re.compile(r"(?<!\d)10\s*(?:번|행)|\bline-10\b", re.IGNORECASE)
 PROMPT = (
     "벤핏 로컬 테스트다. 한국어로 간단히 답한다. "
@@ -139,6 +144,9 @@ def buyer_intent(question: str, http=False) -> str:
 
 def mock_reply(messages, *, http=False) -> AIMessage:
     last = messages[-1]
+    role = messages[0].text.splitlines()[0]
+    if role == AGENTS["requester"].name:
+        return requester_reply(messages)
     if isinstance(last, ToolMessage):
         if http and last.name != "T-06":
             return AIMessage(content=summary(last.name, json.loads(last.text)))
@@ -146,9 +154,6 @@ def mock_reply(messages, *, http=False) -> AIMessage:
             return AIMessage(content=last.text)
         return AIMessage(content=briefing_text(json.loads(last.text)))
 
-    role = messages[0].text.splitlines()[0]
-    if role == AGENTS["requester"].name:
-        return requester_reply(last.text)
     if role == AGENTS["intake"].name:
         return AIMessage(
             content="요청 접수 단계입니다. 희망 입고일을 알려주세요. 아직 등록되지 않았습니다."
@@ -166,15 +171,35 @@ def mock_reply(messages, *, http=False) -> AIMessage:
     return buyer_reply(last.text, http)
 
 
-def requester_reply(question: str) -> AIMessage:
-    text = question.replace(" ", "")
-    if requester_lookup(text):
-        return AIMessage(
-            content="모의 환경에서 요청자 본인의 구매요청 상태 조회는 아직 지원하지 않습니다."
-        )
-    if "구매요청" in text or "보완" in text:
-        return handoff("intake")
+def requester_reply(messages) -> AIMessage:
+    """말에 나온 PR 번호와 품목명으로 T-05를 조회하고, 받은 상태를 그대로 답한다."""
+    prompt, text = messages[0].text, messages[1].text
+    found = [json.loads(m.text) for m in messages if isinstance(m, ToolMessage)]
+    if found:
+        states = [summary("T-05", data) for data in found if data.get("status")]
+        return AIMessage(content="\n".join(states) or "조회한 구매요청이 없습니다.")
+    # 섞인 말에서는 이번 경로가 맡은 부분이 지시문에 적혀 있다.
+    share = "다음 부분만 처리" in prompt
+    if SHARES["STATUS"] in prompt if share else requester_lookup(text.replace(" ", "")):
+        return status_calls(prompt, text)
+    if SERVICE.search(text):
+        return AIMessage(content="설치, 수리, 외주 같은 용역은 접수하지 않습니다.")
     return AIMessage(content="요청자 모드에서는 ‘볼트 10개 구매 요청’을 입력해 보세요.")
+
+
+def status_calls(prompt: str, text: str) -> AIMessage:
+    again = re.search(r"이번에 답할 구매요청은 (.+?)이다", prompt)
+    searches = [{"erp_pr_no": no} for no in re.findall(r"PR-\d+", again[1] if again else text)]
+    if not again:
+        # "볼트 10개"처럼 수량이 붙은 품목은 새로 사 달라는 말이라 찾지 않는다.
+        searches += [{"item_name": n} for n in re.findall(rf"({ITEMS})(?!\s*\d)", text)]
+    return AIMessage(
+        content="",
+        tool_calls=[
+            {"name": "T-05", "args": args, "id": f"demo-{i}"}
+            for i, args in enumerate(searches or [{}])
+        ],
+    )
 
 
 def buyer_reply(question: str, http=False) -> AIMessage:
@@ -229,9 +254,7 @@ def mock_execution(
     )
     tools = set()
     handoffs = set()
-    if not buyer:
-        handoffs.add("intake")
-    elif intent == "BRIEFING":
+    if intent == "BRIEFING":
         tools.add("T-06")
     elif intent == "HISTORY" and line:
         tools.add("T-26")
@@ -244,11 +267,16 @@ def mock_execution(
         permissions.data["actors"]["local-buyer"]["buyer"] = list(LOOKUPS)
     if model is None:
         model = FixedChatModel(reply=partial(mock_reply, http=True) if backend else mock_reply)
+    if backend:
+        tools_api = backend.tools(vendor_id) if buyer else backend.requester_tools()
+    else:
+        tools_api = FakeBackend().tools()
     harness = ExecutionHarness(
         model,
-        backend.tools(vendor_id) if backend else FakeBackend().tools(),
+        tools_api,
         lookup_permissions=permissions,
-        system_prompt=prompt,
+        # 요청자는 제품 서버처럼 역할별 지시문만 쓴다.
+        system_prompt=prompt if buyer else "",
     )
     return ChatExecution(
         scope=scope,
@@ -269,27 +297,70 @@ def local_tools():
         raise HTTPException(503, "로컬 더미 API의 주소를 확인해 주세요.") from None
 
 
+def ordered_lines(text: str) -> list[re.Match]:
+    return list(re.finditer(rf"({ITEMS})\s*(\d+)\s*(개|대|장|m)", text))
+
+
 def mock_intents(messages) -> AIMessage:
-    text = json.loads(messages[-1].text)["요청자의 말"].replace(" ", "")
+    said = json.loads(messages[-1].text)["요청자의 말"]
+    text = said.replace(" ", "")
+    intents = []
     if asks_definition(text):
-        intent = "GENERAL"
-    elif requester_lookup(text):
-        intent = "STATUS"
-    elif "보완" in text:
-        intent = "DRAFT_UPDATE"
+        intents.append("GENERAL")
     else:
-        intent = "NEW_REQUEST" if "구매요청" in text else "GENERAL"
-    return AIMessage(content=json.dumps({"intents": [intent]}))
+        if status := requester_lookup(text):
+            intents.append("STATUS")
+        # "내 구매 요청 상태 조회"는 새로 사 달라는 말이 아니다.
+        if "구매요청" in text and (not status or ordered_lines(said)):
+            intents.append("NEW_REQUEST")
+        elif "보완" in text and not status:
+            intents.append("DRAFT_UPDATE")
+        if SERVICE.search(said):
+            intents.append("OUT_OF_SCOPE")
+    return AIMessage(content=json.dumps({"intents": intents or ["GENERAL"]}))
 
 
-def mock_requester(turn: ChatTurn) -> RequesterExecution:
-    execution = mock_execution(turn)
+def mock_split(messages) -> AIMessage:
+    text = messages[-1].text
+    lines = [
+        {"quotes": [m[0]], "itemName": m[1], "requestedQty": m[2], "requestedUom": m[3]}
+        for m in ordered_lines(text)
+    ]
+    excluded = [m[0] for m in SERVICE.finditer(text)]
+    split = {"lines": lines, "excluded": excluded, "registeredChanges": []}
+    return AIMessage(content=json.dumps(split, ensure_ascii=False))
+
+
+def mock_requester(turn: ChatTurn, model=None, *, backend=None) -> RequesterExecution:
+    execution = mock_execution(turn, model, backend=backend)
     return RequesterExecution(
         scope=execution.scope,
         graph=execution.graph,
-        classifier=classifier(FixedChatModel(reply=mock_intents)),
-        # 모의 분류는 의도를 하나만 골라 나누기까지 가지 않는다.
-        splitter=splitter(FixedChatModel(reply=mock_intents)),
+        classifier=classifier(model or FixedChatModel(reply=mock_intents)),
+        splitter=splitter(model or FixedChatModel(reply=mock_split)),
+    )
+
+
+async def run_requester(execution: RequesterExecution, text: str) -> tuple[list[str], RunResult]:
+    """제품 채팅과 같은 순서로 실행하고, 화면에 보여 줄 결과 하나로 합친다."""
+    scope, graph = execution.scope, execution.graph
+    # shortcut: 로컬에는 저장한 초안이 없다. T-03으로 초안을 저장하면 버전을 읽는다.
+    draft = {"has_draft": False}
+    intents, classified = await classify(execution.classifier, scope, text, **draft)
+    results = [classified]
+    if intents:
+        turn = run_turn(graph, scope, text, intents, splitter=execution.splitter, **draft)
+        results = [result async for result in turn]
+    runs = [classified, *results] if intents else results
+    failed = next((r for r in results if r.status != "DONE"), results[0])
+    return intents, replace(
+        failed,
+        answer="\n\n".join(map(_answer, results)),
+        reason=", ".join(dict.fromkeys(r.reason for r in results if r.reason)) or None,
+        calls=tuple(call for run in runs for call in run.calls),
+        steps=tuple(step for run in runs for step in run.steps),
+        artifacts=tuple(item for result in results for item in result.artifacts),
+        path=tuple(dict.fromkeys(agent for run in runs for agent in run.path)),
     )
 
 
@@ -297,7 +368,7 @@ def resolve_mock_chat(turn: ChatTurn, credentials: Bearer) -> ChatExecution | Re
     if not credentials or credentials.credentials != "local-mock":
         raise ApiError(401, "AUTH_REQUIRED", "로컬 테스트용 인증값을 확인해 주세요.")
     if turn.channel == "REQUESTER":
-        return mock_requester(turn)
+        return mock_requester(turn, backend=local_tools())
     return mock_execution(turn, backend=local_tools())
 
 
@@ -332,7 +403,8 @@ async def execute(question, session=None, vendor_id=None):
         try:
             backend = local_tools() or HttpTools()
             model = metered(local_anthropic_model(), backend.request)
-            if session:
+            # 요청자 채팅은 제품처럼 이번 말만 전달한다.
+            if session and question.channel == "BUYER":
                 model.history = [
                     (HumanMessage if m["role"] == "user" else AIMessage)(content=m["text"])
                     for m in session["messages"][:-1]
@@ -344,19 +416,32 @@ async def execute(question, session=None, vendor_id=None):
             raise HTTPException(
                 503, ".env의 Anthropic 키·모델·한도·단가 설정을 확인해 주세요."
             ) from None
+    buyer = question.channel == "BUYER"
     turn = ChatTurn(
         taskRunId=uuid4().hex,
         conversationId=session["id"] if session else uuid4().hex,
         turnId=uuid4().hex,
         channel=question.channel,
         text=question.text,
+        # 요청자 대화에는 백엔드가 만든 빈 초안(버전 1)이 연결돼 있다.
+        **({} if buyer else {"purchaseRequestId": "pr-demo", "draftVersionNo": 1}),
     )
-    execution = mock_execution(turn, model, backend=backend, vendor_id=vendor_id)
+    if buyer:
+        execution = mock_execution(turn, model, backend=backend, vendor_id=vendor_id)
+        intent, allowed = execution.intent_kind, execution.allowed_tools
+    else:
+        execution = mock_requester(turn, model, backend=backend)
     phoenix = local_phoenix()
-    # Only this function opts in. The R-01 route and experiments never collect content.
+    # Only this function and turn_eval opt in. The R-01 route never collects content.
     with collect_content() if phoenix else nullcontext() as content:
         start = time_ns()
-        result = await execution.run(turn.text)
+        if buyer:
+            result = await execution.run(turn.text)
+        else:
+            intents, result = await run_requester(execution, turn.text)
+            intent = ", ".join(intents)
+            tools = ROUTES["STATUS"][0] if "STATUS" in intents else ()
+            allowed = execution.graph.harness.policy.candidates(execution.scope, tools)
         end = time_ns()
     calls = [call_row(c, model) for c in result.calls]
 
@@ -368,8 +453,8 @@ async def execute(question, session=None, vendor_id=None):
         inputTokens=total("input_tokens"),
         outputTokens=total("output_tokens"),
         costUsd=total("cost_usd"),
-        intent=execution.intent_kind,
-        allowedTools=sorted(execution.allowed_tools),
+        intent=intent,
+        allowedTools=sorted(allowed),
     )
     answer = result.answer
     if result.reason == "MODEL_ERROR":
