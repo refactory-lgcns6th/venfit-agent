@@ -122,6 +122,9 @@ def test_code_links_names_that_differ_only_in_spacing_and_letter_case():
         ("d1", "d 1", True),
         ("지름 D", "지름D", True),
         ("ØD", "øD", True),
+        ("T max", "Tmax", True),
+        ("O-Ring Size", "O - ring size", True),
+        ("I D", "ID", True),
         # A lone letter in the other case is often another dimension, so the model decides.
         ("T", "t", False),
         ("D1", "d1", False),
@@ -129,6 +132,8 @@ def test_code_links_names_that_differ_only_in_spacing_and_letter_case():
         ("ØD", "Ød", False),
         ("D(mm)", "d(mm)", False),
         ("Size D", "size d", False),
+        ("Tmax", "t max", False),
+        ("t max", "Tmax", False),
         ("압력", "압력 범위", False),
     ],
 )

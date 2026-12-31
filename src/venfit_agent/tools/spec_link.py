@@ -136,15 +136,24 @@ def _links(answer: str, candidates: list[CatalogSpec]) -> Links:
     }
 
 
-def _name_key(name: str) -> str:
-    """A name without spaces and letter case.
+_LONE_LETTER = re.compile(r"(?<![A-Za-z])[A-Za-z](?![A-Za-z])")
 
-    A Latin letter standing alone keeps its case: D and d, also in 지름 D, ØD or D(mm), are often
-    the outer and the inner diameter.
+
+def _same_name(asked: str, name: str) -> bool:
+    """Equal except for spaces and letter case.
+
+    A Latin letter standing alone in either name keeps its case: D and d, also in 지름 D, ØD or
+    D(mm), are often the outer and the inner diameter.
     """
-    name = unicodedata.normalize("NFKC", name)
-    name = re.sub(r"[A-Za-z]{2,}|[^A-Za-z]+", lambda part: part[0].casefold(), name)
-    return "".join(name.split())
+    names = [unicodedata.normalize("NFKC", text) for text in (asked, name)]
+    a, b = ("".join(text.split()) for text in names)
+    lone = [
+        len("".join(text[: letter.start()].split()))
+        for text in names
+        for letter in _LONE_LETTER.finditer(text)
+    ]
+    # lower() can change the length of a rare letter, so compare the lengths too.
+    return (len(a), a.lower()) == (len(b), b.lower()) and all(a[n] == b[n] for n in lone)
 
 
 def catalog_specs(items: Collection[list[ItemSpec]]) -> list[CatalogSpec]:
@@ -206,7 +215,7 @@ async def link_specs(
     pools: dict[int, list[CatalogSpec]] = {}
     for n, spec in enumerate(asked):
         # The model does not see these, so it cannot undo them.
-        same = [c for c in catalog if _name_key(spec.spec_name) == _name_key(c.name)]
+        same = [c for c in catalog if _same_name(spec.spec_name, c.name)]
         links.append({(c.name, c.type): "SAME" for c in same})
         if rest := [c for c in catalog if c not in same]:
             pools[n] = rest
