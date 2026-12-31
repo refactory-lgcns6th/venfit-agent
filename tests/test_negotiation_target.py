@@ -35,13 +35,13 @@ RANGE = {"minAmount": "85000.00", "maxAmount": "90000.00"}
 
 
 def comparison():
-    names = {"rv-1": "가상볼트", "rv-2": "가상정밀"}
+    quotes = {"rv-1": ("가상볼트", "95000.00"), "rv-2": ("가상정밀", "99000.00")}
     return {
         "quoteComparisonId": "cmp-1",
         "basisQty": "1200.000",
         "rows": [
-            {"rfqVendorId": vendor_id, "vendorName": name, "finalAmount": "95000.00"}
-            for vendor_id, name in names.items()
+            {"rfqVendorId": vendor_id, "vendorName": name, "finalAmount": amount}
+            for vendor_id, (name, amount) in quotes.items()
         ],
     }
 
@@ -68,6 +68,8 @@ def run(tmp_path, monkeypatch):
             assert messages[0].text == INSTRUCTIONS
             asked.append(json.loads(messages[1].text))
             amount = amounts.pop(0) if amounts[1:] else amounts[0]
+            if isinstance(amount, Exception):
+                raise amount
             return AIMessage(content=json.dumps({"targetAmount": amount}))
 
         def backend(request):
@@ -162,6 +164,11 @@ def test_delivery_date_must_be_after_today(run, days, kept):
     assert saved[0][1].get("targetDeliveryDate") == (day if kept else None)
 
 
+def test_each_vendor_is_judged_by_its_own_quote(run):
+    _, asked, _, _ = run(vendors=("rv-2",))
+    assert asked[0]["이 업체의 현재 견적"] == 99000
+
+
 def test_missing_current_quote_is_not_made_up(run):
     table = comparison()
     del table["rows"][0]["finalAmount"]
@@ -195,6 +202,19 @@ def test_lost_save_is_sent_again_without_the_model(run):
     failed, asked, saved, _ = run(save=lambda _, n: error(503, None) if n < 3 else None)
     assert failed is None and len(asked) == 1
     assert len(saved) == 3 and saved[0] == saved[1] == saved[2]
+
+
+@pytest.mark.parametrize(
+    ("answer", "status", "reason"),
+    [
+        (RuntimeError("synthetic"), "FAILED", "rv-1 MODEL_ERROR"),
+        (None, "STOPPED", "VALIDATION_FAILED"),
+    ],
+)
+def test_model_failure_is_not_saved_as_missing_evidence(run, answer, status, reason):
+    failed, asked, saved, _ = run([answer])
+    assert (failed.status, str(failed)) == (status, reason)
+    assert len(asked) == 1 and not saved
 
 
 def test_model_that_never_answers_is_stopped(run, monkeypatch):
