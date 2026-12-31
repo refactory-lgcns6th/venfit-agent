@@ -24,6 +24,7 @@
 | `python -m pytest -q tests/test_quotes_api.py tests/test_quotation_extraction.py` | R-04의 입력 검증, 백엔드 응답 형식, 재시도할 실패의 503, 원문 위치 찾기와 품목 일치 여부. 고정 모델을 쓰며 실제 추출 정확도는 확인하지 않는다. |
 | `python -m pytest -q tests/test_spec_values.py` | 요청 규격의 단위·범위·비교 방식·배관 호칭과 글자 값의 표기 비교. 단위가 없거나 뜻이 여럿이면 추측하지 않는지 확인 |
 | `python -m pytest -q tests/test_item_search.py` | 품목 찾기의 검색어 순서와 개수, 약자 추가, 같은 품목 고르기, 모델에 보내는 값, 60개씩 나눠 묻기, 실패와 후보 0개의 구분. 모델, 임베딩, T-07은 대역을 쓴다. |
+| `python -m pytest -q tests/test_spec_link.py` | 규격 이름 잇기의 표기만 다른 이름, 가까운 규격 10개 고르기, 같음·애매함·다름의 구분, 못 이은 규격 다시 묻기, 모델에 보내는 값, 실패와 빈 결과의 구분. 모델과 임베딩은 대역을 쓴다. |
 | `python -m pytest -q -rs tests/test_spec_compare.py` | 규격 비교 쿼리의 T-25 규칙, 값의 파라미터 전달, 100개씩 나눠 호출, 검증 보류와 모름의 구분. [실제 그래프 비교](#규격-비교-쿼리를-실제-neo4j에서-실행하기)는 `NEO4J_TEST_URL`이 있을 때만 실행 |
 | `python -m pytest -q tests/test_chat_api.py` | R-01의 인증 설정 누락 시 차단, 턴과 실행 범위 대조, SSE 이벤트, T-06 단일 호출 및 부분 실패 처리 |
 | `python -m pytest -q tests/test_requester_chat.py` | 요청자 채팅의 분류 전 권한 확인, 의도별 `intent` 이벤트와 답변 순서, 한 경로의 실패 격리, 빈 초안 판단, 되묻는 후보와 용역 제외 동의 이벤트. 고정 모델을 쓰며 실제 분류 정확도는 확인하지 않는다. |
