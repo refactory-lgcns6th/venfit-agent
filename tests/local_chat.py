@@ -36,6 +36,7 @@ from venfit_agent.orchestration import AgentGraph
 from venfit_agent.requester import ROUTES, SHARES, run_turn
 from venfit_agent.roles import AGENTS
 from venfit_agent.service import ApiError, Bearer, install_errors
+from venfit_agent.tools.rfq_mail import draft_mails, writer
 
 from .fakes.backend import FakeBackend, FakePermissions, FakeReservations
 from .fakes.chat import FixedChatModel
@@ -395,27 +396,31 @@ def call_row(record, model=None):
     }
 
 
+def paid_model():
+    load_dotenv(Path(__file__).resolve().parents[1] / ".env")
+    try:
+        backend = local_tools() or HttpTools()
+        return backend, metered(local_anthropic_model(), backend.request)
+    except LocalModelConfigError as exc:
+        raise HTTPException(503, str(exc)) from None
+    except ValueError:
+        raise HTTPException(
+            503, ".env의 Anthropic 키·모델·한도·단가 설정을 확인해 주세요."
+        ) from None
+
+
 async def execute(question, session=None, vendor_id=None):
     model = None
     backend = local_tools()
     if question.mode == "anthropic":
-        load_dotenv(Path(__file__).resolve().parents[1] / ".env")
-        try:
-            backend = local_tools() or HttpTools()
-            model = metered(local_anthropic_model(), backend.request)
-            # 요청자 채팅은 제품처럼 이번 말만 전달한다.
-            if session and question.channel == "BUYER":
-                model.history = [
-                    (HumanMessage if m["role"] == "user" else AIMessage)(content=m["text"])
-                    for m in session["messages"][:-1]
-                    if m["role"] in {"user", "assistant"} and m["text"]
-                ]
-        except LocalModelConfigError as exc:
-            raise HTTPException(503, str(exc)) from None
-        except ValueError:
-            raise HTTPException(
-                503, ".env의 Anthropic 키·모델·한도·단가 설정을 확인해 주세요."
-            ) from None
+        backend, model = paid_model()
+        # 요청자 채팅은 제품처럼 이번 말만 전달한다.
+        if session and question.channel == "BUYER":
+            model.history = [
+                (HumanMessage if m["role"] == "user" else AIMessage)(content=m["text"])
+                for m in session["messages"][:-1]
+                if m["role"] in {"user", "assistant"} and m["text"]
+            ]
     buyer = question.channel == "BUYER"
     turn = ChatTurn(
         taskRunId=uuid4().hex,
@@ -513,4 +518,59 @@ async def run_session(session, text, mode, vendor_id=None):
     return await execute(question, session, vendor_id)
 
 
-install_lab(app, run_session, lambda: local_tools() is not None)
+def mock_mail(messages):
+    asked = json.loads(messages[-1].text)
+    mail = {
+        "subject": f"{asked['품목명']} 견적 요청드립니다",
+        "greeting": f"{asked['업체 이름']} 담당자님, 안녕하세요. 아래 품목의 견적을 요청드립니다.",
+        "closing": "검토 부탁드립니다. 감사합니다.",
+    }
+    return AIMessage(content=json.dumps(mail, ensure_ascii=False))
+
+
+class SavedMails(dict):
+    """Stands in for T-14 and keeps the text for the lab's own cards."""
+
+    async def request(self, scope, method, path, *, payload):
+        self[payload["rfqVendorId"]] = {k: payload[k] for k in ("subject", "body")}
+        return {"data": {"draftId": payload["rfqVendorId"]}}
+
+
+async def draft_rfq(session, vendors, mode):
+    """The mail, or the reason there is none, per vendor code."""
+    model = paid_model()[1] if mode == "anthropic" else FixedChatModel(reply=mock_mail)
+    scope = RunContext(
+        tenant_id="demo",
+        actor_id="local-buyer",
+        agent_id="quotation",
+        stage="RFQ",
+        task_run_id=uuid4().hex,
+        trace_id=uuid4().hex,
+        purchase_request_id="pr-demo",
+        purchase_request_line_id="line-10",
+    )
+    p = session["purchase"]
+    snapshot = {
+        "itemName": p["item"],
+        "erpItemCode": "ITEM-001",
+        "specs": {"specList": [{"specName": "재질·크기", "categorical": p["spec"]}]},
+        "qty": p["qty"],
+        "uom": "EA",
+        "requestedDeliveryDate": p["due"],
+    }
+    rfqs = {
+        code: {
+            "snapshot": snapshot,
+            "vendors": [
+                {"rfqVendorId": code, "vendorName": name, "replyDeadline": "2027-01-08T09:00:00Z"}
+            ],
+        }
+        for code, name in vendors.items()
+    }
+    saved = SavedMails()
+    drafts = await draft_mails(writer(model), saved, scope, rfqs)
+    return {d.rfq_vendor_id: saved[d.rfq_vendor_id] if d.draft_id else d.reason for d in drafts}
+
+
+# The lambda looks draft_rfq up per call, so tests can replace it.
+install_lab(app, run_session, lambda: local_tools() is not None, lambda *a: draft_rfq(*a))
