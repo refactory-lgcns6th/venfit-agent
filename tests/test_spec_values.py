@@ -5,10 +5,9 @@ import pytest
 from venfit_agent.tools.rfq_mail import Spec
 from venfit_agent.tools.spec_values import (
     find_unit,
-    is_risky,
-    normalize_text,
     read_request,
-    read_text,
+    same_writing,
+    unit_in_name,
 )
 
 
@@ -40,6 +39,11 @@ def request(name, value=None, unit=None, **rest):
         ({"value": "5m", "unit": "m"}, "같음", "length", [(5, 5)]),
         ({"value": "10 이상", "unit": "mm"}, "이상", "length", [(0.01, 0.01)]),
         ({"value": 212, "unit": "°F"}, "같음", "temperature", [(100, 100)]),
+        ({"value": "±9°F"}, "같음", "temperature", [(-5, 5)]),
+        ({"value": "100,000 rpm"}, "같음", "rotation", [(100000, 100000)]),
+        ({"minValue": 2, "unit": "MB/s"}, "이상", "data_rate", [(16e6, 16e6)]),
+        ({"value": "2MBps"}, "같음", "data_rate", [(16e6, 16e6)]),
+        ({"value": "2 Kbps"}, "같음", "data_rate", [(2000, 2000)]),
     ],
 )
 def test_reads_numbers_in_canonical_units(spec, op, quantity, spans):
@@ -52,7 +56,8 @@ def test_reads_numbers_in_canonical_units(spec, op, quantity, spans):
 
 @pytest.mark.parametrize(
     "value",
-    ["SUS304", "1/2", "4~20mA/V~3", "50~10", "1/0 inch", "Ø50×6T", "10kHz, 2MHz", "3상 220V"],
+    ["SUS304", "1/2", "4~20mA/V~3", "50~10", "1/0 inch", "Ø50×6T", "10kHz, 2MHz", "3상 220V"]
+    + ["220,380V", "110,220,380V", "220,380V 이하", "220,380~440V"],
 )
 def test_unreadable_value_has_no_numbers(value):
     assert request("항목", value).numbers is None
@@ -92,7 +97,24 @@ def test_unknown_unit_keeps_its_spelling():
 
 
 @pytest.mark.parametrize(
-    "unit", ["GPM", "NM", "MW ", "mpa", "K", "Min", "M", "C", "MJ", "MV", "MA", "bara"]
+    "unit",
+    [
+        "GPM",
+        "NM",
+        "MW ",
+        "mpa",
+        "K",
+        "Min",
+        "M",
+        "C",
+        "MJ",
+        "MV",
+        "MA",
+        "bara",
+        "mHz",
+        "mhz",
+        "mb/s",
+    ],
 )
 def test_ambiguous_unit_is_not_guessed(unit):
     # MW is exact and mW is exact; only other spellings of them are ambiguous.
@@ -123,119 +145,44 @@ def test_pipe_size_is_also_read_as_nominal_diameter(name, value, size):
 
 
 @pytest.mark.parametrize(
-    ("name", "raw", "numbers", "words"),
+    ("name", "unit", "found"),
     [
-        ("보호구조", "IP54(IEC 규격)", {"ip": [54]}, []),
-        ("보호구조", "1P54", {"ip": [54]}, []),
-        ("Size", "FE50 (2”)", {"nominal_pipe": [50]}, ["fe50"]),
-        (
-            "Power Supply",
-            "AC 110V 50/60Hz 3Phase",
-            {"voltage": [110], "frequency": [50, 60]},
-            ["ac", "3phase"],
-        ),
-        ("Power Supply", "DC12V", {"voltage": [12]}, ["dc"]),
-        ("THREAD SIZE", '1/4"NPTF', {"nominal_pipe": [8]}, ["nptf"]),
-        ("(B) Out", "PT3/4", {"nominal_pipe": [20]}, ["pt"]),
-        ("DISCHARGE SIZE", '2-1/2"(65A)', {"nominal_pipe": [65]}, []),
-        ("Size", "72(W) × 36(H) × 90(D)", {"length": [0.072, 0.036, 0.09]}, []),
-        ("Size", "600(W)x400(D)x800(H)mm", {"length": [0.6, 0.4, 0.8]}, []),
-        ("극수", "2극 (2P)", {"number": [2]}, []),
-        ("Standard", "ASTM A105, ASME SA105", {}, ["astma105", "asmesa105"]),
-        ("Grade", "GR.3", {}, ["gr3"]),
-        ("Material grades", "Ti Gr. 7", {}, ["gr7", "ti"]),
-        ("Outlet Size", "3”ANSI#300 FLG", {"nominal_pipe": [80]}, ["ansi300", "flange"]),
-        ("색상", "파랑", {}, ["파랑"]),
-        ("회전수", "1,500rpm", {"rotation": [1500]}, []),
-        ("전압", "0 ~ 5,000 VDC", {"voltage": [0]}, ["dc"]),
-        ("전압", "220,380V", {"voltage": [380]}, ["220"]),
-        ("형식", "A형", {}, ["a", "형"]),
-        ("소비전력", "10W/m", {}, ["10w", "m"]),
-        ("면적", "10mm²", {}, ["10mm2"]),
-        ("용량", "100μA", {}, ["100μa"]),
-        ("출력 접점", "5A / 250V AC", {"current": [5], "voltage": [250]}, ["ac"]),
-        ("크기", "10x20x30 inch", {}, None),
-        ("Output Signal", "0-10mA", {"current": [0]}, []),
-        ("Outlet Size", "NH40(F)", {}, ["nh40", "f"]),
-        ("제어출력", "PNP오픈콜렉터", {}, ["pnp", "오픈콜렉터"]),
-        ("재질", "STS 316", {}, ["sts", "316"]),
-        ("보호구조", "IP44 이상", {"ip": [44]}, []),
-        ("출력", "-10 bar", {}, ["10", "bar"]),
-        ("비율", "1 : 10", {}, ["1", "10"]),
-        ("정밀도", "±.5 %", {}, ["5", "%"]),
-        ("크기", "40 x 50", {}, ["40", "50"]),
-        ("Outlet Size", "3″FLANGE", {"nominal_pipe": [80]}, ["flange"]),
-        ("Outlet Size", "NH3”(F)", {"nominal_pipe": [80]}, ["nh", "f"]),
-        ("Size(Male X Male)", "NH3-1/2” x NH2-1/2”", {"nominal_pipe": [90, 65]}, ["nh"]),
-        ("Outlet Size", "NH1-1/4″", {"nominal_pipe": [32]}, ["nh"]),
-        ("나사선치수", "1/4″NPTF", {"nominal_pipe": [8]}, ["nptf"]),
-        ("나사선치수", "1/4''BSP", {"nominal_pipe": [8]}, ["bsp"]),
-        ("Size", "150x90x210", {"length": [0.15, 0.09, 0.21]}, []),
-        (
-            "Dimension",
-            "Diameter 30mm, Length 900mm",
-            {"length": [0.03, 0.9]},
-            ["diameter", "length"],
-        ),
-        ("검출물체", "Ø45mm이상의 물체", {"length": [0.045]}, None),
-        ("Power", "50Hz", {"frequency": [50]}, []),
-        (
-            "Pipe connection",
-            "1¼” or 3” BSP or NPT female",
-            {"nominal_pipe": [32, 80]},
-            ["bsp", "npt", "female"],
-        ),
-        ("광원", "적색 LED(650nm)", {"length": [6.5e-7]}, ["적색", "led"]),
+        ("유량(GPM)", "gpm", True),
+        ("Inertia [kg / ㎡]", "kg/㎡", True),
+        ("Capacity", "c", False),
+        ("UPS 용량", "ps", False),
+        ("Button force", "ton", False),
+        ("용량(Capacity)", "c", False),
+        ("ID", "", True),
+        ("유량(최대)", "", False),
     ],
 )
-def test_reads_text_as_numbers_and_words(name, raw, numbers, words):
-    found, left = read_text(name, raw)
-    lows = {}
-    for number in found:
-        lows.setdefault(number.quantity, []).append(number.low)
-    assert lows == {quantity: pytest.approx(values) for quantity, values in numbers.items()}
-    if words is not None:
-        assert sorted(left) == sorted(words)
+def test_unit_of_a_name_is_only_what_the_brackets_hold(name, unit, found):
+    assert unit_in_name(name, unit) is found
 
 
 @pytest.mark.parametrize(
     ("a", "b", "same"),
     [
-        ("4-20mA", "4 ~ 20 mA", True),
-        ("1,500 rpm", "1500RPM", True),
-        ("4-20mA", "4-24mA", False),
-        ("10㎛", "10m", False),
-        ("100 Ω", "100", False),
-        ("50%", "50", False),
-        ("1:10", "10:1", False),
-        # Known limit: marks are dropped, so these look the same. is_risky covers the last three.
-        ("4-20mA", "420mA", True),
-        ("1½", "11/2", True),
-        ("1(10)", "110", True),
-        ("-10℃", "10℃", True),
-        ("<10mm", ">10mm", True),
-        ("1:10", "110", True),
-        ("SUS-304", "sus 304", True),
+        ("sus 304", "SUS304", True),
+        ("A형", "A 형", True),
+        ("5 ~ 10 mm", "5~10mm", True),
+        ("1 1/2 inch", "1  1/2inch", True),
+        ("1 1/2 inch", "11/2 inch", False),
+        ("SUS-304", "SUS304", False),
+        ("4-20mA", "420mA", False),
+        ("10'", '10"', False),
+        ("100MΩ", "100 mΩ", False),
+        ("16MB", "16Mb", False),
+        ("-10℃", "10℃", False),
+        ("10⁶Ω", "106Ω", False),
+        ("C", "C++", False),
+        ("", "", False),
     ],
 )
-def test_normalized_text_ignores_marks_and_spaces(a, b, same):
-    assert (normalize_text(a) == normalize_text(b)) is same
+def test_same_writing_ignores_only_spaces_and_letter_case(a, b, same):
+    assert same_writing(a, b) is same
 
 
-@pytest.mark.parametrize(
-    ("asked", "raw", "risky"),
-    [
-        ("브레이크", "브레이크 없음", True),
-        ("브레이크 없음", "브레이크없음", False),
-        ("brake", "No brake", True),
-        ("10mm", "10mm 이상", True),
-        ("-10℃", "10℃", True),
-        ("<10mm", ">10mm", True),
-        ("1:10", "110", True),
-        ("브레이크", "브레이크(-)", True),
-        ("4-20mA", "4~20mA", False),
-        ("SUS304", "STS 304", False),
-    ],
-)
-def test_text_that_may_turn_the_meaning_around(asked, raw, risky):
-    assert is_risky(asked, raw) is risky
+def test_text_of_a_request_with_two_units_is_dropped():
+    assert request("길이", "5m", "mm").text == ""

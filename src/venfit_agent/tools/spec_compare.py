@@ -17,11 +17,9 @@ from .spec_values import (
     Numbers,
     Requested,
     has_other_unit,
-    is_risky,
-    is_same_range,
-    normalize_text,
     read_request,
-    read_text,
+    same_writing,
+    unit_in_name,
 )
 
 ROWS = 100  # T-25 returns no more; every query returns one row per listing item.
@@ -75,10 +73,8 @@ _LIMIT = "n.quantity IN ['temperature', 'pressure']"
 _NUMBERS = f"""MATCH (s:Spec {{specName: $specName}})-[:HAS_VALUE]->(v:SpecValue)
 WHERE v.listingItemId IN $listingItemIds AND v.specType = '수치'
 OPTIONAL MATCH (v)-[:HAS_NUMBER]->(n:SpecNumber)
-WHERE n.role = '기본값' AND n.quantity = $quantity AND ($quantity <> ''
-  OR ($unitText <> '' AND (replace(toLower(s.specName), ' ', '') CONTAINS $unitText
-    OR replace(toLower(v.rawValue), ' ', '') ENDS WITH $unitText))
-  OR ($unitText = '' AND NOT s.specName CONTAINS '(' AND NOT s.specName CONTAINS '['))
+WHERE n.role = '기본값' AND n.quantity = $quantity AND ($quantity <> '' OR $unitInName
+  OR ($unitText <> '' AND replace(toLower(v.rawValue), ' ', '') ENDS WITH $unitText))
 WITH v, n,
   CASE WHEN n.bound = 'max' AND {_LIMIT} THEN -1e300 ELSE n.minValue END AS low,
   CASE WHEN n.bound = 'min' AND {_LIMIT} THEN 1e300 ELSE n.maxValue END AS high
@@ -132,45 +128,16 @@ SIZES = {
 }
 
 
-def _ip(op: str) -> str:
-    """Both digits of an IP rating must hold: IP65 is not at least IP56."""
-    n, x = "toInteger(n.minValue)", "toInteger(x.minValue)"
-    return f"(x.quantity <> 'ip' OR ({n} / 10 {op} {x} / 10 AND {n} % 10 {op} {x} % 10))"
-
-
-# Sides of a size are compared in order, and a single length never with a size.
-_SAME = """n.quantity = x.quantity AND (x.quantity <> 'length'
-    OR (x.position IS NULL AND v.layout <> '치수')
-    OR (x.position IS NOT NULL AND v.layout = '치수' AND n.order = x.position))"""
-
-
-def _text(condition: str) -> str:
-    # A missing word stays unknown because it may be written in another language.
-    return (
-        f"""MATCH (s:Spec {{specName: $specName}})-[:HAS_VALUE]->(v:SpecValue)
+# Text values are only read here. Python compares the writing, and the rest stays unknown.
+TEXT = (
+    """MATCH (s:Spec {specName: $specName})-[:HAS_VALUE]->(v:SpecValue)
 WHERE v.listingItemId IN $listingItemIds AND v.specType = '범주'
-WITH v, [(v)-[:HAS_NUMBER]->(n:SpecNumber) |
-  n {{.quantity, .minValue, .maxValue, .order}}] AS numbers
-WITH v, [x IN $numbers | CASE WHEN none(n IN numbers WHERE {_SAME}) THEN null
-    ELSE any(n IN numbers WHERE {_SAME} AND {condition}) END]
-  + [w IN $words | CASE WHEN w IN v.words THEN true ELSE null END]
-  AS found
-WITH v, CASE WHEN $norm <> '' AND v.norm = $norm THEN true WHEN any(x IN found WHERE NOT x) THEN false
-  WHEN size(found) = 0 OR any(x IN found WHERE x IS NULL) THEN null ELSE true END AS met"""
-        + _VALUES
-    )
+WITH v, null AS met"""
+    + _VALUES
+)
 
 
-TEXT = {
-    "같음": _text(
-        f"{_at_least('x.minValue', 'n.minValue')} AND {_at_least('n.maxValue', 'x.maxValue')}"
-    ),
-    "이상": _text(f"{_at_least('n.maxValue', 'x.minValue')} AND {_ip('>=')}"),
-    "이하": _text(f"{_at_least('x.maxValue', 'n.minValue')} AND {_ip('<=')}"),
-}
-
-
-def number_query(requested: Requested, numbers: Numbers | None) -> tuple[str, dict]:
+def number_query(requested: Requested, numbers: Numbers | None, spec_name: str) -> tuple[str, dict]:
     spans = numbers.spans if numbers else ((0.0, 0.0),)
     low, high = spans[0]
     if len(spans) > 1:
@@ -185,26 +152,10 @@ def number_query(requested: Requested, numbers: Numbers | None) -> tuple[str, di
         # Null matches no number, so an unreadable request leaves every value unknown.
         "quantity": numbers.quantity if numbers else None,
         "unitText": numbers.unit_text if numbers else "",
+        "unitInName": bool(numbers) and unit_in_name(spec_name, numbers.unit_text),
         "low": low,
         "high": high,
         "lows": [low for low, _ in spans],
-    }
-
-
-def text_query(requested: Requested, spec_name: str) -> tuple[str, dict]:
-    numbers, words = read_text(spec_name, requested.text)
-    return TEXT[requested.op], {
-        "norm": normalize_text(requested.text),
-        "words": words,
-        "numbers": [
-            {
-                "quantity": n.quantity,
-                "minValue": n.low,
-                "maxValue": n.high,
-                "position": n.position,
-            }
-            for n in numbers
-        ],
     }
 
 
@@ -253,30 +204,27 @@ async def compare_spec(
         return {row.listing_item_id: row.values for row in rows}
 
     if spec_type == "범주":
-        found = await judge(*text_query(requested, spec_name), item_ids)
-        return {item: [_guard(v, requested) for v in values] for item, values in found.items()}
+        found = await judge(TEXT, {}, item_ids)
+        return {item: [_check_text(v, requested) for v in vs] for item, vs in found.items()}
     first = requested.numbers or requested.nominal
-    found = await judge(*number_query(requested, first), item_ids)
+    found = await judge(*number_query(requested, first, spec_name), item_ids)
     if first and not first.quantity:
         for item, values in found.items():
             found[item] = [_check_unit(v, first.unit_text) for v in values]
     unknown = [i for i, values in found.items() if all(v.met is None for v in values)]
     if requested.nominal and requested.nominal != first and unknown:
-        found |= await judge(*number_query(requested, requested.nominal), unknown)
+        found |= await judge(*number_query(requested, requested.nominal, spec_name), unknown)
     return found
-
-
-def _unknown(value: SpecVerdict) -> SpecVerdict:
-    return value.model_copy(update={"met": None})
 
 
 def _check_unit(value: SpecVerdict, unit_text: str) -> SpecVerdict:
     """A unit that is not in the unit table is compared only with the same spelling."""
-    return _unknown(value) if has_other_unit(value.raw_value, unit_text) else value
+    if has_other_unit(value.raw_value, unit_text):
+        return value.model_copy(update={"met": None})
+    return value
 
 
-def _guard(value: SpecVerdict, requested: Requested) -> SpecVerdict:
-    """A value such as "브레이크 없음" holds the word 브레이크, but does not mean it."""
-    if requested.is_range and not is_same_range(requested.text, value.raw_value):
-        return _unknown(value)  # The text rules read only one end of a range.
-    return _unknown(value) if is_risky(requested.text, value.raw_value) else value
+def _check_text(value: SpecVerdict, requested: Requested) -> SpecVerdict:
+    """Only the same writing is met. Anything else needs a reader, so code never says not met."""
+    met = same_writing(requested.text, value.raw_value) or None
+    return value.model_copy(update={"met": met})

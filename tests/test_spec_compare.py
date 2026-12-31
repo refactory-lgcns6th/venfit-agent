@@ -18,7 +18,7 @@ from venfit_agent.clients.backend import ToolClient
 from venfit_agent.tools import spec_compare
 from venfit_agent.tools.rfq_mail import Spec
 from venfit_agent.tools.spec_compare import SpecCheckPending, compare_spec, read_item_specs
-from venfit_agent.tools.spec_values import Numbers, Requested, normalize_text, read_text
+from venfit_agent.tools.spec_values import Numbers, Requested
 
 NEO4J = os.getenv("NEO4J_TEST_URL")
 DATABASE = httpx.Client(base_url=NEO4J, timeout=30, trust_env=False) if NEO4J else None
@@ -29,7 +29,7 @@ QUERIES = [
     spec_compare.WITHIN,
     *spec_compare.ONE_NUMBER.values(),
     *spec_compare.SIZES.values(),
-    *spec_compare.TEXT.values(),
+    spec_compare.TEXT,
 ]
 
 
@@ -73,8 +73,8 @@ def test_request_values_travel_only_as_parameters(client):
     tools = client(lambda body: sent.append(body) or done([]))
     asked = Spec(specName="재질", categorical="x'}) DETACH DELETE s //")
     asyncio.run(compare_spec(tools, CALLER, asked, "재질' OR 1=1", "범주", [1]))
-    assert sent[0]["query"] == spec_compare.TEXT["같음"]
-    assert sent[0]["parameters"]["specName"] == "재질' OR 1=1"
+    assert sent[0]["query"] == spec_compare.TEXT
+    assert sent[0]["parameters"] == {"specName": "재질' OR 1=1", "listingItemIds": [1]}
 
 
 def test_reply_that_is_neither_done_nor_pending_is_an_error(client):
@@ -194,21 +194,8 @@ def numeric(raw, *numbers, quantity="length", layout="하나", status="읽음"):
     return dict(rawValue=raw, status=status, layout=layout, specType="수치", numbers=rows)
 
 
-def text(name, raw):
-    numbers, words = read_text(name, raw)
-    size = any(n.position is not None for n in numbers)
-    return dict(
-        rawValue=raw,
-        status="글자",
-        layout="치수" if size else "",
-        specType="범주",
-        words=words,
-        norm=normalize_text(raw),
-        numbers=[
-            dict(quantity=n.quantity, minValue=n.low, maxValue=n.high, order=i, role="기본값")
-            for i, n in enumerate(numbers)
-        ],
-    )
+def text(raw):
+    return dict(rawValue=raw, status="글자", layout="", specType="범주")
 
 
 def number_case(
@@ -257,6 +244,8 @@ NUMBER_CASES = [
     number_case("이상", [5], [6], True, quantity="", unit="kg/㎡", name=INERTIA),
     number_case("이상", [5], [6], None, quantity="", unit="mm", name=INERTIA),
     number_case("이상", [5], [6], None, quantity="mass", asks="length"),
+    number_case("이상", [50], [30], None, quantity="", unit="c", name="Capacity"),
+    number_case("이상", [5], [8], None, quantity="", unit="ton", name="Button force"),
     number_case("이상", [5], [6], True, quantity="", name="ID"),
     number_case("이상", [5], [6], None, quantity="", name=INERTIA),
     number_case("이하", [(-0.5, 0.5)], [(-0.3, 0.3, "")], True, quantity="ratio"),
@@ -284,123 +273,34 @@ def test_number_rules_on_the_graph(graph, monkeypatch):
 
 
 TEXT_CASES = [
-    ("저항", "100 MΩ", "100 M Ω", True),
-    ("두께", "10mm 이하 (공차 포함)", "5mm", None),
-    ("두께", "5mm 이상 10mm 이하", "7mm", None),
-    ("두께", "10mm 이하로", "5mm", None),
-    ("두께", "10mm 까지", "5mm", None),
-    ("두께", "up to 10mm", "5mm", None),
-    ("구성", "4입력 2출력", "4입력 2출력", True),
-    ("두께", "5mm", "10mm 까지", None),
-    ("두께", "20mm", "at least 10mm", None),
-    ("두께", "10mm", "below 10mm", None),
-    ("구성", "브레이크", "브레이크 -", None),
-    ("전원", "DC24V", "DC24V 지원 안 함", None),
-    ("두께", "<10mm", ">10mm", None),
-    ("두께", "10mm", "<10mm", None),
-    ("두께", "<10mm", "< 10 mm", True),
-    ("비율", "1:10", "110", None),
-    ("비율", "1:10", "10:1", None),
-    ("비율", "1:10", "감속비 1:10", None),
-    ("온도", "180℃", "최대 220℃", None),
-    ("온도", "180℃", "220℃ 이하", None),
-    ("두께", "20mm", "10mm 이상", None),
-    ("두께", "10mm 이상", "10mm 미만", None),
-    ("두께", "10mm 이상", "10mm 이상", None),
-    ("값", "-10", "10", None),
-    ("압력", "-1 bar", "1 bar", None),
-    ("이득", "-10dB", "10dB", None),
-    ("정밀도", "±1%", "1%", None),
-    ("구성", "브레이크", "브레이크 불포함", None),
-    ("구성", "브레이크", "브레이크 미장착", None),
-    ("구성", "브레이크", "브레이크: 해당없음", None),
-    ("구성", "brake", "No brake", None),
-    ("구성", "brake", "brake n/a", None),
-    ("구성", "브레이크", "(브레이크)", True),
-    ("전원", "DC24V", "DC24V 불가", None),
-    ("정밀도", "±0.5mm", "±1mm", None),
-    ("정밀도", "±0.5mm", "±0.5 mm", True),
-    ("정밀도", "±0.5mm 이하", "±0.3mm", None),
-    ("정밀도", "±0.5mm 이하", "±1mm", None),
-    ("정밀도", "0.5mm 이하", "±1mm", None),
-    ("크기", "96x48mm", "96x48x112mm", None),
-    ("전원", "AC 380V", "AC 110/220V", False),
-    ("사용 온도", "20℃", "-10~50℃", None),
-    ("사용 온도", "-20℃", "-10~50℃", None),
-    ("사용 온도", "-10℃", "10℃", None),
-    ("속도", "1000rpm 이상", "최대 1,500rpm", None),
-    ("속도", "2,000rpm 이상", "최대 1,500rpm", None),
-    ("폭", "96mm", "96x48mm", False),
-    ("두께", "1mm", "0.4 - 1.2mm", None),
-    ("두께", "2mm", "0.4mm - 1.2mm", None),
-    ("폭", "96x48mm", "96 x 48 mm", True),
-    ("기호", "Δ", "-", None),
-    ("구성", "브레이크", "브레이크 없음", None),
-    ("구성", "브레이크 없음", "브레이크 없음", True),
-    ("길이", "10mm 미만", "5mm", None),
-    ("재질", "sus 304", "SUS304", True),
-    ("재질", "스테인리스", "SUS304", None),
-    ("보호 등급", "IP54 이상", "IP65", True),
-    ("보호 등급", "IP56 이상", "IP65", False),
-    ("보호 등급", "IP65", "IP54", False),
-    ("전원", "DC24V", "DC 12-24V", True),
-    ("전원", "AC24V", "DC24V", None),
-    ("크기", "96x48x112", "96(W) × 48(H) × 112(D)", True),
-    ("크기", "48x96x112", "96(W) × 48(H) × 112(D)", False),
-    ("크기", "96mm", "96(W) × 48(H) × 112(D)", None),
-    ("접속 구경", '2"', "50A NPT", True),
-    ("접속 구경", '3" NPT', "50A NPT", False),
-    ("접속 구경", '2" NPT', "50A NPT", True),
-    ("출력", "10W", "10W/m", None),
-    ("무게", "10kg", "10kg/m", None),
-    ("종류", "A타입 DC24V", "B타입 DC24V", None),
-    ("크기", "10x20x30mm", "10x20x30 inch", None),
-    ("크기", "10x20x30mm", "10m x 20m x 30m", None),
-    ("두께", "1~3mm", "2mm", None),
-    ("두께", "1~3mm", "0.5~4mm", None),
-    ("두께", "1~3mm", "2~4mm", None),
-    ("두께", "1~3mm", "1-3 mm", True),
-    ("회전수", "1000rpm 이상", "1,500rpm", True),
-    ("무게", "500kg", "2,500kg", False),
-    ("형식", "A형", "B형", None),
-    ("형식", "A형", "A 형", True),
-    ("전류", "100μA", "100A", None),
-    ("용량", "10μF", "10F", None),
-    ("면적", "10mm", "10mm²", None),
-]
-# Known limits of the rules checked in the experiment: the code decides, but a person would not agree.
-# Kept so that a change of behaviour is noticed. They are to be fixed with the evaluation data.
-KNOWN_LIMITS = [
-    ("전원", "AC 24V", "AC220V / DC24V", True),
-    ("소비전력", "입력 10W 출력 5W", "입력 5W 출력 10W", True),
-    ("구성", "4입력 2출력", "2입력 4출력", True),
-    ("구성", "2단 3열", "3단 2열", True),
-    ("저항", "100MΩ", "100mΩ", True),
-    ("출력", "5MW", "5mW", True),
-    ("구성", "브레이크", "브레이크 X", True),
-    ("재질", "SUS 304", "SUS 304 L", True),
-    ("출력", "4-20mA", "420mA", True),
-    ("두께", "5mm", "5, 60 mm", False),
-    ("두께", "4mm", "10mm, 5-3mm", False),
-    ("전원", "AC 110V", "AC 110/220V", False),
-    ("주파수", "55Hz", "50~60Hz", False),
-    ("전압", "5V", "3...32V DC", False),
-    ("길이", "5mm", "~10mm", False),
-    ("길이", "15mm", "10mm~", False),
-    ("두께", '0.05"', '0.02" ~ 0.08"', False),
-    ("두께", "7mm", "5, 7, 9 mm", False),
-    ("극수", "1P 16A 이상", "1P 20A", False),
+    ("SUS 304", "sus304", True),
+    ("A형", "A 형", True),
+    ("5~10mm", "5 ~ 10 mm", True),
+    ("브레이크 없음", "브레이크 없음", True),
+    # Code never says that a text differs. These wait for a reader.
+    ("SUS 304", "SUS 304 L", None),
+    ("황동", "Brass (황동)", None),
+    ("브레이크", "브레이크 없음", None),
+    ("4입력 2출력", "2입력 4출력", None),
+    ("DC24V", "AC220V / DC24V", None),
+    ("5-10mm", "7mm", None),
+    ("~10mm", "7mm", None),
+    ("10mm 이상", "5mm", None),
+    ("10mm 이상", "최대 10mm", None),
+    ("10'", '10"', None),
+    ("100MΩ", "100mΩ", None),
+    ("4-20mA", "420mA", None),
+    ("A형", "B형", None),
 ]
 
 
-@pytest.mark.parametrize("cases", [TEXT_CASES, KNOWN_LIMITS], ids=["rules", "known_limits"])
-def test_text_rules_on_the_graph(graph, cases):
+def test_text_is_met_only_when_the_writing_is_the_same(graph):
     tools, load = graph
-    load({i: [(name, text(name, raw))] for i, (name, _, raw, _) in enumerate(cases, 1)})
+    load({i: [("규격", text(raw))] for i, (_, raw, _) in enumerate(TEXT_CASES, 1)})
     wrong = []
-    for i, (name, value, raw, met) in enumerate(cases, 1):
-        asked = Spec(specName=name, categorical=value)
-        found = asyncio.run(compare_spec(tools, CALLER, asked, name, "범주", [i]))
+    for i, (value, raw, met) in enumerate(TEXT_CASES, 1):
+        asked = Spec(specName="규격", categorical=value)
+        found = asyncio.run(compare_spec(tools, CALLER, asked, "규격", "범주", [i]))
         assert list(found) == [i]
         if found[i][0].met is not met:
             wrong.append((value, raw, met, found[i][0].met))
@@ -493,15 +393,6 @@ def test_known_limits_of_voltage_kind_and_pipe_length(graph):
     assert found[3][0].met is False  # 4 in may be the 100A pipe.
 
 
-def test_range_request_on_a_text_spec_needs_the_same_writing(graph):
-    tools, load = graph
-    raws = ["7mm", "10mm", "5~10 mm", "510mm"]
-    load({i: [("두께", text("두께", raw))] for i, raw in enumerate(raws, 1)})
-    asked = Spec(specName="두께", minValue=5, maxValue=10, unit="mm")
-    found = asyncio.run(compare_spec(tools, CALLER, asked, "두께", "범주", [1, 2, 3, 4]))
-    assert [found[i][0].met for i in (1, 2, 3, 4)] == [None, None, True, None]
-
-
 def test_graph_keeps_items_and_evidence_apart(graph):
     tools, load = graph
     load(
@@ -509,12 +400,12 @@ def test_graph_keeps_items_and_evidence_apart(graph):
             1: [
                 ("압력", numeric("2 MPa", 2e6, quantity="pressure")),
                 ("압력", numeric("0.5 MPa", 5e5, quantity="pressure")),
-                ("재질", text("재질", "SUS304")),
+                ("재질", text("SUS304")),
             ],
             2: [("압력", numeric("0.5 MPa", 5e5, quantity="pressure"))],
             3: [("압력", numeric("약간 높음", status="못 읽음", layout=""))],
             4: [("압력", numeric("7", 7, quantity="", status="단위 모름"))],
-            5: [("재질", text("재질", "황동"))],
+            5: [("재질", text("황동"))],
         }
     )
     asked = compare_spec(tools, CALLER, PRESSURE, "압력", "수치", [1, 2, 3, 4, 5])
