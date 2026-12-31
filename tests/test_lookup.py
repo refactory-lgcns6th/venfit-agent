@@ -238,9 +238,10 @@ BY_NAME = {"item_name": "너트"}
         ([WAITING, NUT], "지난번 건 어떻게 됐어?", BY_NUMBER, False),
         ([NUT, MOTOR], "지난번 PR-0003 어떻게 됐어?", BY_NUMBER, True),
         ([NUT, MOTOR], "지난번 너트 건 어떻게 됐어?", BY_NAME, True),
-        ([NUT], "지난번 건 어떻게 됐어?", BY_NUMBER, True),
-        # 품목이 없는 대화는 구매요청 얘기가 아니므로 세지 않는다.
-        ([session(29, "UNVERIFIED"), NUT], "지난번 건 어떻게 됐어?", BY_NUMBER, True),
+        # 요청자가 말한 번호를 모델이 품목명으로 바꿔 찾아도 요청자가 말한 건이다.
+        ([NUT, MOTOR], "지난번 PR-0003 어떻게 됐어?", BY_NAME, True),
+        # 지난 대화가 한 건뿐이어도 요청자가 말한 건인지는 알 수 없다.
+        ([NUT], "지난번 건 어떻게 됐어?", BY_NUMBER, False),
     ],
 )
 def test_request_the_model_picked_from_sessions_is_asked_back(run, rows, text, args, answered):
@@ -272,24 +273,28 @@ def test_unseen_sessions_also_make_a_picked_request_doubtful(run):
     assert result.reason == "SESSION_LIST"
 
 
+WEEK = {"from_date": "2026-12-21", "to_date": "2026-12-27"}
+
+
 @pytest.mark.parametrize(
-    ("text", "missed"),
+    ("text", "first", "found"),
     [
-        ("저번에 장갑 얘기한 건 어떻게 됐어?", {"item_name": "장갑"}),
-        ("지난주에 얘기한 건 어떻게 됐어?", {"from_date": "2026-12-21", "to_date": "2026-12-27"}),
+        ("저번에 장갑 얘기한 건 어떻게 됐어?", {"item_name": "장갑"}, []),
+        ("지난주에 얘기한 건 어떻게 됐어?", WEEK, []),
+        # 지난주에는 구매요청이 아닌 얘기만 했다.
+        ("지난주에 얘기한 건 어떻게 됐어?", WEEK, [session(24, "UNVERIFIED")]),
     ],
 )
-def test_request_found_after_dropping_the_condition_is_asked_back(run, text, missed):
-    """지난 대화를 못 찾은 뒤 조건을 빼고 찾은 건은 요청자가 말한 건이 아니다."""
+def test_request_found_after_dropping_the_condition_is_asked_back(run, text, first, found):
+    """처음 조건을 빼고 찾은 건은 요청자가 말한 건이 아니다."""
 
     def backend(request):
         dropped = not {"itemName", "from"} & set(request.url.params)
-        return reply_with([NUT] if dropped else [])(request)
+        return reply_with([NUT] if dropped else found)(request)
 
-    calls = [("T-23", missed), ("T-23", {}), ("T-05", BY_NUMBER)]
+    calls = [("T-23", first), ("T-23", {}), ("T-05", BY_NUMBER)]
     [result], _, _ = run(calls, backend, text)
-    assert result.reason == "SESSION_LIST"
-    assert "찾지 못했습니다." in result.answer and "PR-0003" in result.answer
+    assert result.reason == "SESSION_LIST" and "PR-0003" in result.answer
     assert "업체 추천" not in result.answer
 
 

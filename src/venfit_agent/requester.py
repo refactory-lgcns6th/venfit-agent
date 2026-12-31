@@ -242,20 +242,16 @@ def _split_targets(result: RunResult, text: str) -> tuple[dict[str, dict], list[
             unclear.append(rows)
         else:
             clear[rows[0]["purchaseRequestId"]] = rows[0]
-            if _said(text, term):
+            if _said(text, term) or _said(text, rows[0]["erpPrNo"]):
                 named.add(rows[0]["purchaseRequestId"])
-    # 지난 대화에서 여러 건을 봤거나 찾지 못한 뒤 모델이 골라 조회한 것은 요청자가 말한 건이 아니다.
-    past = [artifact.data for artifact in _lookups(result, "T-23")]
-    chats = [row for data in past for row in data["sessions"]]
-    seen = {number for row in chats for number in row["prNos"]}
-    # 품목은 있는데 PR 번호가 없는 대화도 요청자가 말한 건일 수 있다.
-    unnumbered = any(row["items"] and not row["prNos"] for row in chats)
-    others = seen - {row["erpPrNo"] for row in clear.values()}
-    if others or unnumbered or any(data["more"] or not data["sessions"] for data in past):
-        picked = [row for key, row in clear.items() if key not in named]
-        clear = {key: row for key, row in clear.items() if key in named}
+    # 지난 대화를 찾아본 뒤 모델이 골라 조회한 것은 요청자가 말한 건인지 알 수 없다.
+    if past := _lookups(result, "T-23"):
+        seen = {no for artifact in past for row in artifact.data["sessions"] for no in row["prNos"]}
         # 지난 대화 목록에 나오지 않는 건은 후보로 보여 준다.
-        unclear += [[row] for row in picked if row["erpPrNo"] not in seen]
+        unclear += [
+            [row] for key, row in clear.items() if key not in named and row["erpPrNo"] not in seen
+        ]
+        clear = {key: row for key, row in clear.items() if key in named}
     # 여러 후보를 봤거나 찾지 못한 뒤에는 모델이 고르거나 조건을 바꾼 것일 수 있다.
     # 그래서 요청자가 PR 번호를 직접 말한 건만 답하고 나머지는 되묻는다.
     doubtful = _merge([list(clear.values()) if missed else [], *unclear])
