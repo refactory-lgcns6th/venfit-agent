@@ -31,6 +31,8 @@ def request(name, value=None, unit=None, **rest):
         ({"value": "3마력"}, "같음", "마력", [(3, 3)]),
         ({"value": "3,000V"}, "같음", "voltage", [(3000, 3000)]),
         ({"value": 1, "unit": "3/4in"}, "같음", "length", [(0.04445, 0.04445)]),
+        ({"minValue": 1, "unit": "3/4in"}, "이상", "length", [(0.04445, 0.04445)]),
+        ({"maxValue": 1, "unit": '1/2"'}, "이하", "length", [(0.0381, 0.0381)]),
         ({"maxValue": 3, "unit": "kgf·m²"}, "이하", "gd2", [(3, 3)]),
         ({"value": 10, "unit": "kgf/cm2"}, "같음", "pressure", [(980665, 980665)]),
         ({"value": "5m", "unit": "m"}, "같음", "length", [(5, 5)]),
@@ -77,6 +79,20 @@ def test_reads_numbers_in_canonical_units(spec, op, quantity, spans):
 )
 def test_unreadable_value_has_no_numbers(value):
     assert request("항목", value).numbers is None
+
+
+@pytest.mark.parametrize(
+    "value", ["0,500 mm", "0,125 kg", "0,100~0,200 mm", "0,500,000 mm", "050,000 mm"]
+)
+def test_comma_after_a_zero_is_not_a_thousand(value):
+    assert request("항목", value).numbers is None
+
+
+@pytest.mark.parametrize(
+    "spec", [{"minValue": 1, "maxValue": 2}, {"value": "1~2"}, {"value": "40x50"}, {"value": 1.5}]
+)
+def test_fraction_in_the_unit_field_needs_one_whole_number(spec):
+    assert read_request(Spec(specName="길이", unit="1/2in", **spec)).numbers is None
 
 
 def test_electric_kind_of_the_unit_field_is_kept():
@@ -147,8 +163,16 @@ def test_only_a_written_pipe_size_is_a_nominal_diameter(value, size):
         ("DC24V", "24V, accuracy 1%", True, False),
         ("DC24V", "24 V A.C.", True, True),
         ("DC24V", "24 V D.C.", True, False),
+        ("DC24V", "24 ACV", True, True),
+        ("DC24V", "24 DCV", True, False),
         ("4인치", "100 mm", False, True),
         ("100mm", '4"', False, True),
+        ("4''", "100 mm", False, True),
+        ("4“", "100 mm", False, True),
+        ("4＂", "100 mm", False, True),
+        ("100mm", "4''", False, True),
+        ("4''", '3"', False, False),
+        ("25V 이하", "24V ±10%", True, True),
         ("4인치", "3 inch", False, False),
         ("100mm", "80 mm", False, False),
         ("4인치", "101.6 mm", True, False),
@@ -183,6 +207,7 @@ def test_electric_kind_may_be_in_the_product_spec_name():
         ("10'", '10"', False),
         ("100MΩ", "100 mΩ", False),
         ("100[MΩ]", "100[mΩ]", False),
+        ("[Mbps] 100", "[MBps] 100", False),
         ("16 [GB]", "16 [Gb]", False),
         ("메모리(GB) 16", "메모리(Gb) 16", False),
         ("16MB", "16Mb", False),

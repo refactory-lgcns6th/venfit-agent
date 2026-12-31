@@ -140,7 +140,10 @@ RANGE = _one_number(
     f"WHEN {_at_least('$low', 'low')} AND {_at_least('high', '$high')} "
     "AND n.minValue = low AND n.maxValue = high THEN true ELSE null END"
 )
-WITHIN = _one_number(f"({_at_least('$high', 'high')} AND {_at_least('low', '$low')})")
+WITHIN = _one_number(
+    f"CASE WHEN {_at_least('$high', 'high')} AND {_at_least('low', '$low')} "
+    "THEN (CASE WHEN n.bound = 'min' THEN null ELSE true END) ELSE false END"
+)
 SIZES = {
     "이상": _sizes(_at_least("{x}", "{asked}")),
     "이하": _sizes(_at_least("{asked}", "{x}")),

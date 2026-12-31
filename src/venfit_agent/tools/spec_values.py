@@ -159,8 +159,8 @@ NOMINAL |= {350, 400, 450, 500, 550, 600, 700, 800, 900, 1000, 1200}
 
 
 _FRACTION = r"\d+/[1-9]\d*"
-# 1,500 is one number, but 220,380 V may be two.
-_THOUSANDS = r"\d{1,2},\d{3}(?:\.\d+)?|\d{1,3},\d{3},000|\d{3},000"
+# 1,500 is one number, but 220,380 V may be two and 0,500 may be 0.5.
+_THOUSANDS = r"[1-9]\d?,\d{3}(?:\.\d+)?|[1-9]\d{0,2},\d{3},000|[1-9]\d\d,000"
 _NUMBER = rf"{_THOUSANDS}|\d+(?:\s+|\s*-\s*){_FRACTION}|{_FRACTION}|\d+(?:\.\d+)?|\.\d+"
 _SINGLE = re.compile(rf"([-+]?|±\s*)({_NUMBER})\s*(\D.*)?")
 _RANGE = re.compile(
@@ -270,15 +270,16 @@ def _plain(value: Decimal | str) -> str:
 
 def read_request(spec: Spec) -> Requested:
     """value means equal, min_value alone at least, max_value alone at most, both a range."""
-    unit = spec.unit or ""
+    unit = (spec.unit or "").strip()
     op: Op = "같음"
     conflict = False
     if spec.min_value is not None and spec.max_value is not None:
-        text = f"{_plain(spec.min_value)}~{_plain(spec.max_value)}{unit}"
+        text = f"{_plain(spec.min_value)}~{_plain(spec.max_value)} {unit}".strip()
+        conflict = unit[:1].isdigit()  # The 1/2 of 1~2 with 1/2in may belong to either end.
     elif spec.min_value is not None:
-        op, text = "이상", _plain(spec.min_value) + unit
+        op, text = "이상", f"{_plain(spec.min_value)} {unit}".strip()
     elif spec.max_value is not None:
-        op, text = "이하", _plain(spec.max_value) + unit
+        op, text = "이하", f"{_plain(spec.max_value)} {unit}".strip()
     else:
         text = _plain(spec.categorical or spec.value).strip()
         if match := _SUFFIX.fullmatch(text):
@@ -292,6 +293,7 @@ def read_request(spec: Spec) -> Requested:
             else:
                 conflict = bool(unit) and "".join(written[1].split()) != "".join(unit.split())
         else:
+            conflict = unit[:1].isdigit() and not re.fullmatch(r"\d+", text)
             text = f"{text} {unit}".strip()
         if _kinds(unit) and _kinds(text) != _kinds(unit):
             conflict = True
@@ -322,9 +324,9 @@ def same_writing(asked: str, raw: str) -> bool:
     return bool(asked.strip()) and _writing(asked) == _writing(raw)
 
 
-_KIND = re.compile(r"(?<![a-z])(?:[mkμ]?[va]\s?)?(a\.?c|d\.?c)(?![a-z])|(교류|직류)", re.I)
+_KIND = re.compile(r"(?<![a-z])(?:[mkμ]?[va]\s?)?(a\.?c|d\.?c)[va]?(?![a-z])|(교류|직류)", re.I)
 _BOTH_SIDES = re.compile(r"±|\+\s*/?\s*-")
-_INCH = re.compile(r'["″”]|인치|(?<![a-z])in(?:ch(?:es)?)?(?![a-z])', re.I)
+_INCH = re.compile(r'"|인치|(?<![a-z])in(?:ch(?:es)?)?(?![a-z])', re.I)
 
 
 def _kinds(text: str) -> set[str]:
@@ -339,13 +341,13 @@ def _kinds(text: str) -> set[str]:
 
 def is_doubtful(requested: Requested, spec_name: str, raw: str, met: bool) -> bool:
     """True when the numbers agree or differ, but the writing says they may not be comparable."""
-    asked = requested.text
+    asked, written = _unit_key(requested.text), _unit_key(raw)
     # shortcut: DC24V and a bare 24V still match, compare kinds once the catalog keeps them.
     raw_kinds = _kinds(raw) or _kinds(spec_name)
     if met and requested.kinds and raw_kinds and requested.kinds != raw_kinds:
         return True
     # 4 inch and 100 mm may be the same pipe.
-    if not met and bool(_INCH.search(asked)) != bool(_INCH.search(raw)):
+    if not met and bool(_INCH.search(asked)) != bool(_INCH.search(written)):
         return True
     # 0.5 % at most and ±1 %: is ±1 % an error of 1 or 2?
     if bool(_BOTH_SIDES.search(asked)) == bool(_BOTH_SIDES.search(raw)):
