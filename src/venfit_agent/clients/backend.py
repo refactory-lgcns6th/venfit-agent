@@ -126,6 +126,16 @@ class ToolClient:
             params=params,
         )
 
+    async def save(self, scope: RunContext, path, payload):
+        """POST, sent again after a lost answer. Only for tools that take a repeat as the same."""
+        for delay in (*FINISH_RETRY_DELAYS, None):
+            try:
+                return await self.request(scope, "POST", path, payload=payload)
+            except Exception as exc:
+                if delay is None or (isinstance(exc, ToolError) and exc.status < 500):
+                    raise
+            await asyncio.sleep(delay)
+
     async def finish(self, *, agent_id, run_id, pr_id, line_id, stage, status, reason=None):
         """T-34. Retried because a lost report leaves the run RUNNING in the backend."""
         for delay in (*FINISH_RETRY_DELAYS, None):
