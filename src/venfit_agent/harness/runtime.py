@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Collection, Sequence
 from dataclasses import replace
 
@@ -8,7 +9,7 @@ from langchain_core.language_models import BaseChatModel
 from pydantic import BaseModel
 from pydantic.alias_generators import to_camel
 
-from .middleware import CallError, ExecutionMiddleware
+from .middleware import MAX_CONCURRENT_MODELS, CallError, ExecutionMiddleware
 from .permissions import PermissionDeniedError, PermissionLookup, RunStoppedError, ToolPolicy
 from .state import RunContext, RunResult, RunState
 
@@ -41,6 +42,8 @@ class ExecutionHarness:
             if SCOPE_FIELDS.intersection(schema.model_fields):
                 raise ValueError("실행 범위는 도구 인자 대신 RunContext로 전달해야 합니다.")
         self._system_prompt = system_prompt
+        # Take one before starting a time limit, so the limit leaves out the wait for a model.
+        self.slots = asyncio.Semaphore(MAX_CONCURRENT_MODELS)
         self.policy = ToolPolicy(names, lookup_permissions)
         self._graph = create_agent(
             model=model,

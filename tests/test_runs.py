@@ -6,6 +6,7 @@ import logging
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from uuid import uuid4
 
@@ -18,7 +19,7 @@ from venfit_agent.clients import backend
 from venfit_agent.log import setup_logging
 from venfit_agent.main import app
 from venfit_agent.service import verify_caller
-from venfit_agent.tools import reinquiry_mail
+from venfit_agent.tools import rfq_mail
 from venfit_agent.tools.reinquiry_mail import writer
 
 from .fakes.chat import FixedChatModel
@@ -57,6 +58,7 @@ class Tools:
         self.calls, self.compare = [], (200, {"data": {}})
         self.rfq = {}  # T-35, or T-28 for a recommendation
         self.read_status = 200
+        self.reads = {}  # path -> (status, data), for a read that differs from the rest
         self.finish, self.finish_delay = [200], 0  # The last status repeats.
         self.open = threading.Event()
         self.open.set()
@@ -80,10 +82,12 @@ class Tools:
                     pass  # The agent cancelled the call.
 
             def do_GET(handler):
-                self.calls.append((handler.path.removeprefix("/tools/v1"), handler.headers, None))
-                handler.send_response(self.read_status)
+                path = handler.path.removeprefix("/tools/v1")
+                self.calls.append((path, handler.headers, None))
+                status, data = self.reads.get(path, (self.read_status, self.rfq))
+                handler.send_response(status)
                 handler.end_headers()
-                handler.wfile.write(json.dumps({"data": self.rfq}).encode())
+                handler.wfile.write(json.dumps({"data": data}).encode())
 
             def log_message(handler, *args): ...
 
@@ -271,12 +275,145 @@ def test_reinquiry_ends_when_the_model_never_answers(tools, monkeypatch):
 
     model = SilentModel(reply=lambda _: None)
     monkeypatch.setattr(runs, "reinquiry_writer", lambda: writer(model))
-    monkeypatch.setattr(reinquiry_mail, "TIMEOUT", 0.01)
+    monkeypatch.setattr(rfq_mail, "TIMEOUT", 0.01)
     tools.rfq = RFQ
     with TestClient(app) as client:
         assert post(client, reinquiry("moq")).status_code == 202
     assert tools.finishes() == [{"status": "STOPPED", "reason": "TIME_LIMIT"}]
     assert not [path for path, _, _ in tools.calls if path == "/mail-drafts"]
+
+
+VENDORS = {str(uuid4()): name for name in ("가상볼트", "가상정밀", "예시산업")}
+MAIL = {"subject": "견적 요청", "greeting": "안녕하세요.", "closing": "감사합니다."}
+
+
+@pytest.fixture
+def rfq_draft(tools, monkeypatch):
+    """An RFQ_DRAFT run for three vendors. reply(vendor name) is the model's answer."""
+    tools.compare = 200, {"data": {"draftId": ID}}
+    snapshot = RFQ["snapshot"] | {"requestedDeliveryDate": "2027-01-20"}
+    for vendor_id, name in VENDORS.items():
+        vendor = {
+            "rfqVendorId": vendor_id,
+            "vendorName": name,
+            "replyDeadline": "2027-01-08T09:00:00Z",
+        }
+        data = {"snapshot": snapshot, "vendors": [vendor]}
+        tools.reads[f"/rfq-vendors/{vendor_id}/rfq"] = 200, data
+
+    def start(reply=lambda name: MAIL, model=FixedChatModel):
+        def answer(messages):
+            name = json.loads(messages[1].text)["업체 이름"]
+            return AIMessage(content=json.dumps(reply(name)))
+
+        fixed = model(reply=answer)
+        monkeypatch.setattr(runs, "rfq_writer", lambda: rfq_mail.writer(fixed))
+        return body(task="RFQ_DRAFT", input={"rfqId": ID, "rfqVendorIds": list(VENDORS)})
+
+    return start
+
+
+def saved_vendors(tools):
+    return sorted(sent["rfqVendorId"] for path, _, sent in tools.calls if path == "/mail-drafts")
+
+
+def test_rfq_draft_reads_each_rfq_and_saves_one_draft_per_vendor(tools, rfq_draft):
+    run = rfq_draft()
+    run["input"]["rfqVendorIds"] *= 2
+    with TestClient(app) as client:
+        assert post(client, run).status_code == 202
+        wait_until(tools.finishes)
+        assert post(client, run).status_code == 202
+    paths = [path for path, _, _ in tools.calls]
+    assert sorted(paths[:3]) == sorted(f"/rfq-vendors/{v}/rfq" for v in VENDORS)
+    assert paths[3:] == ["/mail-drafts"] * 3 + [f"/runs/{run['taskRunId']}/finish"]
+    assert saved_vendors(tools) == sorted(VENDORS)
+    assert {sent["kind"] for path, _, sent in tools.calls if path == "/mail-drafts"} == {"RFQ_MAIL"}
+    for _, headers, _ in tools.calls:
+        assert (headers["X-Agent-Id"], headers["X-Stage"]) == ("quotation", "RFQ")
+    assert tools.finishes() == [{"status": "DONE", "reason": None}]
+
+
+def test_rfq_draft_keeps_the_other_drafts_and_names_each_failed_vendor(tools, rfq_draft):
+    missing, refused, good = VENDORS
+    tools.reads[f"/rfq-vendors/{missing}/rfq"] = 404, None
+    run = rfq_draft(
+        lambda name: (
+            MAIL | {"closing": "3일 안에 부탁드립니다."} if name == VENDORS[refused] else MAIL
+        )
+    )
+    with TestClient(app) as client:
+        assert post(client, run).status_code == 202
+    assert saved_vendors(tools) == [good]
+    reason = f"{missing} HTTP_404, {refused} MAIL_CHECK_FAILED"
+    assert tools.finishes() == [{"status": "FAILED", "reason": reason}]
+
+
+def test_rfq_draft_does_not_ask_the_model_about_an_unusable_rfq(tools, rfq_draft):
+    first, second, third = VENDORS
+    reads = tools.reads
+    reads[f"/rfq-vendors/{first}/rfq"] = reads[f"/rfq-vendors/{second}/rfq"]
+    reads[f"/rfq-vendors/{third}/rfq"] = 200, {"vendors": []}
+    asked = []
+    run = rfq_draft(lambda name: asked.append(name) or MAIL)
+    with TestClient(app) as client:
+        assert post(client, run).status_code == 202
+    assert asked == [VENDORS[second]]
+    [report] = tools.finishes()
+    assert report["status"] == "FAILED"
+    assert f"{first} VENDOR_MISMATCH" in report["reason"]
+    assert f"{third} VALIDATION_FAILED" in report["reason"]
+
+
+class PartlySilentModel(FixedChatModel):
+    """Never answers for the vendors in silent."""
+
+    silent: tuple[str, ...] = ()
+
+    async def _agenerate(self, messages, *args, **kwargs):
+        if json.loads(messages[1].text)["업체 이름"] in self.silent:
+            await asyncio.Event().wait()
+        return await super()._agenerate(messages, *args, **kwargs)
+
+
+def test_rfq_draft_stops_only_the_vendor_whose_mail_takes_too_long(tools, rfq_draft, monkeypatch):
+    slow, *others = VENDORS
+    monkeypatch.setattr(rfq_mail, "TIMEOUT", 1)
+    run = rfq_draft(model=partial(PartlySilentModel, silent=(VENDORS[slow],)))
+    with TestClient(app) as client:
+        assert post(client, run).status_code == 202
+        wait_until(tools.finishes)
+    assert saved_vendors(tools) == sorted(others)
+    assert tools.finishes() == [{"status": "STOPPED", "reason": "TIME_LIMIT"}]
+
+
+def test_rfq_draft_does_not_count_the_wait_for_a_model_slot(tools, rfq_draft, monkeypatch):
+    # Three silent vendors take every slot, so the last one starts after their time is up.
+    last, silent = str(uuid4()), tuple(VENDORS.values())
+    data = tools.reads[f"/rfq-vendors/{next(iter(VENDORS))}/rfq"][1]
+    vendor = data["vendors"][0] | {"rfqVendorId": last, "vendorName": "가상밸브"}
+    tools.reads[f"/rfq-vendors/{last}/rfq"] = 200, data | {"vendors": [vendor]}
+    monkeypatch.setitem(VENDORS, last, "가상밸브")
+    monkeypatch.setattr(rfq_mail, "TIMEOUT", 0.5)
+    run = rfq_draft(model=partial(PartlySilentModel, silent=silent))
+    with TestClient(app) as client:
+        assert post(client, run).status_code == 202
+        wait_until(tools.finishes)
+    assert saved_vendors(tools) == [last]
+    assert tools.finishes() == [{"status": "STOPPED", "reason": "TIME_LIMIT"}]
+
+
+def test_rfq_draft_names_the_vendors_when_only_some_were_stopped(tools, rfq_draft, monkeypatch):
+    missing, slow, good = VENDORS
+    tools.reads[f"/rfq-vendors/{missing}/rfq"] = 404, None
+    monkeypatch.setattr(rfq_mail, "TIMEOUT", 0.5)
+    run = rfq_draft(model=partial(PartlySilentModel, silent=(VENDORS[slow],)))
+    with TestClient(app) as client:
+        assert post(client, run).status_code == 202
+        wait_until(tools.finishes)
+    assert saved_vendors(tools) == [good]
+    reason = f"{missing} HTTP_404, {slow} TIME_LIMIT"
+    assert tools.finishes() == [{"status": "FAILED", "reason": reason}]
 
 
 SPEC = {"specName": "호칭경", "value": "50", "unit": "A"}
