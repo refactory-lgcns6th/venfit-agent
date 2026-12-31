@@ -93,11 +93,15 @@ const s = (id: string) => `/api/sessions/${encodeURIComponent(id)}`
 export type Turn = { text: string; mode: ModelMode; confirmed?: true }
 export const anthropicPreapproved = import.meta.env?.VITE_ANTHROPIC_PREAPPROVED === 'true'
 export const anthropicNote = anthropicPreapproved ? 'Anthropic · 유료' : '유료 모델 · 합성 데이터만 입력해 주세요.'
-export const confirmTurn = (text: string, mode: ModelMode): Turn | undefined => {
-  if (mode === 'mock') return { text, mode }
-  if (anthropicPreapproved || confirm('이 요청에 유료 Anthropic 모델을 사용합니다. 이번 입력과 이전 대화 내용이 외부로 전송되며 비용이 발생할 수 있어요. 합성 데이터만 입력했는지 확인해 주세요.')) {
-    return { text, mode, confirmed: true }
+export const confirmModel = (mode: ModelMode, sent: string): Omit<Turn, 'text'> | undefined => {
+  if (mode === 'mock') return { mode }
+  if (anthropicPreapproved || confirm(`이 요청에 유료 Anthropic 모델을 사용합니다. ${sent} 외부로 전송되며 비용이 발생할 수 있어요. 합성 데이터만 입력했는지 확인해 주세요.`)) {
+    return { mode, confirmed: true }
   }
+}
+export const confirmTurn = (text: string, mode: ModelMode): Turn | undefined => {
+  const model = confirmModel(mode, '이번 입력과 이전 대화 내용이')
+  return model && { text, ...model }
 }
 
 export const api = {
@@ -109,7 +113,7 @@ export const api = {
   archive: (id: string, archived: boolean) => json<SessionSummary>('POST', `${s(id)}/archive`, { archived }),
   send: (id: string, revision: number, turn: Turn, on: Listener, signal: AbortSignal) =>
     call('POST', `${s(id)}/messages`, { ...turn, revision }, signal).then((r) => readStream(r, on)),
-  act: (id: string, revision: number, body: { cardId: string; action: string; payload?: unknown }, on: Listener, signal: AbortSignal) =>
+  act: (id: string, revision: number, body: { cardId: string; action: string; payload?: unknown } & Partial<Omit<Turn, 'text'>>, on: Listener, signal: AbortSignal) =>
     call('POST', `${s(id)}/act`, { ...body, revision }, signal).then((r) => readStream(r, on)),
   sample: (id: string, revision: number, signal: AbortSignal) =>
     json<Session>('POST', `${s(id)}/sample`, { revision }, signal),

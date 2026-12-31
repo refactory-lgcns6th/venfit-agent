@@ -3,7 +3,7 @@
 import asyncio
 import json
 from collections.abc import AsyncIterator
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -33,13 +33,16 @@ class Revision(BaseModel, extra="forbid"):
     revision: int = Field(strict=True, ge=0)
 
 
-class Send(Revision, str_strip_whitespace=True):
-    text: str = Field(min_length=1, max_length=2000)
+class Paid(Revision):
     mode: Literal["mock", "anthropic"] = "mock"
     confirmed: bool = Field(default=False, strict=True)
 
 
-class Action(Revision):
+class Send(Paid, str_strip_whitespace=True):
+    text: str = Field(min_length=1, max_length=2000)
+
+
+class Action(Paid):
     cardId: str
     action: str
     payload: dict | None = None
@@ -144,6 +147,20 @@ async def answer(session, body, run, http) -> AsyncIterator[str]:
                 await task
 
 
+async def write_mails(session, offset, mode, draft_rfq) -> AsyncIterator[str]:
+    # Runs inside the stream, so a closed connection also cancels the model.
+    yield event("status", text="견적요청 메일 작성 중")
+    try:
+        vendors = {c["code"]: c["vendor"] for c in workflow.unwritten(session)}
+        workflow.fill(session, await draft_rfq(session, vendors, mode))
+        store.save(session)
+    except HTTPException as exc:
+        yield event("error", text=exc.detail)
+    else:
+        for line in changes(session, offset):
+            yield line
+
+
 def apply(operation, *args):
     try:
         operation(*args)
@@ -151,9 +168,19 @@ def apply(operation, *args):
         raise HTTPException(409, str(exc)) from None
 
 
-def install_lab(app, run, http_enabled):
+def install_lab(app, run, http_enabled, draft_rfq):
     router = APIRouter(prefix="/api")
     busy = set()
+
+    @contextmanager
+    def claim(*key):
+        if key in busy:
+            raise HTTPException(409, "이미 실행 중인 대화입니다.")
+        busy.add(key)
+        try:
+            yield
+        finally:
+            busy.discard(key)
 
     @app.exception_handler(HTTPException)
     async def error(request, exc):
@@ -223,14 +250,8 @@ def install_lab(app, run, http_enabled):
         if body.mode == "anthropic" and (not body.confirmed or s["sample"]):
             raise HTTPException(400, "원본 대화에서 유료 모델 사용을 먼저 확인해 주세요.")
         http = False if s["sample"] else http_enabled()
-        key = (sid, body.revision)
-        if key in busy:
-            raise HTTPException(409, "이미 실행 중인 대화입니다.")
-        busy.add(key)
-        try:
+        with claim(sid, body.revision):
             yield answer(s, body, run, http)
-        finally:
-            busy.discard(key)
 
     @router.post(PATH + "/messages")
     async def send(events: Annotated[AsyncIterator[str], Depends(running_turn)]):
@@ -252,13 +273,22 @@ def install_lab(app, run, http_enabled):
     async def reset(user: User, sid: str, body: Revision):
         return store.save(store.get(user, sid, body.revision, reset=True))
 
-    @router.post(PATH + "/act")
-    async def act(user: User, sid: str, body: Action):
+    async def running_act(user: User, sid: str, body: Action):
         s = store.get(user, sid, body.revision)
+        if body.mode == "anthropic" and not body.confirmed:
+            raise HTTPException(400, "유료 모델 사용을 먼저 확인해 주세요.")
         offset = len(s["messages"])
         apply(workflow.act, s, body.cardId, body.action, body.payload or {})
-        store.save(s)
-        return stream(changes(s, offset))
+        if workflow.unwritten(s):
+            with claim(sid, body.revision):
+                yield write_mails(s, offset, body.mode, draft_rfq)
+        else:
+            store.save(s)
+            yield changes(s, offset)
+
+    @router.post(PATH + "/act")
+    async def act(events: Annotated[AsyncIterator[str], Depends(running_act)]):
+        return stream(events)
 
     @router.post(PATH + "/reply")
     async def reply(user: User, sid: str, body: Reply):

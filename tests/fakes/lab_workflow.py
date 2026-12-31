@@ -239,15 +239,17 @@ def respond(session: dict, text: str):
 
 
 def _draft(s, code, vendor, kind="rfq"):
-    p = s["purchase"]
-    item = f"{p['item']} {p['spec']} {p['qty']} EA"
-    negotiation = kind == "negotiation"
-    purpose = "납기 협상" if negotiation else "견적 요청"
-    message = (
-        f"희망 입고일 {p['due']}에 맞춰 납기 조정이 가능한지 회신 부탁드립니다."
-        if negotiation
-        else f"희망 입고일은 {p['due']}입니다. 단가와 납기를 알려 주세요."
-    )
+    subject = body = ""  # fill() adds the text of an RFQ mail.
+    purpose = "견적 요청"
+    if kind == "negotiation":
+        p = s["purchase"]
+        item = f"{p['item']} {p['spec']} {p['qty']} EA"
+        purpose = "납기 협상"
+        subject = f"[{purpose}] {item}"
+        body = (
+            f"{vendor} 담당자님, 안녕하세요.\n{item} 관련 문의드립니다.\n"
+            f"희망 입고일 {p['due']}에 맞춰 납기 조정이 가능한지 회신 부탁드립니다."
+        )
     return _card(
         "mail",
         f"{vendor} · {purpose} v1",
@@ -255,8 +257,8 @@ def _draft(s, code, vendor, kind="rfq"):
         code=code,
         kind=kind,
         to=f"{code}@example.test",
-        subject=f"[{purpose}] {item}",
-        body=f"{vendor} 담당자님, 안녕하세요.\n{item} 관련 문의드립니다.\n{message}",
+        subject=subject,
+        body=body,
         version=1,
         status="draft",
         actions=[
@@ -312,6 +314,28 @@ def _vendors(s, card, payload):
             drafts.append(_draft(s, row["code"], row["name"]))
     _done(s, card, "rfq", "업체 선택함")
     _say(s, "업체별 메일 초안을 확인해 주세요." if drafts else "업체 선택을 변경했어요.", *drafts)
+
+
+def unwritten(session):
+    return [c for c in session["messages"][-1]["cards"] if c["type"] == "mail" and not c["body"]]
+
+
+def fill(session, mails):
+    """Add the written text per vendor code. A reason instead of a mail frees the vendor again."""
+    msg = session["messages"][-1]
+    failed = {}
+    for card in unwritten(session):
+        mail = mails[card["code"]]
+        if isinstance(mail, dict):
+            card.update(mail)
+        else:
+            failed[card["code"]] = f"{card['vendor']} 초안을 만들지 못했어요. ({mail})"
+    if failed:
+        msg["cards"] = [c for c in msg["cards"] if c.get("code") not in failed]
+        for row in _cards(session, "vendors")[-1]["rows"]:
+            row["selected"] = row["selected"] and row["code"] not in failed
+        retry = "회신을 등록하기 전에는 추천 업체 카드의 업체 선택 변경에서 다시 만들 수 있어요."
+        msg["text"] = "\n".join([*([msg["text"]] if msg["cards"] else []), *failed.values(), retry])
 
 
 def _require_text(value):
