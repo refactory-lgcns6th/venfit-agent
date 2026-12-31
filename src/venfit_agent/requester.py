@@ -47,10 +47,10 @@ NOT_LOOKED_UP = (
     "본인의 구매요청만 조회할 수 있으니 PR 번호나 품목명을 알려 주세요."
 )
 
-# 등록을 마친 대화에도 백엔드가 새 초안을 연결하므로 등록한 요청이 없다고 하지 않는다.
-NOT_REGISTERED = (
-    "지금 대화의 초안은 등록 전이라 진행 단계가 없습니다. "
-    "등록한 구매요청의 상태는 PR 번호나 품목명을 알려 주시면 확인하겠습니다."
+# PR 번호가 없는 건은 작성 중일 수도, ERP 등록 결과를 기다릴 수도 있어 등록 여부를 말하지 않는다.
+NO_PR_NUMBER = (
+    "이 대화의 구매요청은 PR 번호가 확인되지 않아 진행 단계를 알려 드릴 수 없습니다. "
+    "다른 구매요청의 상태는 PR 번호나 품목명을 알려 주시면 확인하겠습니다."
 )
 
 # shortcut: 접수 모델이 저장한 것처럼 답할 수 있어 코드가 붙인다. T-03으로 초안을 저장하면 지운다.
@@ -123,8 +123,8 @@ def _status_ids(result: RunResult) -> set[str]:
     return {status["purchaseRequestId"] for status in found if status}
 
 
-def _only_drafts(result: RunResult) -> bool:
-    """조회한 것이 등록 전 초안뿐인지. 초안의 빈 단계는 추천을 기다리는 단계와 구분되지 않는다."""
+def _all_without_pr_no(result: RunResult) -> bool:
+    """조회한 것이 모두 PR 번호가 없는지. 이때의 빈 단계는 추천을 기다리는 단계와 구분되지 않는다."""
     found = [status for artifact in _lookups(result) if (status := artifact.data.get("status"))]
     return bool(found) and not any(status["erpPrNo"] for status in found)
 
@@ -208,8 +208,8 @@ async def run_intent(
     if first.status != "DONE":
         return [first]
     clear, unclear, missed = _split_targets(first, text)
-    if not (clear or unclear or missed) and _only_drafts(first):
-        return [replace(first, answer=NOT_REGISTERED, reason="NOT_REGISTERED", artifacts=())]
+    if not (clear or unclear or missed) and _all_without_pr_no(first):
+        return [replace(first, answer=NO_PR_NUMBER, reason="NO_PR_NUMBER", artifacts=())]
     label = ", ".join(row["erpPrNo"] or "PR 번호 없음" for row in clear.values())
     if not unclear and not missed and (not clear or _status_ids(first) == clear.keys()):
         return [replace(first, answer=f"[{label}]\n{first.answer}") if clear else first]

@@ -18,8 +18,8 @@ from venfit_agent.harness.state import ToolArtifact, ToolError
 from venfit_agent.intent import Intent
 from venfit_agent.orchestration import AgentGraph
 from venfit_agent.requester import (
+    NO_PR_NUMBER,
     NOT_LOOKED_UP,
-    NOT_REGISTERED,
     NOT_SAVED,
     ROUTES,
     SHARES,
@@ -501,8 +501,8 @@ def test_choice_event_carries_the_candidates_as_received(tmp_path, monkeypatch):
     assert len(received) > 1 and "\n- PR 번호 없음 (" in result.answer
 
 
-def test_unregistered_draft_has_no_stage_to_answer(tmp_path, monkeypatch):
-    """제품에서 채팅에 연결된 구매요청은 등록 전 초안이다. 모델이 진행 단계를 말해도 쓰지 않는다."""
+def test_request_without_a_pr_number_has_no_stage_to_answer(tmp_path, monkeypatch):
+    """제품에서 채팅에 연결된 구매요청은 PR 번호가 없다. 모델이 진행 단계를 말해도 쓰지 않는다."""
     request = HttpTools.request
 
     async def draft(self, method, path, *args, **kwargs):
@@ -512,8 +512,8 @@ def test_unregistered_draft_has_no_stage_to_answer(tmp_path, monkeypatch):
     monkeypatch.setattr(HttpTools, "request", draft)
     replies = iter([call({}), AIMessage("업체 추천이 끝나기 전입니다.")])
     result = ask_status(tmp_path, {}, reply=lambda _: next(replies))
-    assert (result.status, result.reason) == ("DONE", "NOT_REGISTERED")
-    assert result.answer == NOT_REGISTERED and result.artifacts == ()
+    assert (result.status, result.reason) == ("DONE", "NO_PR_NUMBER")
+    assert result.answer == NO_PR_NUMBER and result.artifacts == ()
 
 
 def test_stopped_run_stays_stopped_even_with_matches(tmp_path):
