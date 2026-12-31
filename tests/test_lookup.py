@@ -2,11 +2,13 @@
 
 import asyncio
 import json
+from datetime import UTC, datetime
 
 import httpx
 import pytest
 from langchain_core.messages import AIMessage
 
+from venfit_agent import requester
 from venfit_agent.clients.backend import ToolClient
 from venfit_agent.harness import ExecutionHarness
 from venfit_agent.harness.permissions import role_permissions
@@ -30,34 +32,50 @@ FOUND = {
 
 
 @pytest.fixture
-def ask(tmp_path):
-    """도구를 한 번 부르고 받은 자료를 그대로 답하는 모델로 상태를 묻고 (결과, 백엔드가 받은 요청)을 돌려준다."""
+def run(tmp_path):
+    """정해진 순서로 도구를 부르고 마지막에 answer를 답하는 모델로 묻는다. (결과들, 백엔드가 받은 요청, 지시문)을 돌려준다."""
     (tmp_path / "token").write_text("tool-token")
 
-    def send(args, status=200, body=None, **scope):
-        seen = []
+    def send(calls, backend, text="너트 건 어때?", answer="업체 추천까지 끝났습니다.", **scope):
+        seen, prompts = [], []
 
-        def backend(request):
+        def receive(request):
             seen.append(request)
-            return httpx.Response(status, json=body or {"data": FOUND})
+            return backend(request)
 
         def reply(messages):
-            if messages[-1].type == "tool":
-                return AIMessage(messages[-1].text)
-            return AIMessage("", tool_calls=[{"name": "T-05", "args": args, "id": "c1"}])
+            prompts.append(messages[0].text)
+            done = [m for m in messages if m.type == "tool"]
+            if len(done) == len(calls):
+                return AIMessage(answer or done[-1].text)
+            name, args = calls[len(done)]
+            call = {"name": name, "args": args, "id": f"c{len(done)}"}
+            return AIMessage("", tool_calls=[call])
 
         client = ToolClient(
-            "http://backend:8081/tools/v1", tmp_path / "token", httpx.MockTransport(backend)
+            "http://backend:8081/tools/v1", tmp_path / "token", httpx.MockTransport(receive)
         )
         harness = ExecutionHarness(
             FixedChatModel(reply=reply),
             requester_tools(client),
             lookup_permissions=role_permissions,
         )
-        run = context("requester", None).model_copy(
+        target = context("requester", None).model_copy(
             update={"stage": "CHAT", "purchase_request_id": DRAFT} | scope
         )
-        [result] = asyncio.run(run_intent(AgentGraph(harness), run, "너트 건 어때?", "STATUS"))
+        results = asyncio.run(run_intent(AgentGraph(harness), target, text, "STATUS"))
+        return results, seen, prompts
+
+    return send
+
+
+@pytest.fixture
+def ask(run):
+    """도구를 한 번 부르고 받은 자료를 그대로 답하는 모델로 묻는다."""
+
+    def send(args, status=200, body=None, name="T-05", **scope):
+        backend = lambda _: httpx.Response(status, json=body or {"data": FOUND})  # noqa: E731
+        [result], seen, _ = run([(name, args)], backend, answer=None, **scope)
         return result, seen
 
     return send
@@ -94,11 +112,162 @@ def test_status_searches_from_the_linked_draft(ask, args, query):
         (503, ("FAILED", "TOOL_ERROR")),
     ],
 )
-def test_refused_or_failed_lookup_is_not_answered(ask, status, expected):
-    result, _ = ask({"item_name": "너트"}, status, {"error": {"code": "ANY", "traceId": "t"}})
+@pytest.mark.parametrize("name", ["T-05", "T-23"])
+def test_refused_or_failed_lookup_is_not_answered(ask, status, expected, name):
+    error = {"error": {"code": "ANY", "traceId": "t"}}
+    result, _ = ask({"item_name": "너트"}, status, error, name)
     assert (result.status, result.reason) == expected and result.answer is None
 
 
 def test_chat_without_a_linked_request_calls_nothing(ask):
     result, seen = ask({"item_name": "너트"}, purchase_request_id=None)
     assert (result.reason, seen) == ("TOOL_ERROR", [])
+
+
+def test_blank_condition_is_not_a_named_request(ask):
+    """백엔드는 공백을 조건 없음으로 보므로 연결된 초안이 온다. 요청자가 말한 건으로 답하지 않는다."""
+    draft = {"status": FOUND["status"] | {"purchaseRequestId": DRAFT, "erpPrNo": None}}
+    result, _ = ask({"item_name": " "}, body={"data": draft})
+    assert result.reason == "NO_PR_NUMBER"
+
+
+def session(day, link="LINKED", prs=(), items=(), key=None):
+    return {
+        "conversationId": key or f"chat-{day}",
+        "lastActiveAt": f"2026-12-{day}T16:00:00Z",
+        "isReadOnly": False,
+        "linkStatus": link,
+        "prNos": list(prs),
+        "items": [{"itemCode": None, "itemName": name} for name in items],
+        "hasActiveWork": True,
+    }
+
+
+NUT = session(28, prs=["PR-0003"], items=["너트", "평와셔"])
+MOTOR = session(27, prs=["PR-0017"], items=["모터"])
+
+
+def reply_with(sessions, status=FOUND):
+    """지난 대화 검색과 상태 조회에 정해진 자료를 돌려주는 백엔드"""
+
+    def backend(request):
+        found = sessions if request.url.path.endswith("/sessions") else status
+        return httpx.Response(200, json={"data": found, "meta": {"nextCursor": None}})
+
+    return backend
+
+
+def test_sessions_are_listed_by_code_without_a_stage(run):
+    rows = [
+        session(29, key="conversation"),
+        NUT,
+        session(26, "BEFORE_REGISTRATION", items=["볼트"]),
+        session(25, "ITEM_UNIDENTIFIED", items=["무언가"]),
+        session(24, "UNVERIFIED"),
+    ]
+    args = {
+        "pr_no": "",
+        "item_name": "너트",
+        "from_date": "2026-12-21",
+        "to_date": "2026-12-29",
+    }
+    [result], [request], _ = run([("T-23", args)], reply_with(rows), conversation_id="conversation")
+    assert (request.method, request.url.path) == ("GET", "/tools/v1/sessions")
+    query = dict(request.url.params)
+    assert query.pop("limit") == "7"
+    assert query == {"itemName": "너트", "from": "2026-12-21", "to": "2026-12-29"}
+    assert request.headers["X-Agent-Id"] == "requester" and request.headers["X-Pr-Id"] == DRAFT
+    # 모델은 진행 단계를 말했지만 받은 자료에 없으므로 쓰지 않는다. 지금 대화는 목록에서 빠진다.
+    assert (result.status, result.reason) == ("DONE", "SESSION_LIST")
+    assert result.answer.splitlines() == [
+        "지난 대화 검색 결과입니다. (너트, 2026-12-21~2026-12-29)",
+        "- 2026-12-29 · PR-0003 (너트, 평와셔)",
+        "- 2026-12-27 · 구매요청 등록 전 (볼트)",
+        "- 2026-12-26 · 품목 미식별 (무언가)",
+        "- 2026-12-25 · 연결된 구매요청을 확인하지 못함",
+        "진행 단계는 PR 번호를 알려 주시면 확인하겠습니다.",
+    ]
+
+
+def test_only_the_latest_sessions_are_shown(run):
+    rows = [session(day, prs=[f"PR-{day}"]) for day in range(28, 21, -1)]
+    [result], _, _ = run([("T-23", {})], reply_with(rows))
+    assert [f"PR-{day}" in result.answer for day in range(28, 21, -1)] == [True] * 5 + [False] * 2
+    assert "최근 5건만" in result.answer
+
+
+def test_no_session_found_is_said_with_the_condition(run):
+    [result], _, _ = run([("T-23", {"item_name": "장갑"})], reply_with([]))
+    assert (result.status, result.reason) == ("DONE", "SESSION_NOT_FOUND")
+    assert "찾지 못했습니다. (장갑)" in result.answer and "진행 단계" not in result.answer
+
+
+@pytest.mark.parametrize(
+    ("rows", "text", "args", "reason"),
+    [
+        ([NUT, MOTOR], "지난번 건 어떻게 됐어?", {"erp_pr_no": "PR-0003"}, "SESSION_LIST"),
+        ([NUT, MOTOR], "지난번 건 어떻게 됐어?", {"item_name": "너트"}, "SESSION_LIST"),
+        ([NUT, MOTOR], "지난번 PR-0003 어떻게 됐어?", {"erp_pr_no": "PR-0003"}, None),
+        ([NUT, MOTOR], "지난번 너트 건 어떻게 됐어?", {"item_name": "너트"}, None),
+        ([NUT], "지난번 건 어떻게 됐어?", {"erp_pr_no": "PR-0003"}, None),
+    ],
+)
+def test_request_the_model_picked_from_sessions_is_asked_back(run, rows, text, args, reason):
+    [result], _, _ = run([("T-23", {}), ("T-05", args)], reply_with(rows), text)
+    assert result.reason == reason
+    if reason:
+        assert "PR-0003" in result.answer and "PR-0017" in result.answer
+        assert "업체 추천" not in result.answer
+    else:
+        assert result.answer == "[PR-0003]\n업체 추천까지 끝났습니다."
+
+
+def test_unseen_sessions_also_make_a_picked_request_doubtful(run):
+    rows = [session(day, prs=["PR-0003"]) for day in range(28, 21, -1)]
+    calls = [("T-23", {}), ("T-05", {"erp_pr_no": "PR-0003"})]
+    [result], _, _ = run(calls, reply_with(rows), "지난번 건 어떻게 됐어?")
+    assert result.reason == "SESSION_LIST"
+
+
+def test_missing_request_and_found_session_are_both_told(run):
+    calls = [("T-05", {"item_name": "볼트"}), ("T-23", {"item_name": "볼트"})]
+    found = [session(26, "BEFORE_REGISTRATION", items=["볼트"])]
+    results, _, _ = run(calls, reply_with(found, {"candidates": []}), "볼트 건 어떻게 됐어?")
+    assert [r.reason for r in results] == ["TARGET_NOT_FOUND", "SESSION_LIST"]
+    assert [len(r.calls) for r in results] == [5, 0]
+
+
+def test_permission_lost_later_also_hides_the_sessions(run):
+    """너트는 다시 조회해야 답할 수 있는데 그때 권한이 거절되면 지난 대화도 보여 주지 않는다."""
+    found = reply_with([NUT])
+
+    def backend(request):
+        asked.append(request.url.params.get("itemName"))
+        if asked.count("너트") > 1:
+            return httpx.Response(404, json={"error": {"code": "ANY", "traceId": "t"}})
+        if asked[-1] == "없는 것":
+            return httpx.Response(200, json={"data": {"candidates": []}})
+        return found(request)
+
+    asked = []
+    nut = {"erp_pr_no": "PR-0003", "item_name": "너트"}
+    calls = [("T-05", nut), ("T-05", {"item_name": "없는 것"}), ("T-23", {})]
+    results, _, _ = run(calls, backend, "PR-0003 너트랑 없는 것 어떻게 됐어?")
+    assert [(r.reason, r.answer) for r in results] == [("PERMISSION_DENIED", None)]
+
+
+@pytest.mark.parametrize("change", [{"linkStatus": "NEW"}, {"lastActiveAt": None}, {"prNos": None}])
+def test_malformed_sessions_are_not_answered(run, change):
+    [result], _, _ = run([("T-23", {})], reply_with([NUT | change]))
+    assert (result.status, result.reason, result.answer) == ("STOPPED", "LOOKUP_INVALID", None)
+
+
+def test_model_is_told_the_date_to_read_a_period(run, monkeypatch):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 31, 16, tzinfo=UTC).astimezone(tz)
+
+    monkeypatch.setattr(requester, "datetime", Clock)
+    _, _, prompts = run([("T-23", {})], reply_with([NUT]))
+    assert all("오늘은 2027-01-01 금요일" in prompt for prompt in prompts)

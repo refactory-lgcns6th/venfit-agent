@@ -4,8 +4,10 @@ import logging
 import re
 from collections.abc import AsyncIterator, Collection
 from dataclasses import replace
+from datetime import datetime
+from typing import Literal
 
-from pydantic import BaseModel, Field, ValidationError, model_validator
+from pydantic import AwareDatetime, BaseModel, Field, ValidationError, model_validator
 
 from .consent import check_scope
 from .harness import ExecutionHarness, RunContext, RunResult
@@ -13,6 +15,7 @@ from .harness.state import ToolArtifact
 from .intent import Intent
 from .orchestration import AgentGraph
 from .roles import AGENTS, AgentId
+from .tools.rfq_mail import KST
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +57,14 @@ NO_PR_NUMBER = (
     "PR 번호나 품목명을 알려 주시면 진행 단계를 확인하겠습니다."
 )
 
+# 연결된 PR 번호가 없는 지난 대화
+UNLINKED = {
+    "LINKED": "PR 번호 없음",
+    "BEFORE_REGISTRATION": "구매요청 등록 전",
+    "ITEM_UNIDENTIFIED": "품목 미식별",
+    "UNVERIFIED": "연결된 구매요청을 확인하지 못함",
+}
+
 # shortcut: 접수 모델이 저장한 것처럼 답할 수 있어 코드가 붙인다. T-03으로 초안을 저장하면 지운다.
 NOT_SAVED = "아직 초안에 저장되지 않았습니다. 채팅으로 저장하는 기능은 준비 중입니다."
 
@@ -91,6 +102,18 @@ class _StatusLookup(BaseModel):
         return self
 
 
+class _Session(BaseModel):
+    lastActiveAt: AwareDatetime
+    linkStatus: Literal["LINKED", "BEFORE_REGISTRATION", "ITEM_UNIDENTIFIED", "UNVERIFIED"]
+    prNos: list[str]
+    items: list[_Line]
+
+
+class _SessionLookup(BaseModel):
+    sessions: list[_Session]
+    more: bool
+
+
 def _require_lookup(result: RunResult, tools: tuple[str, ...]) -> RunResult:
     """조회에 성공하고 응답 형식도 맞는 답변만 통과시킨다. 조회 내용과 답변이 맞는지는 보지 않는다."""
     if result.status != "DONE":
@@ -100,23 +123,27 @@ def _require_lookup(result: RunResult, tools: tuple[str, ...]) -> RunResult:
         reason = "LOOKUP_REQUIRED"
     received = [artifact.data for artifact in _lookups(result)]
     looked_up = sum(call.name == "T-05" for call in result.calls)
+    tool = "T-05"
     try:
         # 빈 응답(null)은 근거로 남지 않으므로 조회 횟수와 비교해 찾는다. 실패한 조회는 여기까지 오지 않는다.
         for data in received + [None] * (looked_up - len(received)):
             _StatusLookup.model_validate(data)
+        tool = "T-23"
+        for artifact in _lookups(result, tool):
+            _SessionLookup.model_validate(artifact.data)
     except ValidationError:
         # 예외 메시지에 조회 내용이 들어 있어 남기지 않는다.
         scope = result.scope
         extra = {"pr_id": scope.purchase_request_id, "agent_id": scope.agent_id}
-        logger.warning("T-05 response has an unexpected format", extra=extra)
+        logger.warning("%s response has an unexpected format", tool, extra=extra)
         reason = "LOOKUP_INVALID"
     if not reason:
         return result
     return replace(result, status="STOPPED", answer=None, reason=reason)
 
 
-def _lookups(result: RunResult) -> list[ToolArtifact]:
-    return [artifact for artifact in result.artifacts if artifact.tool_id == "T-05"]
+def _lookups(result: RunResult, tool: str = "T-05") -> list[ToolArtifact]:
+    return [artifact for artifact in result.artifacts if artifact.tool_id == tool]
 
 
 def _status_ids(result: RunResult) -> set[str]:
@@ -156,17 +183,53 @@ def _ask_target(result: RunResult, candidates: list[dict]) -> RunResult:
     return replace(result, answer=answer, reason=reason, artifacts=artifacts)
 
 
+def _list_sessions(result: RunResult, lookups: list[ToolArtifact]) -> RunResult:
+    """지난 대화는 코드가 쓴다. 대화에는 진행 단계가 없는데 모델이 지어내거나 하나만 골라 말할 수 있다."""
+    blocks, found = [], False
+    for artifact in lookups:
+        args, data = artifact.args, _SessionLookup.model_validate(artifact.data)
+        terms = [args.get(key) for key in ("pr_no", "item_name", "item_code")]
+        if args.get("from_date") or args.get("to_date"):
+            terms.append(f"{args.get('from_date') or ''}~{args.get('to_date') or ''}")
+        condition = f" ({', '.join(filter(None, terms))})" if any(terms) else ""
+        if not data.sessions:
+            blocks.append(f"조건에 맞는 지난 대화를 찾지 못했습니다.{condition}")
+            continue
+        found = True
+        rows = [f"지난 대화 검색 결과입니다.{condition}"]
+        for row in data.sessions:
+            names = ", ".join(dict.fromkeys(item.itemName for item in row.items if item.itemName))
+            target = ", ".join(row.prNos) or UNLINKED[row.linkStatus]
+            day = f"{row.lastActiveAt.astimezone(KST):%Y-%m-%d}"
+            rows.append(f"- {day} · {target}" + (f" ({names})" if names else ""))
+        if data.more:
+            rows.append(
+                f"최근 {len(data.sessions)}건만 보여 드립니다. 품목명이나 기간으로 좁힐 수 있습니다."
+            )
+        blocks.append("\n".join(rows))
+    blocks.append(
+        "진행 단계는 PR 번호를 알려 주시면 확인하겠습니다."
+        if found
+        else "PR 번호, 품목명이나 기간을 다시 알려 주세요."
+    )
+    reason = "SESSION_LIST" if found else "SESSION_NOT_FOUND"
+    answer = "\n".join(dict.fromkeys(blocks))
+    return replace(result, answer=answer, reason=reason, artifacts=tuple(lookups))
+
+
 def _said(text: str, number: str | None) -> bool:
-    """요청자가 PR 번호를 그대로 말했는지. 다른 번호의 일부는 세지 않는다."""
+    """요청자가 PR 번호나 품목명을 그대로 말했는지. 다른 번호의 일부는 세지 않는다."""
     whole = rf"(?<![0-9A-Za-z]){re.escape(number or '')}(?![0-9A-Za-z])"
     return bool(number and re.search(whole, text, re.IGNORECASE))
 
 
 def _split_targets(result: RunResult, text: str) -> tuple[dict[str, dict], list[dict], list[str]]:
     """답할 구매요청, 되물을 후보, 찾지 못한 검색 조건을 나눈다."""
-    clear, unclear, missed = {}, [], []
+    clear, unclear, missed, named = {}, [], [], set()
     for artifact in _lookups(result):
-        term = artifact.args.get("erp_pr_no") or artifact.args.get("item_name")
+        # 백엔드처럼 공백은 조건이 없는 것으로 본다.
+        number, name = ((artifact.args.get(k) or "").strip() for k in ("erp_pr_no", "item_name"))
+        term = number or name
         rows = artifact.data.get("candidates") or []
         if status := artifact.data.get("status"):
             if not term:
@@ -179,6 +242,13 @@ def _split_targets(result: RunResult, text: str) -> tuple[dict[str, dict], list[
             unclear.append(rows)
         else:
             clear[rows[0]["purchaseRequestId"]] = rows[0]
+            if _said(text, number) or _said(text, name):
+                named.add(rows[0]["purchaseRequestId"])
+    # 지난 대화에서 여러 건을 본 뒤 모델이 일부만 골라 조회한 것은 요청자가 말한 건이 아니다.
+    past = [artifact.data for artifact in _lookups(result, "T-23")]
+    seen = {number for data in past for row in data["sessions"] for number in row["prNos"]}
+    if seen - {row["erpPrNo"] for row in clear.values()} or any(data["more"] for data in past):
+        clear = {key: row for key, row in clear.items() if key in named}
     # 여러 후보를 봤거나 찾지 못한 뒤에는 모델이 고르거나 조건을 바꾼 것일 수 있다.
     # 그래서 요청자가 PR 번호를 직접 말한 건만 답하고 나머지는 되묻는다.
     doubtful = _merge([list(clear.values()) if missed else [], *unclear])
@@ -199,6 +269,11 @@ async def run_intent(
     tools, handoff = ROUTES[intent]
     if tools and not graph.harness.policy.candidates(scope, tools):
         return [RunResult(scope, "STOPPED", (), (), reason="LOOKUP_UNAVAILABLE")]
+    if tools:
+        today = datetime.now(KST)
+        # "지난주" 같은 말을 날짜로 바꿀 수 있게 알린다.
+        date = f"오늘은 {today:%Y-%m-%d} {'월화수목금토일'[today.weekday()]}요일이다."
+        focus = "\n".join(filter(None, (date, focus)))
     first = await graph.run(scope, text, allowed_tools=tools, handoff=handoff, focus=focus)
     if not tools:
         return [first]
@@ -209,10 +284,12 @@ async def run_intent(
     if first.status != "DONE":
         return [first]
     clear, unclear, missed = _split_targets(first, text)
-    if not (clear or unclear or missed) and _all_without_pr_no(first):
+    sessions = _lookups(first, "T-23")
+    if not (clear or unclear or missed or sessions) and _all_without_pr_no(first):
         return [replace(first, answer=NO_PR_NUMBER, reason="NO_PR_NUMBER", artifacts=())]
     label = ", ".join(row["erpPrNo"] or "PR 번호 없음" for row in clear.values())
-    if not unclear and not missed and (not clear or _status_ids(first) == clear.keys()):
+    answered = _status_ids(first) == clear.keys() if clear else not sessions
+    if not unclear and not missed and answered:
         return [replace(first, answer=f"[{label}]\n{first.answer}") if clear else first]
     results = []
     if clear:
@@ -234,7 +311,7 @@ async def run_intent(
                 result = _ask_target(result, _merge([list(clear.values()), *again]))
         if result.reason in {"PERMISSION_DENIED", "POLICY_UNAVAILABLE"}:
             # 권한을 확인하지 못하면 앞서 조회한 내용도 답하지 않는다.
-            unclear, missed = [], []
+            unclear, missed, sessions = [], [], []
         results.append(result)
     rest = replace(first, calls=(), steps=())
     if unclear:
@@ -245,6 +322,8 @@ async def run_intent(
             # 답한 건과 헷갈리지 않게 무엇을 찾지 못했는지 알린다.
             result = replace(result, answer=f"[{', '.join(missed)}]\n{result.answer}")
         results.append(result)
+    if sessions:
+        results.append(_list_sessions(rest, sessions))
     # 처음 조회한 기록은 첫 결과에 한 번만 남긴다.
     calls, steps = first.calls + results[0].calls, first.steps + results[0].steps
     return [replace(results[0], calls=calls, steps=steps), *results[1:]]
