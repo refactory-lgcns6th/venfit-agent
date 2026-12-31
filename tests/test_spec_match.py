@@ -79,7 +79,13 @@ class Match:
             # Every value has its own evidence: listing 12, spec 3 of it, value 1 is 1231.
             number = listing * 100 + list(self.listings[listing]).index(name) * 10 + n
             found.append(
-                dict(productSpecId=number, evidenceId=number, rawValue=text, status="읽음", met=met)
+                dict(
+                    productSpecId=number + 5000,
+                    evidenceId=number,
+                    rawValue=text,
+                    status="읽음",
+                    met=met,
+                )
             )
         return found
 
@@ -312,6 +318,21 @@ def test_model_sees_only_the_request_and_the_values_code_left_open(match):
     assert [found[v].outcome for v in (701, 702, 703)] == ["맞음", "없음", "맞음"]
 
 
+def test_model_sees_the_spec_name_of_the_listing(match):
+    # Only that name may hold the unit of the value.
+    run = match({1: {"정격 압력(MPa)": ["4"]}}, {"정격 압력(MPa)": "SAME"}, {"4": "MET"})
+    assert run.one().outcome == "맞음"
+    question = next(asked for asked in run.asked if "values" in asked)
+    assert question["request"]["spec_name"] == "압력"
+    assert question["spec_name"] == "정격 압력(MPa)"
+
+
+def test_unsure_values_are_not_asked_once_code_settled_the_sure_ones(match):
+    run = match({1: {"압력": [("a", True)], "정격 압력": ["b"]}}, {"정격 압력": "UNSURE"})
+    assert run.one().outcome == "맞음"
+    assert run.judged() == []
+
+
 def test_same_text_is_judged_for_each_requested_spec_apart(match):
     asked = (PRESSURE, Spec(specName="정격 압력", value="9 MPa"))
     run = match({1: {"압력": ["a"], "정격 압력": ["a"]}})
@@ -386,6 +407,15 @@ def test_queries_carry_the_run_scope_and_only_listings_with_the_spec(match):
         assert headers["x-run-id"] == SCOPE.task_run_id
         assert headers["x-pr-id"] == SCOPE.purchase_request_id
         assert headers["x-pr-line-id"] == SCOPE.purchase_request_line_id
+
+
+def test_each_requested_spec_is_compared_with_its_own_value(match):
+    asked = (PRESSURE, Spec(specName="정격 압력", unit="MPa", minValue=9))
+    run = match({1: {"압력": ["a"], "정격 압력": ["b"]}})
+    run.one(*asked)
+    sent = [body["parameters"] for _, body in run.calls if "specName" in body["parameters"]]
+    low = {parameters["specName"]: parameters["low"] for parameters in sent}
+    assert low["정격 압력"] == pytest.approx(9 * low["압력"])
 
 
 def test_graph_is_asked_a_few_queries_at_a_time(match):

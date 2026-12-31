@@ -40,7 +40,7 @@ Verdict = Literal["MET", "UNMET", "UNKNOWN"]
 Judge = Literal["CODE", "LLM"]
 UnknownReason = Literal["NO_RESULT", "AMBIGUOUS", "CONFLICT", "GRAPH_UNAVAILABLE"]
 
-# The best first. A listing on hold may still turn out to meet everything, the later ones cannot.
+# The best first. On hold comes before what the graph did answer for without a full match.
 OUTCOMES = ("맞음", "보류", "애매", "없음", "다름")
 Outcome = Literal["맞음", "보류", "애매", "없음", "다름"]
 
