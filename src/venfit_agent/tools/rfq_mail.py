@@ -16,6 +16,9 @@ from ..clients.backend import ToolClient
 from ..harness import ExecutionHarness, RunContext
 from ..harness.state import ToolError
 
+# Seconds for writing one mail, rewrite included. The backend never resends an accepted run, so a
+# model that does not answer must not leave it running.
+TIMEOUT = 110
 KST = timezone(timedelta(hours=9))
 Text = Annotated[str, Field(min_length=1)]
 
@@ -108,6 +111,7 @@ class Draft:
     rfq_vendor_id: str
     draft_id: str | None = None
     reason: str | None = None
+    status: Literal["DONE", "FAILED", "STOPPED"] = "DONE"
 
 
 class DraftFailed(Exception):
@@ -189,16 +193,31 @@ async def compose(
 ) -> Mail:
     """The checked mail. A mail that fails the check is rewritten once."""
     question = {"품목명": item, "업체 이름": vendor}
-    for _ in range(2):
-        result = await harness.run(scope, json.dumps(question, ensure_ascii=False))
-        if result.status != "DONE":
-            raise DraftFailed(result.reason, result.status)
-        mail = Mail.model_validate_json(result.answer)
-        wrong = problem(mail, item, vendor, others)
-        if not wrong:
-            return mail
-        question["다시 쓰는 이유"] = wrong
+    try:
+        async with asyncio.timeout(TIMEOUT):
+            for _ in range(2):
+                result = await harness.run(scope, json.dumps(question, ensure_ascii=False))
+                if result.status != "DONE":
+                    raise DraftFailed(result.reason, result.status)
+                mail = Mail.model_validate_json(result.answer)
+                wrong = problem(mail, item, vendor, others)
+                if not wrong:
+                    return mail
+                question["다시 쓰는 이유"] = wrong
+    except TimeoutError:
+        raise DraftFailed("TIME_LIMIT", "STOPPED") from None
     raise DraftFailed("MAIL_CHECK_FAILED")
+
+
+def no_draft(vendor_id: str, exc: Exception) -> Draft:
+    match exc:
+        case DraftFailed():
+            return Draft(vendor_id, reason=str(exc), status=exc.status)
+        case ToolError():
+            reason = exc.code or f"HTTP_{exc.status}"
+        case _:
+            reason = type(exc).__name__
+    return Draft(vendor_id, reason=reason, status="FAILED")
 
 
 async def draft_mails(
@@ -224,7 +243,7 @@ async def draft_mails(
 
     async def draft(vendor_id: str) -> Draft:
         if vendor_id in failed:
-            return Draft(vendor_id, reason=failed[vendor_id])
+            return Draft(vendor_id, reason=failed[vendor_id], status="FAILED")
         rfq = ready[vendor_id]
         item, vendor = rfq.snapshot.item_name, rfq.vendors[0].vendor_name
         try:
@@ -243,11 +262,31 @@ async def draft_mails(
                 },
             )
             return Draft(vendor_id, draft_id=saved["data"]["draftId"])
-        except DraftFailed as exc:
-            return Draft(vendor_id, reason=str(exc))
-        except ToolError as exc:
-            return Draft(vendor_id, reason=exc.code or f"HTTP_{exc.status}")
         except Exception as exc:  # One vendor must not stop the others.
-            return Draft(vendor_id, reason=type(exc).__name__)
+            return no_draft(vendor_id, exc)
 
     return await asyncio.gather(*map(draft, rfqs))
+
+
+async def draft_rfqs(
+    harness: ExecutionHarness, tools: ToolClient, scope: RunContext, vendor_ids: list[str]
+) -> None:
+    """Read each vendor's RFQ and save its draft. Saved drafts stay when another vendor fails."""
+    vendor_ids = list(dict.fromkeys(vendor_ids))
+    paths = (f"/rfq-vendors/{vendor_id}/rfq" for vendor_id in vendor_ids)
+    found = await asyncio.gather(
+        *(tools.request(scope, "GET", path) for path in paths), return_exceptions=True
+    )
+    rfqs, failed = {}, []
+    for vendor_id, answer in zip(vendor_ids, found, strict=True):
+        if isinstance(answer, Exception):
+            failed.append(no_draft(vendor_id, answer))
+        else:
+            rfqs[vendor_id] = answer["data"]
+    failed += [d for d in await draft_mails(harness, tools, scope, rfqs) if d.status != "DONE"]
+    if not failed:
+        return
+    # T-34 takes only its own codes for STOPPED, so vendor IDs go with FAILED alone.
+    if {(d.status, d.reason) for d in failed} == {("STOPPED", failed[0].reason)}:
+        raise DraftFailed(failed[0].reason, "STOPPED")
+    raise DraftFailed(", ".join(f"{d.rfq_vendor_id} {d.reason}" for d in failed))
