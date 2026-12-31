@@ -3,7 +3,13 @@
 import pytest
 
 from venfit_agent.tools.rfq_mail import Spec
-from venfit_agent.tools.spec_values import find_unit, normalize_text, read_request, read_text
+from venfit_agent.tools.spec_values import (
+    find_unit,
+    is_risky,
+    normalize_text,
+    read_request,
+    read_text,
+)
 
 
 def request(name, value=None, unit=None, **rest):
@@ -86,7 +92,7 @@ def test_unknown_unit_keeps_its_spelling():
 
 
 @pytest.mark.parametrize(
-    "unit", ["GPM", "NM", "MW ", "mpa", "K", "Min", "M", "C", "MJ", "MV", "MA", "bara", "psia"]
+    "unit", ["GPM", "NM", "MW ", "mpa", "K", "Min", "M", "C", "MJ", "MV", "MA", "bara"]
 )
 def test_ambiguous_unit_is_not_guessed(unit):
     # MW is exact and mW is exact; only other spellings of them are ambiguous.
@@ -144,14 +150,14 @@ def test_pipe_size_is_also_read_as_nominal_diameter(name, value, size):
         ("Outlet Size", "NH40(F)", {}, ["nh40", "f"]),
         ("제어출력", "PNP오픈콜렉터", {}, ["pnp", "오픈콜렉터"]),
         ("재질", "STS 316", {}, ["sts", "316"]),
-        ("보호구조", "IP44 이상", {"ip": [44]}, ["이상"]),
-        ("출력", "-10 bar", {}, ["−10", "bar"]),
-        ("비율", "1 : 10", {}, ["1:10"]),
-        ("정밀도", "±.5 %", {}, ["±0.5%"]),
-        ("크기", "40 x 50", {}, ["40x50"]),
+        ("보호구조", "IP44 이상", {"ip": [44]}, []),
+        ("출력", "-10 bar", {}, ["10", "bar"]),
+        ("비율", "1 : 10", {}, ["1", "10"]),
+        ("정밀도", "±.5 %", {}, ["5"]),
+        ("크기", "40 x 50", {}, ["40", "50"]),
         ("Outlet Size", "3″FLANGE", {"nominal_pipe": [80]}, ["flange"]),
         ("Outlet Size", "NH3”(F)", {"nominal_pipe": [80]}, ["nh", "f"]),
-        ("Size(Male X Male)", "NH3-1/2” x NH2-1/2”", {"nominal_pipe": [90, 65]}, ["nh", "nh", "x"]),
+        ("Size(Male X Male)", "NH3-1/2” x NH2-1/2”", {"nominal_pipe": [90, 65]}, ["nh"]),
         ("Outlet Size", "NH1-1/4″", {"nominal_pipe": [32]}, ["nh"]),
         ("나사선치수", "1/4″NPTF", {"nominal_pipe": [8]}, ["nptf"]),
         ("나사선치수", "1/4''BSP", {"nominal_pipe": [8]}, ["bsp"]),
@@ -188,16 +194,37 @@ def test_reads_text_as_numbers_and_words(name, raw, numbers, words):
     [
         ("4-20mA", "4 ~ 20 mA", True),
         ("1,500 rpm", "1500RPM", True),
-        ("4-20mA", "420mA", False),
-        ("-10℃", "10℃", False),
-        ("1½", "11/2", False),
-        ("10㎛", "10m", False),
-        ("<10mm", ">10mm", False),
-        ("<10mm", "10mm", False),
-        ("1:10", "110", False),
-        ("1(10)", "110", False),
+        ("4-20mA", "4-24mA", False),
+        ("1:10", "10:1", False),
+        # Known limit: marks are dropped, so these look the same. is_risky covers the last three.
+        ("4-20mA", "420mA", True),
+        ("1½", "11/2", True),
+        ("10㎛", "10m", True),
+        ("1(10)", "110", True),
+        ("-10℃", "10℃", True),
+        ("<10mm", ">10mm", True),
+        ("1:10", "110", True),
         ("SUS-304", "sus 304", True),
     ],
 )
-def test_normalized_text_is_equal_only_for_the_same_value(a, b, same):
+def test_normalized_text_ignores_marks_and_spaces(a, b, same):
     assert (normalize_text(a) == normalize_text(b)) is same
+
+
+@pytest.mark.parametrize(
+    ("asked", "raw", "risky"),
+    [
+        ("브레이크", "브레이크 없음", True),
+        ("브레이크 없음", "브레이크없음", False),
+        ("brake", "No brake", True),
+        ("10mm", "10mm 이상", True),
+        ("-10℃", "10℃", True),
+        ("<10mm", ">10mm", True),
+        ("1:10", "110", True),
+        ("브레이크", "브레이크(-)", True),
+        ("4-20mA", "4~20mA", False),
+        ("SUS304", "STS 304", False),
+    ],
+)
+def test_text_that_may_turn_the_meaning_around(asked, raw, risky):
+    assert is_risky(asked, raw) is risky

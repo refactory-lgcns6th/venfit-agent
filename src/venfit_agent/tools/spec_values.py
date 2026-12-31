@@ -51,7 +51,7 @@ _BASE = [
     ("Pa", "pressure", 1, 0, "mhkMG"),
     ("Mpa|MPA|N/mm2", "pressure", 1e6, 0, ""),
     ("bar|bars|barg", "pressure", 1e5, 0, "m"),
-    ("psi|psig", "pressure", 6894.757293168361, 0, ""),
+    ("psi|psig|psia", "pressure", 6894.757293168361, 0, ""),
     ("kgf/cm2|kg/cm2", "pressure", 98066.5, 0, ""),
     ("atm", "pressure", 101325, 0, ""),
     ("mmHg", "pressure", 133.322387415, 0, ""),
@@ -203,7 +203,6 @@ _PIPE_NAME = re.compile(
 _BARE_SIZE = re.compile(
     r"(?:unit\s*:\s*mm\s*/\s*)?(?:size|사이즈|크기|규격)(?:\s*/\s*(?:inch|mm))?", re.I
 )
-_MAYBE_PIPE = re.compile(r"size|사이즈|크기", re.I)
 _INCH = re.compile(r'["″”]|인치|(?<![a-z])in(?:ch(?:es)?)?(?![a-z])', re.I)
 _CURRENT = re.compile(r"current|전류|ampere|\bamps?\b|fuse|퓨즈", re.I)
 _NOMINAL_TEXT = re.compile(
@@ -230,8 +229,6 @@ class Requested:
     op: Op
     numbers: Numbers | None
     nominal: Numbers | None  # The same pipe size as a nominal diameter, tried second.
-    # 4 in and 100 mm may be the same pipe, so a different length proves nothing.
-    pipe: bool = False
 
 
 def find_unit(text: str) -> tuple[str, float, float] | None:
@@ -370,31 +367,35 @@ def read_request(spec: Spec) -> Requested:
     nominal = _read_nominal(spec.spec_name, text, numbers)
     if nominal and numbers and numbers.quantity == "current" and _is_pipe(spec.spec_name):
         numbers = None  # 100A in a pipe size is a diameter, not amperes.
-    # 40x40 mm is a real size, but a single 사이즈 may be a nominal one.
-    one = numbers is None or len(numbers.spans) == 1
-    size = _MAYBE_PIPE.search(spec.spec_name) and not _REAL_LENGTH.search(spec.spec_name)
-    pipe = _is_pipe(spec.spec_name) or bool(one and size)
-    return Requested(spec.spec_name, text, op, numbers, nominal, pipe)
-
-
-def current_kinds(text: str) -> set[str]:
-    """AC, DC or both, as written in a voltage or its spec name."""
-    found = re.findall(r"(?:(?<![a-z])|(?<=v))(ac|dc)(?![a-z])", text.lower())
-    return set(found)
+    return Requested(spec.spec_name, text, op, numbers, nominal)
 
 
 # Words that say nothing about the value itself.
 _STOP = {"타입", "type", "형식", "사양", "규격", "제품", "방식", "등급", "for", "of", "the", "and"}
-_STOP |= {"or", "in", "to", "with", "etc", "ip", "iec", "ec"}
+_STOP |= {"or", "in", "a", "to", "with", "x", "etc", "이상", "이하", "ip", "iec", "ec"}
 _SIZE_NAME = re.compile(
     r"size|inlet|outlet|suction|discharge|thread|port|pipe|connection|\bin\b|\bout\b"
     r"|구경|나사|포트|접속|관경|크기|사이즈|치수|압력포트",
     re.I,
 )
 _TEXT_UNITS = {"nm": ("length", 1e-9), "mm": ("length", 1e-3), "cm": ("length", 1e-2)}
-_TEXT_UNITS |= {"hz": ("frequency", 1), "ma": ("current", 1e-3), "a": ("current", 1)}
 _TEXT_UNITS |= {"kg": ("mass", 1), "w": ("power", 1), "kw": ("power", 1000)}
 _TEXT_UNITS |= {"rpm": ("rotation", 1), "℃": ("temperature", 1), "°c": ("temperature", 1)}
+# Negation, comparison, sign and ratio. The word rules do not see these, so a value that holds one
+# is judged by code only when both texts are the same. Do not grow this list case by case.
+_RISK = re.compile(
+    r"없음|없는|미포함|불포함|제외|별도|옵션|미장착|미적용|미지원|해당\s*없|불가|안\s*함"
+    r"|이상|이하|미만|초과|이내|까지|부터|최대|최소|[<>≤≥±]|\d\s*:\s*\d|(?<![\w)])[-−–]\s*\d"
+    r"|\(-\)|-\s*$|\b(?:no|non|not|none|without|n/a|max|min|maximum|minimum|less|more|over|under"
+    r"|below|above|least|most|up|exclud\w*|optional)\b",
+    re.I,
+)
+
+
+def is_risky(asked: str, raw: str) -> bool:
+    """True when the texts differ and one of them holds a word that may turn the meaning around."""
+    first, second = (re.sub(r"\s+", "", text).lower() for text in (asked, raw))
+    return first != second and bool(_RISK.search(asked) or _RISK.search(raw))
 
 
 def _tidy(text: str) -> str:
@@ -402,43 +403,13 @@ def _tidy(text: str) -> str:
     text = re.sub("[″‶“”„‟＂]|′′|''|’’", '"', text)
     for mark, fraction in {"½": " 1/2", "¼": " 1/4", "¾": " 3/4"}.items():
         text = text.replace(mark, fraction)
-    text = unicodedata.normalize("NFKC", text)
-    # Lower case would turn 100 MΩ into 100 mΩ. For Hz and Pa only mega makes sense.
-    text = re.sub(r"(?<=\d)(\s*)M(?=\s*(?:Ω|ohm)|[WVAJN])", r"\1mega", text)
-    text = text.lower().replace("⁄", "/")
+    text = unicodedata.normalize("NFKC", text).lower().replace("⁄", "/")
     text = text.replace("×", "x").replace("–", "-").replace("\u200e", "").replace("φ", "ø")
-    text = re.sub(r"\s+", " ", text.replace("''", '"')).strip()
-    text = re.sub(r"(?<=[\s:])-$", "none", text)  # "브레이크 -" has no brake.
-    text = re.sub(r"(?<=[\da-z°])\s*\.{2,3}\s*(?=-?\d)", "~", text)  # 3...32 V
-    return re.sub(r"(?<![\d,.])\d{1,3}(?:,\d{3})+(?![\d,])", lambda m: m[0].replace(",", ""), text)
-
-
-_MINUS = "−"
-
-
-def _strip_sign(text: str) -> str:
-    """Mark minus signs, so that only separators are left as hyphens."""
-    return re.sub(r"(?:^|(?<=[~/(,:=]))\s*-(?=\s?\d)|(?<=[a-z가-힣] )-(?=\d)", _MINUS, text)
+    return re.sub(r"\s+", " ", text.replace("''", '"')).strip()
 
 
 def normalize_text(text: str) -> str:
-    """Equal results mean the same value: 4-20 and 4~20, but not 420 or -10 and 10."""
-    text = _strip_sign(_tidy(text))
-    text = re.sub(rf"(?<=\d)\s*[~-]\s*(?=[\d{_MINUS}])|(?<=\d)\s+(?=\d)", "~", text)
-    # Only marks without a meaning go away, and never so that two numbers become one.
-    text = re.sub(r"(?<=\d)[\s()\[\]{}·_-]+(?=\d)", "|", text)
-    return re.sub(r"[\s()\[\]{}·_-]", "", text)
-
-
-# Comparisons still in a request after its closing 이상 or 이하 is read.
-_OTHER_COMPARISON = re.compile(
-    r"이상|이하|미만|초과|이내|까지|부터|최대|최소|약(?=\s*\d)|[<>≤≥]"
-    r"|(?<![a-z])(?:max|min|less|more|over|under|below|above|least|most|up)(?![a-z])"
-)
-
-
-def has_other_comparison(text: str) -> bool:
-    return bool(_OTHER_COMPARISON.search(_tidy(text)))
+    return re.sub(r"[^0-9a-z가-힣一-龥ø./]", "", _tidy(text))
 
 
 @dataclass(frozen=True)
@@ -449,24 +420,8 @@ class TextNumber:
     position: int | None = None  # Side of a size such as 96x48x112.
 
 
-def _split_words(text: str) -> list[str]:
-    """Keep what changes the meaning of a number: its sign, 1:10, 4~20, 40x50 and %."""
-    text = _strip_sign(text)
-    text = re.sub(r"(?<=[a-z0-9ø])(?=[가-힣])|(?<=[가-힣])(?=[a-z0-9ø])", " ", text)
-    text = re.sub(rf"(?<=\d)\s*[~-]\s*(?=[\d{_MINUS}])", "~", text)
-    text = re.sub(r"(?<=\d)\s*([:x*])\s*(?=\d)", r"\1", text)
-    text = re.sub(rf"([{_MINUS}±])\s+(?=\d)", r"\1", text)
-    text = re.sub(r"(?<=\d)\s+(?=%)", "", text)
-    text = re.sub(r"([<>≤≥])", r" \1 ", text)
-    text = re.sub(r"(?<!\d):|:(?!\d)|(?<![a-z])\+|_", " ", text)
-    text = re.sub(r"(?<![\d.])\.(?=\d)", "0.", text)
-    # Any other mark stays in its word, so a mark we do not know never passes unseen.
-    words = (w.rstrip(".") for w in re.split(r"[\s()\[\]{}·,;/'&|_-]+", text))
-    return [w for w in words if w and w not in _STOP]
-
-
 def read_text(name: str, raw: str) -> tuple[list[TextNumber], list[str]]:
-    """Split a text value into numbers and the words left over, in their order.
+    """Split a text value into numbers and the words left over.
 
     Words in another language or with another spelling (회색 and gray) stay different.
     """
@@ -474,7 +429,6 @@ def read_text(name: str, raw: str) -> tuple[list[TextNumber], list[str]]:
     is_size = bool(_SIZE_NAME.search(name))
     numbers: list[TextNumber] = []
     words: list[str] = []
-    partial = False
 
     def add(quantity, low, high=None, position=None):
         high = low if high is None else high
@@ -484,75 +438,28 @@ def read_text(name: str, raw: str) -> tuple[list[TextNumber], list[str]]:
         nonlocal text
 
         def replace(match):
-            # The 48 of 96x48 or the 60 of 5,60 is only a part of the value.
-            cut = re.search(
-                r"(?:\d\s*[~/,x*±-]|\"\s*(?:~|-|to)|(?:^|[\s,(:])~)\s*$",
-                match.string[: match.start()],
-            )
-            (unread if cut and re.match(r"[-+±\d]", match[0].strip()) else read)(match)
+            read(match)
             return " "
 
         text = re.sub(pattern, replace, text)
 
-    def unread(match):
-        # Kept as one word, so it matches only the same writing.
-        nonlocal partial
-        partial = True
-        words.append(match[0].replace(" ", ""))
-
     def sizes(match):
         *sides, unit = match.groups()
-        if "mm" in match[0] and unit not in (None, "mm"):
-            return unread(match)
-        scale = {"cm": 1e-2, "m": 1}.get(unit or "", 1e-3)
+        scale = {"cm": 10, "m": 1000}.get(unit or "", 1)
         for position, length in enumerate(sides):
-            add("length", float(length) * scale, position=position)
-
-    def measured(units):
-        """10 mm, -10~50 mm, 110/220 mm. A range is one number, a slash gives several."""
-        number = r"[-+±]?\d+(?:\.\d+)?"
-        rest = rf"(?:\s*(?:{units})?\s*(?:~|-|/|to)\s*{number})*"
-        start = rf"(?:(?<![\w.)])[-+±]\s?)?(?<![0-9a-z.])(?<![a-z]-)\d+(?:\.\d+)?{rest}"
-        return rf"({start})\s*({units})(?![a-z0-9])(?!\s*~\s*(?:$|[,)]))"
-
-    def spans(match, chain, unit):
-        signed = re.sub(r"^\s*-", _MINUS, chain)  # Any later hyphen follows a number.
-        inner = set(re.findall(r"[a-z℃°]+", chain)) - {"to"}
-        found = re.findall(r"\s*(~|-|/|to)?\s*([-−+±]?\s?\d+(?:\.\d+)?)", signed)
-        result = []
-        for mark, number in found:
-            number = number.replace(" ", "").replace(_MINUS, "-")
-            value = float(number.lstrip("+±"))
-            if number[0] == "±":
-                result.append((-value, value))
-            elif mark in ("~", "-", "to") and result:
-                low, high = result.pop()
-                if low != high or value < low:
-                    return None
-                result.append((low, value))
-            else:
-                result.append((value, value))
-        return result if inner <= {unit} else None
-
-    def measure(match):
-        chain, unit = match[1], match[2]
-        found = spans(match, chain, unit)
-        if not found:
-            return unread(match)
-        for low, high in found:
-            if unit == "a" and is_size and {low, high} <= NOMINAL:
-                add("nominal_pipe", low, high)
-            else:
-                quantity, scale = _TEXT_UNITS[unit]
-                add(quantity, low * scale, high * scale)
+            add("length", float(length) * scale / 1000, position=position)
 
     def voltage(match):
-        found = spans(match, re.sub(r"(?<=v)(?:dc|ac)", "", match[2]), "v")
-        if not found:
-            return unread(match)
-        for low, high in found:
-            add("voltage", low, high)
-        words.extend(sorted(set(re.findall("dc|ac", match[0])) - set(words)))
+        add("voltage", match[2], match[3])
+        words.extend(kind for kind in (match[1], match[4]) if kind)
+
+    def current(match):
+        low, high = float(match[1]), float(match[2] or match[1])
+        if match[3] != "ma" and is_size and {low, high} <= NOMINAL:
+            add("nominal_pipe", low, high)
+        else:
+            scale = 1e-3 if match[3] == "ma" else 1
+            add("current", low * scale, high * scale)
 
     def inch(match):
         value = _number(match[1])
@@ -562,31 +469,32 @@ def read_text(name: str, raw: str) -> tuple[list[TextNumber], list[str]]:
         else:
             add("length", value * 0.0254)
 
-    side = r"[whdlø]?\s*(\d+(?:\.\d+)?)\s*(?:mm|\([a-z]\)|[whdltø](?![a-z]))?"
-    other_unit = r"(?![\w/]|\.\d|\s*(?:inch|in(?![a-z])|\"|ft|인치|m(?![a-z])|[x*]\s*[whdlø]?\d))"
-    fraction = r"\d+\s*[- ]\s*[1-9]\d*/[1-9]\d*|\d+/[1-9]\d*|\d+(?:\.\d+)?"
+    def measure(match):
+        quantity, scale = _TEXT_UNITS[match[2]]
+        add(quantity, float(match[1]) * scale)
 
-    # 1P54 is a misspelt IP54, but 1P 16A is one pole.
+    number = r"(\d+(?:\.\d+)?)"
+    side = rf"[whdlø]?\s*{number}\s*(?:\([a-z]\)|[a-z](?![a-z]))?"
+    fraction = r"\d+\s*[- ]\s*\d+/[1-9]\d*|\d+/[1-9]\d*|\d+(?:\.\d+)?"
+
+    take(r"(?<![a-z0-9])[i1]p\s*-?\s*(\d{2})(k?)(?![0-9])", lambda m: add("ip", m[1]))
+    take(rf"(?<![\w/.-]){side}\s*[x*]\s*{side}\s*[x*]\s*{side}\s*(mm|cm|m)?(?![\w/])", sizes)
     take(
-        r"(?<![a-z0-9])(?:ip\s*-?\s*|1p(?=\d\dk?(?!\s*a)))(\d{2})(k?)(?![0-9])",
-        lambda m: add("ip", m[1]),
+        rf"(?<![a-z])(dc|ac)?\s*{number}(?:\s*v)?(?:\s*[~-]\s*{number})?\s*v(dc|ac)?(?![a-z])",
+        voltage,
     )
-    take(rf"(?<![\w/.-]){side}\s*[x*]\s*{side}\s*[x*]\s*{side}\s*(mm|cm|m)?{other_unit}", sizes)
-    take(rf"(?<![\w/.-]){side}\s*[x*]\s*{side}\s*(?:(?<=mm)|(?=[mc]m))(mm|cm)?{other_unit}", sizes)
-    volts = measured("v(?:dc|ac)?").replace("(?<![0-9a-z.])", "(?<![0-9.])")
-    take(rf"(?<![a-z])(dc|ac)?\s*{volts}", voltage)
-    take(measured("hz"), measure)
-    take(measured("ma|a"), measure)
+    take(r"(\d+)\s*/\s*(\d+)\s*hz", lambda m: (add("frequency", m[1]), add("frequency", m[2])))
+    take(rf"{number}\s*hz", lambda m: add("frequency", m[1]))
+    take(
+        rf"(?<![\w.-]){number}(?:\s*a)?(?:\s*(?:~|-|to)\s*{number})?\s*(ma|a)(?![a-z0-9])", current
+    )
     if is_size:
         # Before the general inch rule, which would read NH2-1/2" as 1/2".
-        take(r"(?<=nh)(\d+\s*-\s*[1-9]\d*/[1-9]\d*|\d+)\s*\"", inch)
-    take(
-        rf"(?<![\w./])({fraction})\s*(?:\"|inch(?:es)?|인치|in(?![a-z]))(?!\s*(?:~|-|to)\s*\d)",
-        inch,
-    )
+        take(r"(?<=nh)(\d+\s*-\s*\d+/[1-9]\d*|\d+)\s*\"", inch)
+    take(rf"(?<![\w./])({fraction})\s*(?:\"|inch(?:es)?|인치|in(?![a-z]))", inch)
     if is_size:
-        take(r"(?<![\d.])(\d+\s*-\s*[1-9]\d*/[1-9]\d*|\d/[1-9]\d?)(?![\d/])", inch)
-    take(measured("nm|mm|cm|kg|kw|w|rpm|℃|°c"), measure)
+        take(r"(?<![\d.])(\d+\s*-\s*\d+/[1-9]\d*|\d/[1-9]\d?)(?![\d/])", inch)
+    take(rf"{number}\s*(nm|mm|cm|kg|w|kw|rpm|℃|°c)(?![a-z])", measure)
     take(r"(?<![\w.])(\d+)\s*(?:p|극)(?![a-z])", lambda m: add("number", m[1]))
 
     take(r"ansi\s*#?\s*(\d+)\s*(?:#|lbs?)?", lambda m: words.append("ansi" + m[1]))
@@ -601,11 +509,13 @@ def read_text(name: str, raw: str) -> tuple[list[TextNumber], list[str]]:
         lambda m: words.append(m[1] + m[2]),
     )
     text = re.sub(r"\bflg\b", "flange", text)
-    words.extend(_split_words(text))
+    text = re.sub(r"(?<=[a-z0-9ø])(?=[가-힣])|(?<=[가-힣])(?=[a-z0-9ø])", " ", text)
+    for word in re.split(r"[^0-9a-z가-힣一-龥.ø]+", text):
+        word = word.strip(".")
+        if word and word not in _STOP:
+            words.append(word)
 
-    if partial:  # The numbers left may be only a part of the value.
-        numbers = [n for n in numbers if n.position is not None]
     # A size written twice, as in 1-1/2"(40A), is one condition.
     kept = [n for i, n in enumerate(numbers) if n.position is not None or n not in numbers[:i]]
     kept.sort(key=lambda n: 9 if n.position is None else n.position)
-    return kept, words
+    return kept, list(dict.fromkeys(words))
