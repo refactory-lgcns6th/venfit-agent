@@ -16,7 +16,9 @@ from .rfq_mail import Input, Spec
 from .spec_values import (
     Numbers,
     Requested,
+    has_other_unit,
     is_risky,
+    is_same_range,
     normalize_text,
     read_request,
     read_text,
@@ -74,7 +76,8 @@ _NUMBERS = f"""MATCH (s:Spec {{specName: $specName}})-[:HAS_VALUE]->(v:SpecValue
 WHERE v.listingItemId IN $listingItemIds AND v.specType = '수치'
 OPTIONAL MATCH (v)-[:HAS_NUMBER]->(n:SpecNumber)
 WHERE n.role = '기본값' AND n.quantity = $quantity AND ($quantity <> ''
-  OR ($unitText <> '' AND replace(toLower(s.specName), ' ', '') CONTAINS $unitText)
+  OR ($unitText <> '' AND (replace(toLower(s.specName), ' ', '') CONTAINS $unitText
+    OR replace(toLower(v.rawValue), ' ', '') ENDS WITH $unitText))
   OR ($unitText = '' AND NOT s.specName CONTAINS '(' AND NOT s.specName CONTAINS '['))
 WITH v, n,
   CASE WHEN n.bound = 'max' AND {_LIMIT} THEN -1e300 ELSE n.minValue END AS low,
@@ -251,17 +254,29 @@ async def compare_spec(
 
     if spec_type == "범주":
         found = await judge(*text_query(requested, spec_name), item_ids)
-        return {item: [_guard(v, requested.text) for v in values] for item, values in found.items()}
+        return {item: [_guard(v, requested) for v in values] for item, values in found.items()}
     first = requested.numbers or requested.nominal
     found = await judge(*number_query(requested, first), item_ids)
+    if first and not first.quantity:
+        for item, values in found.items():
+            found[item] = [_check_unit(v, first.unit_text) for v in values]
     unknown = [i for i, values in found.items() if all(v.met is None for v in values)]
     if requested.nominal and requested.nominal != first and unknown:
         found |= await judge(*number_query(requested, requested.nominal), unknown)
     return found
 
 
-def _guard(value: SpecVerdict, asked: str) -> SpecVerdict:
+def _unknown(value: SpecVerdict) -> SpecVerdict:
+    return value.model_copy(update={"met": None})
+
+
+def _check_unit(value: SpecVerdict, unit_text: str) -> SpecVerdict:
+    """A unit that is not in the unit table is compared only with the same spelling."""
+    return _unknown(value) if has_other_unit(value.raw_value, unit_text) else value
+
+
+def _guard(value: SpecVerdict, requested: Requested) -> SpecVerdict:
     """A value such as "브레이크 없음" holds the word 브레이크, but does not mean it."""
-    if value.met is not None and is_risky(asked, value.raw_value):
-        return value.model_copy(update={"met": None})
-    return value
+    if requested.is_range and not is_same_range(requested.text, value.raw_value):
+        return _unknown(value)  # The text rules read only one end of a range.
+    return _unknown(value) if is_risky(requested.text, value.raw_value) else value

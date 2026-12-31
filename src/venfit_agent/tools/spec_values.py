@@ -229,6 +229,7 @@ class Requested:
     op: Op
     numbers: Numbers | None
     nominal: Numbers | None  # The same pipe size as a nominal diameter, tried second.
+    is_range: bool = False
 
 
 def find_unit(text: str) -> tuple[str, float, float] | None:
@@ -367,12 +368,29 @@ def read_request(spec: Spec) -> Requested:
     nominal = _read_nominal(spec.spec_name, text, numbers)
     if nominal and numbers and numbers.quantity == "current" and _is_pipe(spec.spec_name):
         numbers = None  # 100A in a pipe size is a diameter, not amperes.
-    return Requested(spec.spec_name, text, op, numbers, nominal)
+    return Requested(spec.spec_name, text, op, numbers, nominal, bool(_RANGE_TEXT.search(text)))
+
+
+_RANGE_TEXT = re.compile(r"\d[^\d,/~]*~\s*[-+]?\d")
+
+
+def is_same_range(asked: str, raw: str) -> bool:
+    first, second = (re.sub(r"\s+", "", _tidy(text)).replace("-", "~") for text in (asked, raw))
+    return first == second
+
+
+_NOT_A_UNIT = {"x", "to", "이상", "이하", "미만", "초과", "max", "min"}
+
+
+def has_other_unit(raw: str, unit_text: str) -> bool:
+    """True when a number of the product is written with a unit that was not asked for."""
+    written = re.findall(r"\d\s*([^\W\d_][^\s,;~()]*)", raw.lower())
+    return any(unit not in _NOT_A_UNIT | {unit_text} for unit in written)
 
 
 # Words that say nothing about the value itself.
 _STOP = {"타입", "type", "형식", "사양", "규격", "제품", "방식", "등급", "for", "of", "the", "and"}
-_STOP |= {"or", "in", "a", "to", "with", "x", "etc", "이상", "이하", "ip", "iec", "ec"}
+_STOP |= {"or", "in", "to", "with", "x", "etc", "이상", "이하", "ip", "iec", "ec"}
 _SIZE_NAME = re.compile(
     r"size|inlet|outlet|suction|discharge|thread|port|pipe|connection|\bin\b|\bout\b"
     r"|구경|나사|포트|접속|관경|크기|사이즈|치수|압력포트",
@@ -398,6 +416,12 @@ def is_risky(asked: str, raw: str) -> bool:
     return first != second and bool(_RISK.search(asked) or _RISK.search(raw))
 
 
+# 1,500 is one number, but 220,380 V may be two.
+_THOUSANDS = re.compile(
+    r"(?<![\d,.])(?:\d{1,2},\d{3}|\d{3},000|\d{1,3},\d{3},000)(?![\d,])",
+)
+
+
 def _tidy(text: str) -> str:
     # NFKC splits the inch mark into two primes, so unify inch marks first.
     text = re.sub("[″‶“”„‟＂]|′′|''|’’", '"', text)
@@ -405,11 +429,13 @@ def _tidy(text: str) -> str:
         text = text.replace(mark, fraction)
     text = unicodedata.normalize("NFKC", text).lower().replace("⁄", "/")
     text = text.replace("×", "x").replace("–", "-").replace("\u200e", "").replace("φ", "ø")
-    return re.sub(r"\s+", " ", text.replace("''", '"')).strip()
+    text = re.sub(r"\s+", " ", text.replace("''", '"')).strip()
+    return _THOUSANDS.sub(lambda m: m[0].replace(",", ""), text)
 
 
 def normalize_text(text: str) -> str:
-    return re.sub(r"[^0-9a-z가-힣一-龥ø./]", "", _tidy(text))
+    """Drop spaces and marks, but no letter: 100 μA is not 100 A."""
+    return re.sub(r"[^\w./%]|_", "", _tidy(text))
 
 
 @dataclass(frozen=True)
@@ -474,27 +500,30 @@ def read_text(name: str, raw: str) -> tuple[list[TextNumber], list[str]]:
         add(quantity, float(match[1]) * scale)
 
     number = r"(\d+(?:\.\d+)?)"
-    side = rf"[whdlø]?\s*{number}\s*(?:\([a-z]\)|[a-z](?![a-z]))?"
+    side = rf"[whdlø]?\s*{number}\s*(?:\([a-z]\)|[a-ln-z](?![a-z]))?"
+    # 10 W/m, 10 mm² and 10 kg·m are not 10 W, 10 mm and 10 kg.
+    whole = r"(?![a-z0-9]|[/·⋅*-][a-zμ])"
+    not_mm = r"(?!\s*(?:\"|'|inch|in(?![a-z])|인치|ft|feet|yd|[nμu]?m(?![a-z])))"
     fraction = r"\d+\s*[- ]\s*\d+/[1-9]\d*|\d+/[1-9]\d*|\d+(?:\.\d+)?"
 
     take(r"(?<![a-z0-9])[i1]p\s*-?\s*(\d{2})(k?)(?![0-9])", lambda m: add("ip", m[1]))
-    take(rf"(?<![\w/.-]){side}\s*[x*]\s*{side}\s*[x*]\s*{side}\s*(mm|cm|m)?(?![\w/])", sizes)
     take(
-        rf"(?<![a-z])(dc|ac)?\s*{number}(?:\s*v)?(?:\s*[~-]\s*{number})?\s*v(dc|ac)?(?![a-z])",
+        rf"(?<![\w/.-]){side}\s*[x*]\s*{side}\s*[x*]\s*{side}\s*(mm|cm|m)?(?![\w/]){not_mm}", sizes
+    )
+    take(
+        rf"(?<![a-z])(dc|ac)?\s*{number}(?:\s*v)?(?:\s*[~-]\s*{number})?\s*v(dc|ac)?{whole}",
         voltage,
     )
     take(r"(\d+)\s*/\s*(\d+)\s*hz", lambda m: (add("frequency", m[1]), add("frequency", m[2])))
     take(rf"{number}\s*hz", lambda m: add("frequency", m[1]))
-    take(
-        rf"(?<![\w.-]){number}(?:\s*a)?(?:\s*(?:~|-|to)\s*{number})?\s*(ma|a)(?![a-z0-9])", current
-    )
+    take(rf"(?<![\w.-]){number}(?:\s*a)?(?:\s*(?:~|-|to)\s*{number})?\s*(ma|a){whole}", current)
     if is_size:
         # Before the general inch rule, which would read NH2-1/2" as 1/2".
         take(r"(?<=nh)(\d+\s*-\s*\d+/[1-9]\d*|\d+)\s*\"", inch)
     take(rf"(?<![\w./])({fraction})\s*(?:\"|inch(?:es)?|인치|in(?![a-z]))", inch)
     if is_size:
         take(r"(?<![\d.])(\d+\s*-\s*\d+/[1-9]\d*|\d/[1-9]\d?)(?![\d/])", inch)
-    take(rf"{number}\s*(nm|mm|cm|kg|w|kw|rpm|℃|°c)(?![a-z])", measure)
+    take(rf"{number}\s*(nm|mm|cm|kg|w|kw|rpm|℃|°c){whole}", measure)
     take(r"(?<![\w.])(\d+)\s*(?:p|극)(?![a-z])", lambda m: add("number", m[1]))
 
     take(r"ansi\s*#?\s*(\d+)\s*(?:#|lbs?)?", lambda m: words.append("ansi" + m[1]))
@@ -510,7 +539,7 @@ def read_text(name: str, raw: str) -> tuple[list[TextNumber], list[str]]:
     )
     text = re.sub(r"\bflg\b", "flange", text)
     text = re.sub(r"(?<=[a-z0-9ø])(?=[가-힣])|(?<=[가-힣])(?=[a-z0-9ø])", " ", text)
-    for word in re.split(r"[^0-9a-z가-힣一-龥.ø]+", text):
+    for word in re.split(r"(?:[^\w.%]|_)+", text):
         word = word.strip(".")
         if word and word not in _STOP:
             words.append(word)

@@ -318,7 +318,6 @@ TEXT_CASES = [
     ("구성", "brake", "brake n/a", None),
     ("구성", "브레이크", "(브레이크)", True),
     ("전원", "DC24V", "DC24V 불가", None),
-    ("두께", "1~3mm", "2~4mm", False),
     ("정밀도", "±0.5mm", "±1mm", None),
     ("정밀도", "±0.5mm", "±0.5 mm", True),
     ("정밀도", "±0.5mm 이하", "±0.3mm", None),
@@ -352,26 +351,35 @@ TEXT_CASES = [
     ("접속 구경", '2"', "50A NPT", True),
     ("접속 구경", '3" NPT', "50A NPT", False),
     ("접속 구경", '2" NPT', "50A NPT", True),
+    ("출력", "10W", "10W/m", None),
+    ("무게", "10kg", "10kg/m", None),
+    ("종류", "A타입 DC24V", "B타입 DC24V", None),
+    ("크기", "10x20x30mm", "10x20x30 inch", None),
+    ("크기", "10x20x30mm", "10m x 20m x 30m", None),
+    ("두께", "1~3mm", "2mm", None),
+    ("두께", "1~3mm", "0.5~4mm", None),
+    ("두께", "1~3mm", "2~4mm", None),
+    ("두께", "1~3mm", "1-3 mm", True),
+    ("회전수", "1000rpm 이상", "1,500rpm", True),
+    ("무게", "500kg", "2,500kg", False),
+    ("형식", "A형", "B형", None),
+    ("형식", "A형", "A 형", True),
+    ("전류", "100μA", "100A", None),
+    ("용량", "10μF", "10F", None),
+    ("면적", "10mm", "10mm²", None),
 ]
 # Known limits of the rules checked in the experiment: the code decides, but a person would not agree.
 # Kept so that a change of behaviour is noticed. They are to be fixed with the evaluation data.
 KNOWN_LIMITS = [
+    ("전원", "AC 24V", "AC220V / DC24V", True),
     ("소비전력", "입력 10W 출력 5W", "입력 5W 출력 10W", True),
     ("구성", "4입력 2출력", "2입력 4출력", True),
     ("구성", "2단 3열", "3단 2열", True),
-    ("전원", "AC 24V", "AC220V / DC24V", True),
     ("저항", "100MΩ", "100mΩ", True),
     ("출력", "5MW", "5mW", True),
-    ("출력", "10W", "10W/m", True),
-    ("무게", "10kg", "10kg/m", True),
     ("구성", "브레이크", "브레이크 X", True),
     ("재질", "SUS 304", "SUS 304 L", True),
     ("출력", "4-20mA", "420mA", True),
-    ("종류", "A타입 DC24V", "B타입 DC24V", True),
-    ("크기", "10x20x30mm", "10x20x30 inch", True),
-    ("크기", "10x20x30mm", "10m x 20m x 30m", True),
-    ("두께", "1~3mm", "2mm", False),
-    ("두께", "1~3mm", "0.5~4mm", False),
     ("두께", "5mm", "5, 60 mm", False),
     ("두께", "4mm", "10mm, 5-3mm", False),
     ("전원", "AC 110V", "AC 110/220V", False),
@@ -424,8 +432,10 @@ def test_tolerance_unknown_unit_and_unlisted_pipe_size(graph):
     assert judge(accuracy, "정확도", [1, 2, 3]) == [False, True, True]
     # Known limit: only a request written with ± is compared with both sides.
     assert judge(Spec(specName="정확도", maxValue=0.5, unit="%"), "정확도", [1]) == [True]
-    # Without a unit on either side the numbers are compared as written.
-    assert judge(Spec(specName="유량", minValue=5), "유량", [4]) == [False]
+    # A unit that is not in the unit table is compared only with the same spelling.
+    assert judge(Spec(specName="유량", minValue=5), "유량", [4]) == [None]
+    assert judge(Spec(specName="유량", minValue=5, unit="GPM"), "유량", [4]) == [False]
+    assert judge(Spec(specName="유량", minValue=5, unit="CFH"), "유량", [4]) == [None]
     assert judge(Spec(specName="배관 구경", value="30인치"), "Bore", [5]) == [False]
     assert judge(Spec(specName="무게", minValue=8, unit="kg"), "무게", [6]) == [False]
 
@@ -460,7 +470,7 @@ def test_mixed_current_conditions_and_possible_pipe_sizes(graph):
     assert judge(Spec(specName="전원", value="AC 24V"), "전원", 1) is True  # Known limit.
     assert judge(Spec(specName="정확도", value="±0.5%"), "정확도", 2) is True
     assert judge(Spec(specName="사이즈", value="4인치"), "사이즈", 3) is False  # Known limit.
-    assert judge(Spec(specName="유량(최대)", minValue=5), "유량(최대)", 4) is False
+    assert judge(Spec(specName="유량(최대)", minValue=5), "유량(최대)", 4) is None
     assert judge(Spec(specName="크기", value="40x40 mm"), "크기", 5) is False
     assert judge(Spec(specName="크기", value="40x40 mm"), "크기", 7) is False
     assert judge(Spec(specName="정확도", maxValue=0.5, unit="%"), "정확도", 6) is True
@@ -481,6 +491,15 @@ def test_known_limits_of_voltage_kind_and_pipe_length(graph):
     pipe = Spec(specName="배관 구경", value="4인치")
     found = asyncio.run(compare_spec(tools, CALLER, pipe, "Bore", "수치", [3]))
     assert found[3][0].met is False  # 4 in may be the 100A pipe.
+
+
+def test_range_request_on_a_text_spec_needs_the_same_writing(graph):
+    tools, load = graph
+    raws = ["7mm", "10mm", "5~10 mm", "510mm"]
+    load({i: [("두께", text("두께", raw))] for i, raw in enumerate(raws, 1)})
+    asked = Spec(specName="두께", minValue=5, maxValue=10, unit="mm")
+    found = asyncio.run(compare_spec(tools, CALLER, asked, "두께", "범주", [1, 2, 3, 4]))
+    assert [found[i][0].met for i in (1, 2, 3, 4)] == [None, None, True, None]
 
 
 def test_graph_keeps_items_and_evidence_apart(graph):
