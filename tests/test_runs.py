@@ -292,7 +292,6 @@ EVALUATION = {
         }
     ]
 }
-NOT_EVALUATED = {"status": "FAILED", "reason": "EVALUATION_NOT_IMPLEMENTED"}
 
 
 @pytest.fixture
@@ -303,10 +302,10 @@ def recommend(tools, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("candidates", "report"),
-    [([], {"status": "DONE", "reason": None}), ([{"vendorId": 1}], NOT_EVALUATED)],
+    ("candidates", "reason"),
+    [([], "CANDIDATE_SEARCH_NOT_READY"), ([{"vendorId": 1}], "EVALUATION_NOT_IMPLEMENTED")],
 )
-def test_recommendation_reads_criteria_then_candidates(tools, recommend, candidates, report):
+def test_recommendation_reads_criteria_then_candidates(tools, recommend, candidates, reason):
     tools.compare = 200, {"data": {"candidates": candidates}}
     with TestClient(app) as client:
         assert post(client, recommend).status_code == 202
@@ -322,7 +321,7 @@ def test_recommendation_reads_criteria_then_candidates(tools, recommend, candida
     assert [(path, sent) for path, _, sent in tools.calls] == [
         (f"/purchase-request-lines/{line}/recommendation?evalRunId={ID}", None),
         ("/vendors/candidates", search),
-        (f"/runs/{recommend['taskRunId']}/finish", report),
+        (f"/runs/{recommend['taskRunId']}/finish", {"status": "FAILED", "reason": reason}),
     ]
     for _, headers, _ in tools.calls:
         assert (headers["X-Agent-Id"], headers["X-Stage"]) == ("recommendation", "RECOMMEND")

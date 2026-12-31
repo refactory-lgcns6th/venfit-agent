@@ -54,7 +54,7 @@ async def find_candidates(
 ) -> list[dict[str, object]]:
     specs = [c.value for c in criteria if c.meta_code == "product_spec"]
     # shortcut: only the local mock T-07 finds vendors by category; send terms with embeddings
-    # before calling the real one, or no match would be reported as no vendor.
+    # before calling the real one.
     payload = {
         "purchaseRequestLineId": caller["line_id"],
         "specs": {"category": [item_name], "specList": specs},
@@ -72,6 +72,9 @@ async def recommend(
     if not embedding_model:
         raise RecommendationFailed("EMBEDDING_MODEL_MISSING")
     criteria = await read_criteria(tools, caller, eval_run_id)
-    if await find_candidates(tools, caller, item_name, criteria, embedding_model):
-        # The backend closes a DONE run without saved vendors as "no vendor fits".
-        raise RecommendationFailed("EVALUATION_NOT_IMPLEMENTED")
+    found = await find_candidates(tools, caller, item_name, criteria, embedding_model)
+    # The backend closes a DONE run without saved vendors as "no vendor fits". Zero candidates
+    # may end as DONE once find_candidates sends embeddings; until then the search proves nothing.
+    raise RecommendationFailed(
+        "EVALUATION_NOT_IMPLEMENTED" if found else "CANDIDATE_SEARCH_NOT_READY"
+    )
