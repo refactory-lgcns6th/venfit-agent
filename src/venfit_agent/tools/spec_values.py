@@ -17,10 +17,12 @@ from .rfq_mail import Spec
 Op = Literal["같음", "이상", "이하"]
 
 # names, quantity, factor to the canonical unit, offset, allowed SI prefixes
+# Units of one quantity are converted and compared, so all of them must mean the same thing.
+# Left out on purpose: counts (3상 is not 3극), %FS, dBA, gauge pressure (barg), Arms, 도.
 _BASE = [
     ("m", "length", 1, 0, "nμmck"),
     ('in|inch|inches|"|인치', "length", 0.0254, 0, ""),
-    ("ft|'", "length", 0.3048, 0, ""),
+    ("ft", "length", 0.3048, 0, ""),
     ("mils", "length", 2.54e-5, 0, ""),
     ("g", "mass", 1e-3, 0, "mk"),
     ("KG|Kg", "mass", 1, 0, ""),
@@ -30,10 +32,11 @@ _BASE = [
     ("min|분", "time", 60, 0, ""),
     ("h|hr|hrs|hours|시간", "time", 3600, 0, ""),
     ("V|Vdc|Vac|VDC|VAC|V DC|V AC|DC-V|볼트", "voltage", 1, 0, "μmk"),
-    ("A|Arms", "current", 1, 0, "pnμmk"),
+    ("A", "current", 1, 0, "pnμmk"),
     ("W|와트", "power", 1, 0, "μmkM"),
     ("kw|KW", "power", 1000, 0, ""),
-    ("hp|마력", "horsepower", 1, 0, ""),
+    ("hp", "horsepower", 1, 0, ""),
+    ("마력", "마력", 1, 0, ""),  # hp or PS, so only 마력 is compared with 마력.
     ("VA", "apparent_power", 1, 0, "kM"),
     ("Hz|hz", "frequency", 1, 0, "kMG"),
     ("Ω|ohm|ohms|Ohm|옴", "resistance", 1, 0, "mkMG"),
@@ -43,19 +46,19 @@ _BASE = [
     ("Wh", "energy", 3600, 0, "k"),
     ("Ah", "charge", 3600, 0, "m"),
     ("T", "flux_density", 1, 0, "m"),
-    ("dB|db|dBA|dB(A)", "level", 1, 0, ""),
+    ("dB|db", "level", 1, 0, ""),
     ("°C|degC", "temperature", 1, 0, ""),
     ("°F", "temperature", 5 / 9, -160 / 9, ""),
-    ("°|deg|도", "angle", 1, 0, ""),
-    ("%|퍼센트|%FS|%F.S.|% FS", "ratio", 1, 0, ""),
+    ("°|deg", "angle", 1, 0, ""),
+    ("%|퍼센트", "ratio", 1, 0, ""),
     ("ppm", "ratio", 1e-4, 0, ""),
     ("N", "force", 1, 0, "mkM"),
     ("kgf", "force", 9.80665, 0, ""),
     ("lbf", "force", 4.4482216152605, 0, ""),
     ("Pa", "pressure", 1, 0, "mhkMG"),
     ("Mpa|MPA|N/mm2", "pressure", 1e6, 0, ""),
-    ("bar|bars|barg", "pressure", 1e5, 0, "m"),
-    ("psi|psig|PSI", "pressure", 6894.757293168361, 0, ""),
+    ("bar|bars", "pressure", 1e5, 0, "m"),
+    ("psi|PSI", "pressure", 6894.757293168361, 0, ""),
     ("kgf/cm2|kg/cm2", "pressure", 98066.5, 0, ""),
     ("atm", "pressure", 101325, 0, ""),
     ("mmHg", "pressure", 133.322387415, 0, ""),
@@ -69,8 +72,8 @@ _BASE = [
     ("ft·lbf|ft-lb|ft-lbs|lbf·ft|lb-ft", "torque", 1.3558179483314, 0, ""),
     ("kgf·m²|kgf.m²", "gd2", 1, 0, ""),
     ("in-lb|in-lbs|in·lbf|lbf·in", "torque", 0.1129848290276167, 0, ""),
-    ("rpm|RPM|r/min|min-1|rev/min|1/min|r.p.m|r.p.m.", "rotation", 1, 0, ""),
-    ("r/s|rps", "rotation", 60, 0, ""),
+    ("rpm|RPM|r/min|min-1|rev/min|r.p.m|r.p.m.", "rotation", 1, 0, ""),
+    ("rps", "rotation", 60, 0, ""),
     ("°/s|deg/s", "rotation", 1 / 6, 0, ""),
     ("L|l|리터", "volume", 1e-3, 0, "mμ"),
     ("cc|cm3", "volume", 1e-6, 0, ""),
@@ -103,17 +106,16 @@ _BASE = [
     ("Bps|B/s", "data_rate", 8, 0, "kMG"),
     ("Kbps|Kb/s", "data_rate", 1e3, 0, ""),
     ("KBps|KB/s", "data_rate", 8e3, 0, ""),
-    ("pcs|pcs.|pc|ea|개|매|본|core|심|pole|poles|극|phase|상|pin|pins|핀", "number", 1, 0, ""),
-    ("개수|채널|channel|channels|ch|회|rows|cores|teeth|steps|bands|way", "number", 1, 0, ""),
     ("V/μs|V/us", "slew", 1e6, 0, ""),
     ("V/ms", "slew", 1e3, 0, ""),
     ("V/s", "slew", 1, 0, ""),
     ("bit|bits|비트|b", "data", 1, 0, ""),
-    ("kbit|Kbit|kb|Kb", "data", 1024, 0, ""),
-    ("Mbit|Mb", "data", 1024**2, 0, ""),
     ("byte|bytes|바이트", "data", 8, 0, ""),
-    ("KB|kB", "data", 8 * 1024, 0, ""),
-    ("MB", "data", 8 * 1024**2, 0, ""),
+    # A kilo may be 1000 or 1024 here, so each unit is only compared with itself.
+    ("kbit|Kbit|kb|Kb", "kilobit", 1, 0, ""),
+    ("Mbit|Mb", "megabit", 1, 0, ""),
+    ("KB|kB", "kilobyte", 1, 0, ""),
+    ("MB", "megabyte", 1, 0, ""),
     ("g/m2", "areal_density", 1e-3, 0, ""),
     ("kg/m", "linear_density", 1, 0, ""),
     ("g/m", "linear_density", 1e-3, 0, ""),
@@ -159,7 +161,7 @@ _FRACTION = r"\d+/[1-9]\d*"
 # 1,500 is one number, but 220,380 V may be two.
 _THOUSANDS = r"\d{1,2},\d{3}(?:\.\d+)?|\d{1,3},\d{3},000|\d{3},000"
 _NUMBER = rf"{_THOUSANDS}|\d+(?:\s+|\s*-\s*){_FRACTION}|{_FRACTION}|\d+(?:\.\d+)?|\.\d+"
-_SINGLE = re.compile(rf"([-+±]?)\s*({_NUMBER})\s*(\D.*)?")
+_SINGLE = re.compile(rf"([-+]?|±\s*)({_NUMBER})\s*(\D.*)?")
 _RANGE = re.compile(
     rf"([-+]?(?:{_NUMBER}))\s*(\D*?)\s*(?:~|–|\.{{2,3}}|to)\s*([-+]?(?:{_NUMBER}))\s*(\D.*)?"
 )
@@ -188,8 +190,12 @@ class Numbers:
 class Requested:
     text: str  # Empty when the value and the unit field name different units.
     op: Op
+    kinds: set[str]  # AC or DC, from the value or else from the spec name.
     numbers: Numbers | None
     nominal: Numbers | None  # 65A may be amperes or a pipe size, so it is tried second.
+
+
+_LISTED = {"voltage", "current", "frequency", "power"}
 
 
 def find_unit(text: str) -> tuple[str, float, float] | None:
@@ -210,7 +216,7 @@ def _signed(text: str) -> float:
 
 
 def _read_numbers(text: str) -> Numbers | None:
-    text = re.sub(r"^(?:(?:AC/DC|AC|DC)(?=\s*[\d±+-])|[ØøΦφ])\s*", "", text.strip(), flags=re.I)
+    text = re.sub(r"^(?:(?:AC/DC|AC|DC)(?=\s*[\d±+])|[ØøΦφ])\s*", "", text.strip(), flags=re.I)
     if match := _SIZES.fullmatch(text):
         parts = [(v, v) for v in map(_number, re.split(r"\s*[xX×*]\s*", match[1]))]
         written, unit = match[1], match[2]
@@ -225,8 +231,8 @@ def _read_numbers(text: str) -> Numbers | None:
         parts = [(low, high)]
     elif match := _SINGLE.fullmatch(text):
         written, value, unit = match[2], _number(match[2]), match[3]
-        low = -value if match[1] in ("-", "±") else value
-        parts = [(low, value if match[1] == "±" else low)]
+        low = -value if match[1][:1] in ("-", "±") else value
+        parts = [(low, value if match[1][:1] == "±" else low)]
     else:
         return None
     known = find_unit(unit or "")
@@ -237,6 +243,8 @@ def _read_numbers(text: str) -> Numbers | None:
     if not known:
         return None
     quantity, factor, offset = known
+    if quantity in _LISTED and re.search(r",(?!000)", written):
+        return None  # 24,220 V may be 24 V and 220 V.
     if "±" in text:
         offset = 0  # ±5 °F is a difference, not a temperature.
     if len(parts) > 1 and quantity != "length":
@@ -277,23 +285,34 @@ def read_request(spec: Spec) -> Requested:
             own, given = find_unit(written[1]), find_unit(unit)
             if own and given:
                 conflict = own != given
+                if _kinds(unit) and not _kinds(text):
+                    text = text[: written.start(1)] + unit  # 24V with VDC is 24 VDC.
             else:
                 conflict = bool(unit) and "".join(written[1].split()) != "".join(unit.split())
         else:
-            text += unit
+            text = f"{text} {unit}".strip()
+        if _kinds(unit) and _kinds(text) != _kinds(unit):
+            conflict = True
+    kinds = _kinds(text) or _kinds(spec.spec_name)
     if conflict:
-        return Requested("", op, None, None)
+        return Requested("", op, kinds, None, None)
     if op != "같음" and _RANGE.fullmatch(text):
-        return Requested(text, op, None, None)  # "10~20 mm 이상" does not say which end counts.
+        return Requested(
+            text, op, kinds, None, None
+        )  # "10~20 mm 이상" does not say which end counts.
     if op != "이하" and "±" in text:
-        return Requested(text, op, None, None)  # An error of ±10 V, or a setting range?
-    return Requested(text, op, _read_numbers(text), _read_nominal(text))
+        return Requested(text, op, kinds, None, None)  # An error of ±10 V, or a setting range?
+    return Requested(text, op, kinds, _read_numbers(text), _read_nominal(text))
 
 
 def _writing(text: str) -> str:
     # 1 1/2 is not 11/2, and 100 MΩ is not 100 mΩ.
     text = re.sub(r"(?<!\d)\s+|\s+(?!\d)", "", re.sub(r"\s+", " ", text.strip()))
-    return re.sub(r"(\d[^\W\d_]+)|[^\W\d_]+", lambda m: m[1] or m[0].lower(), text)
+    return re.sub(
+        r"(\d[^\W\d_]+)|[^\W\d_]+",
+        lambda m: m[0] if m[1] or find_unit(m[0]) else m[0].lower(),
+        text,
+    )
 
 
 def same_writing(asked: str, raw: str) -> bool:
@@ -301,22 +320,27 @@ def same_writing(asked: str, raw: str) -> bool:
     return bool(asked.strip()) and _writing(asked) == _writing(raw)
 
 
-_KIND = re.compile(r"(?<![a-z])(?:[mkμ]?[va]\s?)?(ac|dc)(?![a-z])|(교류|직류)", re.I)
+_KIND = re.compile(r"(?<![a-z])(?:[mkμ]?[va]\s?)?(a\.?c|d\.?c)(?![a-z])|(교류|직류)", re.I)
 _BOTH_SIDES = re.compile(r"±|\+\s*/?\s*-")
 _INCH = re.compile(r'["″”]|인치|(?<![a-z])in(?:ch(?:es)?)?(?![a-z])', re.I)
 
 
 def _kinds(text: str) -> set[str]:
     korean = {"교류": "ac", "직류": "dc"}
-    return {korean.get(kind, kind.lower()) for pair in _KIND.findall(text) for kind in pair if kind}
+    return {
+        korean.get(kind, kind.lower().replace(".", ""))
+        for pair in _KIND.findall(text)
+        for kind in pair
+        if kind
+    }
 
 
-def is_doubtful(requested: Requested, raw: str, met: bool) -> bool:
+def is_doubtful(requested: Requested, spec_name: str, raw: str, met: bool) -> bool:
     """True when the numbers agree or differ, but the writing says they may not be comparable."""
     asked = requested.text
     # shortcut: DC24V and a bare 24V still match, compare kinds once the catalog keeps them.
-    kinds, raw_kinds = _kinds(asked), _kinds(raw)
-    if met and kinds and raw_kinds and kinds != raw_kinds:
+    raw_kinds = _kinds(raw) or _kinds(spec_name)
+    if met and requested.kinds and raw_kinds and requested.kinds != raw_kinds:
         return True
     # 4 inch and 100 mm may be the same pipe.
     if not met and bool(_INCH.search(asked)) != bool(_INCH.search(raw)):
@@ -324,4 +348,4 @@ def is_doubtful(requested: Requested, raw: str, met: bool) -> bool:
     # 0.5 % at most and ±1 %: is ±1 % an error of 1 or 2?
     if bool(_BOTH_SIDES.search(asked)) == bool(_BOTH_SIDES.search(raw)):
         return False
-    return requested.op != "같음" or bool(_BOTH_SIDES.match(raw.strip()))
+    return requested.op != "같음" or bool(re.match(rf"\D*?(?:{_BOTH_SIDES.pattern})", raw))

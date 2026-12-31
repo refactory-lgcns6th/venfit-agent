@@ -62,7 +62,7 @@ def _at_least(a: str, b: str) -> str:
 
 
 # A temperature or pressure limit ("max. 220 °C") is a usable range, not a single value.
-_LIMIT = "n.quantity IN ['temperature', 'pressure']"
+_LIMIT = "n.minValue = n.maxValue AND n.quantity IN ['temperature', 'pressure']"
 _NUMBERS = f"""MATCH (s:Spec {{specName: $specName}})-[:HAS_VALUE]->(v:SpecValue)
 WHERE v.listingItemId IN $listingItemIds AND v.specType = '수치'
 OPTIONAL MATCH (v)-[:HAS_NUMBER]->(n:SpecNumber)
@@ -84,7 +84,7 @@ def _one_number(condition: str, agreed: str = "found[0]") -> str:
         _NUMBERS
         + f"WITH v, collect(CASE WHEN n IS NULL THEN null ELSE {condition} END) AS found,"
         + f""" count(n) AS numbers
-WITH v, CASE WHEN size(found) = 0 THEN null
+WITH v, CASE WHEN size(found) = 0 OR (v.layout = '치수' AND size(found) > 1) THEN null
   WHEN v.layout = '선택지' AND any(x IN found WHERE x) THEN true
   WHEN all(x IN found WHERE x = found[0]) THEN {agreed} ELSE null END AS met"""
         + _VALUES
@@ -92,20 +92,40 @@ WITH v, CASE WHEN size(found) = 0 THEN null
 
 
 def _sizes(condition: str) -> str:
+    """condition compares one side x of the product with one requested side."""
+    in_order = condition.format(x="sides[i]", asked="$lows[i]")
+    # 50x40 does not say which side is the width, so another order that fits stays unknown.
+    any_order = (
+        f"all(asked IN $lows WHERE size([x IN sides WHERE {condition.format(x='x', asked='asked')}])"
+        f" >= size([x IN $lows WHERE {condition.format(x='x', asked='asked')}]))"
+    )
     return (
         _NUMBERS
-        + f"""WITH v, collect(low) AS lows, collect(high) AS highs
-WITH v, CASE WHEN size(lows) = 0 OR (size(lows) > 1 AND v.layout <> '치수') THEN null
-  WHEN size(lows) <> size($lows) THEN false
-  ELSE all(i IN range(0, size(lows) - 1) WHERE {condition}) END AS met"""
+        + f"""WITH v, collect(low) AS sides
+WITH v, CASE WHEN v.layout <> '치수' OR size(sides) <> size($lows) THEN null
+  WHEN all(i IN range(0, size(sides) - 1) WHERE {in_order}) THEN true
+  WHEN {any_order} THEN null ELSE false END AS met"""
         + _VALUES
     )
 
 
+# A product range (4~20) or limit (45 or less) that only partly fits is unknown. The exception is a
+# maximum temperature or pressure: 8 bar or more is met by "max. 8 bar".
 ONE_NUMBER = {
-    "이상": _one_number(_at_least("high", "$low")),
-    "이하": _one_number(_at_least("$low", "low")),
-    "같음": _one_number(f"({_at_least('$low', 'low')} AND {_at_least('high', '$low')})"),
+    "이상": _one_number(
+        f"CASE WHEN {_at_least('low', '$low')} THEN true WHEN {_at_least('high', '$low')} "
+        "THEN (CASE WHEN n.bound = 'max' THEN true ELSE null END) "
+        "WHEN n.bound = 'min' THEN null ELSE false END"
+    ),
+    "이하": _one_number(
+        f"CASE WHEN {_at_least('$low', 'high')} THEN true "
+        f"WHEN {_at_least('$low', 'low')} THEN null ELSE false END"
+    ),
+    "같음": _one_number(
+        f"CASE WHEN {_at_least('$low', 'low')} AND {_at_least('high', '$low')} THEN true "
+        "WHEN n.bound = 'max' AND $low < low OR n.bound = 'min' AND $low > high THEN null "
+        "ELSE false END"
+    ),
 }
 # The product must cover the whole requested range; a single value cannot tell.
 RANGE = _one_number(
@@ -116,9 +136,9 @@ RANGE = _one_number(
 )
 WITHIN = _one_number(f"({_at_least('$high', 'high')} AND {_at_least('low', '$low')})")
 SIZES = {
-    "이상": _sizes(_at_least("highs[i]", "$lows[i]")),
-    "이하": _sizes(_at_least("$lows[i]", "lows[i]")),
-    "같음": _sizes(f"({_at_least('$lows[i]', 'lows[i]')} AND {_at_least('highs[i]', '$lows[i]')})"),
+    "이상": _sizes(_at_least("{x}", "{asked}")),
+    "이하": _sizes(_at_least("{asked}", "{x}")),
+    "같음": _sizes(f"({_at_least('{asked}', '{x}')} AND {_at_least('{x}', '{asked}')})"),
 }
 
 
@@ -203,11 +223,13 @@ async def compare_spec(
     unknown = [i for i, values in found.items() if all(v.met is None for v in values)]
     if requested.nominal and requested.nominal != first and unknown:
         found |= await judge(*number_query(requested, requested.nominal), unknown)
-    return {item: [_check_number(v, requested) for v in vs] for item, vs in found.items()}
+    return {
+        item: [_check_number(v, requested, spec_name) for v in vs] for item, vs in found.items()
+    }
 
 
-def _check_number(value: SpecVerdict, requested: Requested) -> SpecVerdict:
-    if value.met is None or not is_doubtful(requested, value.raw_value, value.met):
+def _check_number(value: SpecVerdict, requested: Requested, name: str) -> SpecVerdict:
+    if value.met is None or not is_doubtful(requested, name, value.raw_value, value.met):
         return value
     return value.model_copy(update={"met": None})
 

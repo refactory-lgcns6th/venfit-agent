@@ -27,8 +27,10 @@ def request(name, value=None, unit=None, **rest):
         ({"value": "40x40x50", "unit": "mm"}, "같음", "length", [(0.04,) * 2] * 2 + [(0.05,) * 2]),
         ({"value": "300MHz~2GHz"}, "같음", "frequency", [(3e8, 2e9)]),
         ({"value": "AC/DC 12~48V"}, "같음", "voltage", [(12, 48)]),
-        ({"value": "2채널", "unit": None}, "같음", "number", [(2, 2)]),
-        ({"minValue": 4, "unit": "KB"}, "이상", "data", [(32768, 32768)]),
+        ({"minValue": 4, "unit": "KB"}, "이상", "kilobyte", [(4, 4)]),
+        ({"value": "3마력"}, "같음", "마력", [(3, 3)]),
+        ({"value": "3,000V"}, "같음", "voltage", [(3000, 3000)]),
+        ({"value": 1, "unit": "3/4in"}, "같음", "length", [(0.04445, 0.04445)]),
         ({"maxValue": 3, "unit": "kgf·m²"}, "이하", "gd2", [(3, 3)]),
         ({"value": 10, "unit": "kgf/cm2"}, "같음", "pressure", [(980665, 980665)]),
         ({"value": "5m", "unit": "m"}, "같음", "length", [(5, 5)]),
@@ -56,10 +58,22 @@ def test_reads_numbers_in_canonical_units(spec, op, quantity, spans):
     ["SUS304", "1/2", "4~20mA/V~3", "50~10mm", "1/0 inch", "Ø50×6T", "10kHz, 2MHz", "3상 220V"]
     + ["220,380V", "110,220,380V", "220,380V 이하", "220,380~440V"]
     + ["16 GB", "5 GPM", "10 미만", "10 max", "4mA~20V", "10~20mm 이하"]
-    + ["10", "40x40", "±0.5%", "±0.5% 이상", "5 KN"],
+    + ["10", "40x40", "±0.5%", "±0.5% 이상", "5 KN"]
+    + ["DC-24V", "AC-220V", "DC-24V 이상", "- 24V", "24,220V", "50,110 Hz", "1,500W"]
+    + ["3상", "2채널", "4극", "5 ea", "0.5%FS", "60dB(A)", "20도", "5 barg", "5Arms", "5 r/s"],
 )
 def test_unreadable_value_has_no_numbers(value):
     assert request("항목", value).numbers is None
+
+
+def test_electric_kind_of_the_unit_field_is_kept():
+    assert request("전압", "24V", "VDC").text == "24VDC"
+    assert request("전압", "24V", "VDC").numbers.quantity == "voltage"
+    assert request("전압", "24V", "VDC").kinds == {"dc"}
+    assert request("전압", "24VDC", "VAC").numbers is None
+    assert request("전압", "DC24", "VAC").numbers is None
+    assert request("DC 전압", "24V").kinds == {"dc"}
+    assert request("AC/DC 전원", "DC24V").kinds == {"dc"}
 
 
 def test_conflicting_units_and_other_fractions_are_unreadable():
@@ -118,6 +132,8 @@ def test_only_a_written_pipe_size_is_a_nominal_diameter(value, size):
         ("24V", "24 VAC", True, False),
         ("DC24V", "AC220V", False, False),
         ("DC24V", "24V, accuracy 1%", True, False),
+        ("DC24V", "24 V A.C.", True, True),
+        ("DC24V", "24 V D.C.", True, False),
         ("4인치", "100 mm", False, True),
         ("100mm", '4"', False, True),
         ("4인치", "3 inch", False, False),
@@ -132,7 +148,13 @@ def test_only_a_written_pipe_size_is_a_nominal_diameter(value, size):
     ],
 )
 def test_numbers_that_may_not_be_comparable(value, raw, met, doubtful):
-    assert is_doubtful(request("규격", value), raw, met) is doubtful
+    assert is_doubtful(request("규격", value), "규격", raw, met) is doubtful
+
+
+def test_electric_kind_may_be_in_the_product_spec_name():
+    asked = request("전압", "DC24V")
+    assert is_doubtful(asked, "AC 전압", "24V", True)
+    assert not is_doubtful(asked, "AC/DC 전원", "24VDC", True)
 
 
 @pytest.mark.parametrize(
@@ -147,6 +169,7 @@ def test_numbers_that_may_not_be_comparable(value, raw, met, doubtful):
         ("4-20mA", "420mA", False),
         ("10'", '10"', False),
         ("100MΩ", "100 mΩ", False),
+        ("100[MΩ]", "100[mΩ]", False),
         ("16MB", "16Mb", False),
         ("-10℃", "10℃", False),
         ("10⁶Ω", "106Ω", False),
