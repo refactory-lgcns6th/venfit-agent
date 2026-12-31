@@ -451,7 +451,7 @@ def recommend(tools, monkeypatch):
     return body(task="VENDOR_RECOMMEND", input=INPUTS["VENDOR_RECOMMEND"])
 
 
-LISTED = {"vendorId": ID, "matchedItems": [{"itemId": ID, "rawName": "볼 밸브 50A"}]}
+LISTED = {"vendorId": 1, "matchedItems": [{"itemId": 1014, "rawName": "볼 밸브 50A"}]}
 
 
 @pytest.mark.parametrize(

@@ -31,12 +31,12 @@ class SearchFailed(Exception):
 
 
 class Item(Input):
-    item_id: Text
+    item_id: int  # listing_item_id, which the spec comparison also reads as a number
     raw_name: Text
 
 
 class Candidate(Input):
-    vendor_id: Text
+    vendor_id: int
     matched_items: list[Item]
 
 
@@ -145,7 +145,7 @@ async def find_items(
     item: str,
     specs: list[object],
     embedding_model: str,
-) -> tuple[list[Candidate], dict[str, list[str]]]:
+) -> tuple[list[Candidate], dict[int, list[int]]]:
     """Everything T-07 found, and the item IDs of the same item for each vendor that has any."""
     terms = await search.terms(scope, item)
     try:
@@ -166,7 +166,7 @@ async def find_items(
     # Only listing names go to the model. The same name is asked about once.
     names = list(dict.fromkeys(flat(i.raw_name) for v in found for i in v.matched_items))
     same = await search.same_item(scope, item, names)
-    chosen: dict[str, list[str]] = {}
+    chosen: dict[int, list[int]] = {}
     for vendor in found:
         for listing in vendor.matched_items:
             if flat(listing.raw_name) in same:
