@@ -272,6 +272,27 @@ def test_unseen_sessions_also_make_a_picked_request_doubtful(run):
     assert result.reason == "SESSION_LIST"
 
 
+@pytest.mark.parametrize(
+    ("text", "missed"),
+    [
+        ("저번에 장갑 얘기한 건 어떻게 됐어?", {"item_name": "장갑"}),
+        ("지난주에 얘기한 건 어떻게 됐어?", {"from_date": "2026-12-21", "to_date": "2026-12-27"}),
+    ],
+)
+def test_request_found_after_dropping_the_condition_is_asked_back(run, text, missed):
+    """지난 대화를 못 찾은 뒤 조건을 빼고 찾은 건은 요청자가 말한 건이 아니다."""
+
+    def backend(request):
+        dropped = not {"itemName", "from"} & set(request.url.params)
+        return reply_with([NUT] if dropped else [])(request)
+
+    calls = [("T-23", missed), ("T-23", {}), ("T-05", BY_NUMBER)]
+    [result], _, _ = run(calls, backend, text)
+    assert result.reason == "SESSION_LIST"
+    assert "찾지 못했습니다." in result.answer and "PR-0003" in result.answer
+    assert "업체 추천" not in result.answer
+
+
 def test_missing_request_and_found_session_are_both_told(run):
     calls = [("T-05", {"item_name": "볼트"}), ("T-23", {"item_name": "볼트"})]
     found = [session(26, "BEFORE_REGISTRATION", items=["볼트"])]
