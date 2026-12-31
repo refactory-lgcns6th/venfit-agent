@@ -57,8 +57,8 @@ RETURN listingItemId, collect({{specName: s.specName, specType: specType,
 
 
 def _at_least(a: str, b: str) -> str:
-    """a >= b, treating a difference within 0.1% as equal."""
-    return f"({a} >= {b} - 0.001 * abs({b}))"
+    """a >= b, allowing only for unit conversion error."""
+    return f"({a} >= {b} - 0.000001 * abs({b}))"
 
 
 # A temperature or pressure limit ("max. 220 °C") is a usable range, not a single value.
@@ -78,15 +78,17 @@ RETURN v.listingItemId AS listingItemId, collect({{productSpecId: v.productSpecI
   evidenceId: v.evidenceId, rawValue: v.rawValue, status: v.status, met: met}}) AS values LIMIT {ROWS}"""
 
 
-def _one_number(condition: str, agreed: str = "found[0]") -> str:
-    # Options (220/380 V) need one match. Other values with several numbers must agree.
+def _one_number(condition: str) -> str:
+    # Options (220/380 V) need one match. Other values with several numbers must agree. collect()
+    # drops the unknown ones, so they are counted.
     return (
         _NUMBERS
         + f"WITH v, collect(CASE WHEN n IS NULL THEN null ELSE {condition} END) AS found,"
-        + f""" count(n) AS numbers
+        + """ count(n) AS numbers
 WITH v, CASE WHEN size(found) = 0 OR (v.layout = '치수' AND size(found) > 1) THEN null
   WHEN v.layout = '선택지' AND any(x IN found WHERE x) THEN true
-  WHEN all(x IN found WHERE x = found[0]) THEN {agreed} ELSE null END AS met"""
+  WHEN size(found) < numbers THEN null
+  WHEN all(x IN found WHERE x = found[0]) THEN found[0] ELSE null END AS met"""
         + _VALUES
     )
 
@@ -101,16 +103,18 @@ def _sizes(condition: str) -> str:
     )
     return (
         _NUMBERS
-        + f"""WITH v, collect(low) AS sides
-WITH v, CASE WHEN v.layout <> '치수' OR size(sides) <> size($lows) THEN null
+        + f"""WITH v, collect(low) AS sides,
+  any(n IN collect(n) WHERE n.bound <> '' OR n.minValue <> n.maxValue) AS vague
+WITH v, CASE WHEN vague OR v.layout <> '치수' OR size(sides) <> size($lows) THEN null
   WHEN all(i IN range(0, size(sides) - 1) WHERE {in_order}) THEN true
   WHEN {any_order} THEN null ELSE false END AS met"""
         + _VALUES
     )
 
 
-# A product range (4~20) or limit (45 or less) that only partly fits is unknown. The exception is a
-# maximum temperature or pressure: 8 bar or more is met by "max. 8 bar".
+# A product range (4~20) or limit (45 or less) that only partly fits is unknown.
+# shortcut: a maximum counts as what the product can do, so "200 kg or more" is met by "max. 220 kg"
+# and "5 ms or more" by "10 ms or less". Tell the two apart once the catalog marks the direction.
 ONE_NUMBER = {
     "이상": _one_number(
         f"CASE WHEN {_at_least('low', '$low')} THEN true WHEN {_at_least('high', '$low')} "
@@ -118,7 +122,8 @@ ONE_NUMBER = {
         "WHEN n.bound = 'min' THEN null ELSE false END"
     ),
     "이하": _one_number(
-        f"CASE WHEN {_at_least('$low', 'high')} THEN true "
+        f"CASE WHEN {_at_least('$low', 'high')} "
+        "THEN (CASE WHEN n.bound = 'min' THEN null ELSE true END) "
         f"WHEN {_at_least('$low', 'low')} THEN null ELSE false END"
     ),
     "같음": _one_number(
@@ -127,12 +132,13 @@ ONE_NUMBER = {
         "ELSE false END"
     ),
 }
-# The product must cover the whole requested range; a single value cannot tell.
+# The product must cover the whole requested range. A single value cannot tell, nor can a limit
+# whose other end is not written.
 RANGE = _one_number(
-    f"CASE WHEN low = high THEN null "
-    f"ELSE ({_at_least('$low', 'low')} AND {_at_least('high', '$high')}) END",
-    # Several ranges (0.1~1, 1~10) may cover the request together.
-    "CASE WHEN found[0] OR numbers = 1 THEN found[0] ELSE null END",
+    f"CASE WHEN low = high THEN null WHEN NOT {_at_least('high', '$low')} "
+    f"OR NOT {_at_least('$high', 'low')} THEN false "
+    f"WHEN {_at_least('$low', 'low')} AND {_at_least('high', '$high')} "
+    "AND n.minValue = low AND n.maxValue = high THEN true ELSE null END"
 )
 WITHIN = _one_number(f"({_at_least('$high', 'high')} AND {_at_least('low', '$low')})")
 SIZES = {

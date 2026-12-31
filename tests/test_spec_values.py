@@ -37,6 +37,7 @@ def request(name, value=None, unit=None, **rest):
         ({"value": "10 이상", "unit": "mm"}, "이상", "length", [(0.01, 0.01)]),
         ({"value": 212, "unit": "°F"}, "같음", "temperature", [(100, 100)]),
         ({"value": "-10℃~50°F"}, "같음", "temperature", [(-10, 10)]),
+        ({"value": 32, "unit": "°F"}, "같음", "temperature", [(0, 0)]),
         ({"value": "±9°F 이하"}, "이하", "temperature", [(-5, 5)]),
         ({"value": "100,000 rpm"}, "같음", "rotation", [(100000, 100000)]),
         ({"minValue": 2, "unit": "MB/s"}, "이상", "data_rate", [(16e6, 16e6)]),
@@ -60,7 +61,19 @@ def test_reads_numbers_in_canonical_units(spec, op, quantity, spans):
     + ["16 GB", "5 GPM", "10 미만", "10 max", "4mA~20V", "10~20mm 이하"]
     + ["10", "40x40", "±0.5%", "±0.5% 이상", "5 KN"]
     + ["DC-24V", "AC-220V", "DC-24V 이상", "- 24V", "24,220V", "50,110 Hz", "1,500W"]
-    + ["3상", "2채널", "4극", "5 ea", "0.5%FS", "60dB(A)", "20도", "5 barg", "5Arms", "5 r/s"],
+    + [
+        "3상",
+        "2채널",
+        "4극",
+        "5 ea",
+        "0.5%FS",
+        "60dB(A)",
+        "20도",
+        "5 barg",
+        "5Arms",
+        "5 r/s",
+        "6t",
+    ],
 )
 def test_unreadable_value_has_no_numbers(value):
     assert request("항목", value).numbers is None
@@ -170,6 +183,8 @@ def test_electric_kind_may_be_in_the_product_spec_name():
         ("10'", '10"', False),
         ("100MΩ", "100 mΩ", False),
         ("100[MΩ]", "100[mΩ]", False),
+        ("16 [GB]", "16 [Gb]", False),
+        ("메모리(GB) 16", "메모리(Gb) 16", False),
         ("16MB", "16Mb", False),
         ("-10℃", "10℃", False),
         ("10⁶Ω", "106Ω", False),

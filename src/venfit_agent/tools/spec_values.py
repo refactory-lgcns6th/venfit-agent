@@ -18,7 +18,8 @@ Op = Literal["같음", "이상", "이하"]
 
 # names, quantity, factor to the canonical unit, offset, allowed SI prefixes
 # Units of one quantity are converted and compared, so all of them must mean the same thing.
-# Left out on purpose: counts (3상 is not 3극), %FS, dBA, gauge pressure (barg), Arms, 도.
+# Left out on purpose: counts (3상 is not 3극), %FS, dBA, gauge pressure (barg), Arms,
+# 도 (angle or temperature), t (tonne or thickness).
 _BASE = [
     ("m", "length", 1, 0, "nμmck"),
     ('in|inch|inches|"|인치', "length", 0.0254, 0, ""),
@@ -27,7 +28,7 @@ _BASE = [
     ("g", "mass", 1e-3, 0, "mk"),
     ("KG|Kg", "mass", 1, 0, ""),
     ("lb|lbs", "mass", 0.45359237, 0, ""),
-    ("t|톤", "mass", 1000, 0, ""),
+    ("톤", "mass", 1000, 0, ""),
     ("s|sec|초", "time", 1, 0, "nμm"),
     ("min|분", "time", 60, 0, ""),
     ("h|hr|hrs|hours|시간", "time", 3600, 0, ""),
@@ -244,6 +245,7 @@ def _read_numbers(text: str) -> Numbers | None:
         return None
     quantity, factor, offset = known
     if quantity in _LISTED and re.search(r",(?!000)", written):
+        # shortcut: 10,150 mm is read as one number, stop if requests list lengths this way.
         return None  # 24,220 V may be 24 V and 220 V.
     if "±" in text:
         offset = 0  # ±5 °F is a difference, not a temperature.
@@ -306,11 +308,11 @@ def read_request(spec: Spec) -> Requested:
 
 
 def _writing(text: str) -> str:
-    # 1 1/2 is not 11/2, and 100 MΩ is not 100 mΩ.
+    # 1 1/2 is not 11/2, and 100 MΩ is not 100 mΩ. A word of one or two letters may be a unit.
     text = re.sub(r"(?<!\d)\s+|\s+(?!\d)", "", re.sub(r"\s+", " ", text.strip()))
     return re.sub(
         r"(\d[^\W\d_]+)|[^\W\d_]+",
-        lambda m: m[0] if m[1] or find_unit(m[0]) else m[0].lower(),
+        lambda m: m[0] if m[1] or len(m[0]) < 3 or find_unit(m[0]) else m[0].lower(),
         text,
     )
 
