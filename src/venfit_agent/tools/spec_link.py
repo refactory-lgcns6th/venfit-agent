@@ -5,6 +5,7 @@ compare_spec judges any value. Input is what read_item_specs (T-25) found on the
 """
 
 import math
+import unicodedata
 from collections import Counter
 from collections.abc import Collection
 from dataclasses import dataclass
@@ -17,7 +18,6 @@ from ..harness import ExecutionHarness, RunContext
 from .item_search import Embed, Verdicts, ask, clear_answers, embed_all, run_all
 from .rfq_mail import Spec, flat
 from .spec_compare import ItemSpec, SpecType
-from .spec_values import same_writing
 
 CANDIDATES = 10
 EXAMPLES = 3
@@ -135,6 +135,13 @@ def _links(answer: str, candidates: list[CatalogSpec]) -> Links:
     }
 
 
+def _same_name(asked: str, name: str) -> bool:
+    """Equal except for spaces and letter case. A lone letter keeps its case: T and t differ."""
+    asked, name = ("".join(unicodedata.normalize("NFKC", text).split()) for text in (asked, name))
+    lone = sum(letter.lower() != letter.upper() for letter in asked) == 1
+    return asked == name if lone else asked.casefold() == name.casefold()
+
+
 def catalog_specs(items: Collection[list[ItemSpec]]) -> list[CatalogSpec]:
     """The specs of all listings, one per name and type."""
     definitions: dict[tuple[str, SpecType], str | None] = {}
@@ -194,7 +201,7 @@ async def link_specs(
     pools: dict[int, list[CatalogSpec]] = {}
     for n, spec in enumerate(asked):
         # The model does not see these, so it cannot undo them.
-        same = [c for c in catalog if same_writing(spec.spec_name, c.name)]
+        same = [c for c in catalog if _same_name(spec.spec_name, c.name)]
         links.append({(c.name, c.type): "SAME" for c in same})
         if rest := [c for c in catalog if c not in same]:
             pools[n] = rest

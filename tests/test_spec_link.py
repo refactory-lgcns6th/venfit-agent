@@ -84,13 +84,13 @@ class Link:
 def test_specs_of_all_listings_are_joined_by_name_and_type():
     items = [
         [listed("압력", "2 MPa", "1 MPa"), listed("압력", "고압", kind="범주")],
-        [listed("압력", "1  MPa", "3 MPa", "4 MPa", definition="working pressure")],
-        [listed("재질", "SUS304", kind="범주"), listed("압력", "1 MPa")],
+        [listed("압력", "4  MPa", "3 MPa", "1 MPa", definition="working pressure")],
+        [listed("재질", "SUS304", kind="범주"), listed("압력", "4 MPa"), listed("압력", "4 MPa")],
     ]
     found = [(c.name, c.type, c.definition, c.examples) for c in catalog_specs(items)]
     assert found == [
         ("압력", "범주", None, ["고압"]),
-        ("압력", "수치", "working pressure", ["1 MPa", "2 MPa", "3 MPa"]),
+        ("압력", "수치", "working pressure", ["4 MPa", "1 MPa", "2 MPa"]),
         ("재질", "범주", None, ["SUS304"]),
     ]
 
@@ -111,8 +111,25 @@ def test_code_links_names_that_differ_only_in_spacing_and_letter_case():
     assert not run.names("retry")
 
 
-def test_one_letter_names_keep_their_case():
-    assert Link().run([listed("t", "3 mm")], asked=[Spec(specName="T", value="3 mm")]) == [{}]
+@pytest.mark.parametrize(
+    ("asked", "name", "same"),
+    [
+        ("RPM", "rpm", True),
+        ("ID", "id", True),
+        ("3Phase", "3 phase", True),
+        ("Flow Rate(LPM)", "flow rate (lpm)", True),
+        ("ＯＤ", "od", True),
+        ("d1", "d 1", True),
+        # One letter in the other case is often another dimension, so the model decides.
+        ("T", "t", False),
+        ("D1", "d1", False),
+        ("길이 L", "길이 l", False),
+        ("압력", "압력 범위", False),
+    ],
+)
+def test_names_in_another_letter_case(asked, name, same):
+    links = Link().run([listed(name)], asked=[Spec(specName=asked, value="3 mm")])
+    assert links == [{(name, "수치"): "SAME"} if same else {}]
 
 
 def test_same_and_unsure_are_kept_apart_and_different_is_dropped():
@@ -181,6 +198,14 @@ def test_only_specs_without_a_link_are_asked_about_again():
     run.asked.clear()
     assert run.run([*items, listed("무게")], asked=asked) == [{("무게", "수치"): "SAME"}] * 2
     assert not run.names("retry")
+
+
+def test_the_second_question_keeps_the_closest_candidates():
+    run = Link()
+    run.near = {"규격 11": 0.0}
+    assert run.run([listed(f"규격 {n:02}") for n in range(12)]) == [{}]
+    assert run.names("retry") == run.names("pick")
+    assert len(run.names("retry")[0]) == CANDIDATES
 
 
 def test_nothing_linked_after_the_second_question_is_an_empty_result():
