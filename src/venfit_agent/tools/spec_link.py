@@ -5,6 +5,7 @@ compare_spec judges any value. Input is what read_item_specs (T-25) found on the
 """
 
 import math
+import re
 import unicodedata
 from collections import Counter
 from collections.abc import Collection
@@ -135,15 +136,15 @@ def _links(answer: str, candidates: list[CatalogSpec]) -> Links:
     }
 
 
-def _same_name(asked: str, name: str) -> bool:
-    """Equal except for spaces and letter case.
+def _name_key(name: str) -> str:
+    """A name without spaces and letter case.
 
-    A name with a single Latin letter keeps its case, with or without Korean words: 지름 D and
-    지름 d are often the outer and the inner diameter.
+    A Latin letter standing alone keeps its case: D and d, also in 지름 D, ØD or D(mm), are often
+    the outer and the inner diameter.
     """
-    asked, name = ("".join(unicodedata.normalize("NFKC", text).split()) for text in (asked, name))
-    lone = sum(letter.lower() != letter.upper() for letter in asked) == 1
-    return asked == name if lone else asked.casefold() == name.casefold()
+    name = unicodedata.normalize("NFKC", name)
+    name = re.sub(r"[A-Za-z]{2,}|[^A-Za-z]+", lambda part: part[0].casefold(), name)
+    return "".join(name.split())
 
 
 def catalog_specs(items: Collection[list[ItemSpec]]) -> list[CatalogSpec]:
@@ -205,7 +206,7 @@ async def link_specs(
     pools: dict[int, list[CatalogSpec]] = {}
     for n, spec in enumerate(asked):
         # The model does not see these, so it cannot undo them.
-        same = [c for c in catalog if _same_name(spec.spec_name, c.name)]
+        same = [c for c in catalog if _name_key(spec.spec_name) == _name_key(c.name)]
         links.append({(c.name, c.type): "SAME" for c in same})
         if rest := [c for c in catalog if c not in same]:
             pools[n] = rest

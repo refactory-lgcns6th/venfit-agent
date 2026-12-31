@@ -120,10 +120,15 @@ def test_code_links_names_that_differ_only_in_spacing_and_letter_case():
         ("Flow Rate(LPM)", "flow rate (lpm)", True),
         ("ＯＤ", "od", True),
         ("d1", "d 1", True),
-        # One letter in the other case is often another dimension, so the model decides.
+        ("지름 D", "지름D", True),
+        ("ØD", "øD", True),
+        # A lone letter in the other case is often another dimension, so the model decides.
         ("T", "t", False),
         ("D1", "d1", False),
         ("지름 D", "지름 d", False),
+        ("ØD", "Ød", False),
+        ("D(mm)", "d(mm)", False),
+        ("Size D", "size d", False),
         ("압력", "압력 범위", False),
     ],
 )
