@@ -33,7 +33,10 @@ FOUND = {
 
 @pytest.fixture
 def run(tmp_path):
-    """정해진 순서로 도구를 부르고 마지막에 answer를 답하는 모델로 묻는다. (결과들, 백엔드가 받은 요청, 지시문)을 돌려준다."""
+    """정해진 순서로 도구를 부르고 마지막에 answer를 답하는 모델로 묻는다. (결과들, 백엔드가 받은 요청, 지시문)을 돌려준다.
+
+    답할 건이 정해져 다시 실행하면 상태만 조회한다.
+    """
     (tmp_path / "token").write_text("tool-token")
 
     def send(calls, backend, text="너트 건 어때?", answer="업체 추천까지 끝났습니다.", **scope):
@@ -46,9 +49,11 @@ def run(tmp_path):
         def reply(messages):
             prompts.append(messages[0].text)
             done = [m for m in messages if m.type == "tool"]
-            if len(done) == len(calls):
+            again = "이번에 답할 구매요청은" in prompts[-1]
+            todo = [c for c in calls if c[0] == "T-05"] if again else calls
+            if len(done) == len(todo):
                 return AIMessage(answer or done[-1].text)
-            name, args = calls[len(done)]
+            name, args = todo[len(done)]
             call = {"name": name, "args": args, "id": f"c{len(done)}"}
             return AIMessage("", tool_calls=[call])
 
@@ -189,6 +194,20 @@ def test_sessions_are_listed_by_code_without_a_stage(run):
     ]
 
 
+def test_pr_number_and_item_code_reach_the_backend(run):
+    """백엔드는 모르는 조건을 무시하므로 이름이 틀리면 전체 목록이 검색 결과처럼 보인다."""
+    args = {"pr_no": "PR-0003", "item_code": "MRO-1"}
+    [result], [request], _ = run([("T-23", args)], reply_with([NUT]))
+    assert dict(request.url.params) == {"prNo": "PR-0003", "itemCode": "MRO-1", "limit": "7"}
+    assert result.answer.startswith("지난 대화 검색 결과입니다. (PR-0003, MRO-1)\n")
+
+
+def test_sessions_are_listed_even_if_the_linked_draft_has_no_number(run):
+    draft = {"status": FOUND["status"] | {"purchaseRequestId": DRAFT, "erpPrNo": None}}
+    [result], _, _ = run([("T-23", {}), ("T-05", {})], reply_with([NUT], draft))
+    assert result.reason == "SESSION_LIST" and "PR-0003" in result.answer
+
+
 def test_only_the_latest_sessions_are_shown(run):
     rows = [session(day, prs=[f"PR-{day}"]) for day in range(28, 21, -1)]
     [result], _, _ = run([("T-23", {})], reply_with(rows))
@@ -202,24 +221,48 @@ def test_no_session_found_is_said_with_the_condition(run):
     assert "찾지 못했습니다. (장갑)" in result.answer and "진행 단계" not in result.answer
 
 
+BOLT = session(29, "BEFORE_REGISTRATION", items=["볼트"])
+WAITING = session(29, "UNVERIFIED", items=["볼트"])
+BY_NUMBER = {"erp_pr_no": "PR-0003"}
+BY_NAME = {"item_name": "너트"}
+
+
 @pytest.mark.parametrize(
-    ("rows", "text", "args", "reason"),
+    ("rows", "text", "args", "answered"),
     [
-        ([NUT, MOTOR], "지난번 건 어떻게 됐어?", {"erp_pr_no": "PR-0003"}, "SESSION_LIST"),
-        ([NUT, MOTOR], "지난번 건 어떻게 됐어?", {"item_name": "너트"}, "SESSION_LIST"),
-        ([NUT, MOTOR], "지난번 PR-0003 어떻게 됐어?", {"erp_pr_no": "PR-0003"}, None),
-        ([NUT, MOTOR], "지난번 너트 건 어떻게 됐어?", {"item_name": "너트"}, None),
-        ([NUT], "지난번 건 어떻게 됐어?", {"erp_pr_no": "PR-0003"}, None),
+        ([NUT, MOTOR], "지난번 건 어떻게 됐어?", BY_NUMBER, False),
+        ([NUT, MOTOR], "지난번 건 어떻게 됐어?", BY_NAME, False),
+        # 요청자가 말한 품목명을 덧붙여도 번호는 모델이 고른 것이다.
+        ([NUT, MOTOR], "지난번 너트 건 어떻게 됐어?", BY_NUMBER | BY_NAME, False),
+        ([BOLT, NUT], "지난번 건 어떻게 됐어?", BY_NUMBER, False),
+        ([WAITING, NUT], "지난번 건 어떻게 됐어?", BY_NUMBER, False),
+        ([NUT, MOTOR], "지난번 PR-0003 어떻게 됐어?", BY_NUMBER, True),
+        ([NUT, MOTOR], "지난번 너트 건 어떻게 됐어?", BY_NAME, True),
+        ([NUT], "지난번 건 어떻게 됐어?", BY_NUMBER, True),
+        # 품목이 없는 대화는 구매요청 얘기가 아니므로 세지 않는다.
+        ([session(29, "UNVERIFIED"), NUT], "지난번 건 어떻게 됐어?", BY_NUMBER, True),
     ],
 )
-def test_request_the_model_picked_from_sessions_is_asked_back(run, rows, text, args, reason):
-    [result], _, _ = run([("T-23", {}), ("T-05", args)], reply_with(rows), text)
-    assert result.reason == reason
-    if reason:
-        assert "PR-0003" in result.answer and "PR-0017" in result.answer
-        assert "업체 추천" not in result.answer
+def test_request_the_model_picked_from_sessions_is_asked_back(run, rows, text, args, answered):
+    results, _, _ = run([("T-23", {}), ("T-05", args)], reply_with(rows), text)
+    assert [r.reason for r in results] == [None] * answered + ["SESSION_LIST"]
+    assert results[-1].answer.count("\n- ") == len(rows)
+    if answered:
+        assert results[0].answer == "[PR-0003]\n업체 추천까지 끝났습니다."
     else:
-        assert result.answer == "[PR-0003]\n업체 추천까지 끝났습니다."
+        assert "업체 추천" not in results[0].answer
+
+
+def test_first_answer_about_sessions_is_dropped_when_a_status_is_answered(run):
+    """상태와 지난 대화를 함께 물으면 상태만 다시 조회해 답하고 목록은 코드가 쓴다."""
+    calls = [("T-23", {}), ("T-05", BY_NUMBER)]
+    text = "PR-0003 상태랑 지난 대화 목록 보여 줘"
+    results, seen, prompts = run(calls, reply_with([NUT, MOTOR]), text)
+    assert [r.reason for r in results] == [None, "SESSION_LIST"]
+    assert "PR-0017" in results[1].answer
+    paths = [request.url.path.rsplit("/", 1)[-1] for request in seen]
+    assert paths == ["sessions", "status", "status"]
+    assert "지난 대화는" in prompts[-1] and "지난 대화는" not in prompts[0]
 
 
 def test_unseen_sessions_also_make_a_picked_request_doubtful(run):

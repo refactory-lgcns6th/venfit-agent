@@ -42,7 +42,7 @@ SHARES: dict[Intent, str] = {
 
 TARGET_FOCUS = (
     "이번에 답할 구매요청은 {}이다. 하나씩 따로 조회한다. "
-    "다른 구매요청은 조회하거나 언급하지 않는다."
+    "다른 구매요청과 지난 대화는 조회하거나 언급하지 않는다."
 )
 
 NOT_LOOKED_UP = (
@@ -242,12 +242,16 @@ def _split_targets(result: RunResult, text: str) -> tuple[dict[str, dict], list[
             unclear.append(rows)
         else:
             clear[rows[0]["purchaseRequestId"]] = rows[0]
-            if _said(text, number) or _said(text, name):
+            if _said(text, term):
                 named.add(rows[0]["purchaseRequestId"])
     # 지난 대화에서 여러 건을 본 뒤 모델이 일부만 골라 조회한 것은 요청자가 말한 건이 아니다.
     past = [artifact.data for artifact in _lookups(result, "T-23")]
-    seen = {number for data in past for row in data["sessions"] for number in row["prNos"]}
-    if seen - {row["erpPrNo"] for row in clear.values()} or any(data["more"] for data in past):
+    chats = [row for data in past for row in data["sessions"]]
+    seen = {number for row in chats for number in row["prNos"]}
+    # 품목은 있는데 PR 번호가 없는 대화도 요청자가 말한 건일 수 있다.
+    unnumbered = any(row["items"] and not row["prNos"] for row in chats)
+    others = seen - {row["erpPrNo"] for row in clear.values()}
+    if others or unnumbered or any(data["more"] for data in past):
         clear = {key: row for key, row in clear.items() if key in named}
     # 여러 후보를 봤거나 찾지 못한 뒤에는 모델이 고르거나 조건을 바꾼 것일 수 있다.
     # 그래서 요청자가 PR 번호를 직접 말한 건만 답하고 나머지는 되묻는다.
@@ -288,12 +292,12 @@ async def run_intent(
     if not (clear or unclear or missed or sessions) and _all_without_pr_no(first):
         return [replace(first, answer=NO_PR_NUMBER, reason="NO_PR_NUMBER", artifacts=())]
     label = ", ".join(row["erpPrNo"] or "PR 번호 없음" for row in clear.values())
-    answered = _status_ids(first) == clear.keys() if clear else not sessions
-    if not unclear and not missed and answered:
+    answered = not clear or _status_ids(first) == clear.keys()
+    if answered and not (unclear or missed or sessions):
         return [replace(first, answer=f"[{label}]\n{first.answer}") if clear else first]
     results = []
     if clear:
-        # 첫 답변에는 되물을 건도 섞여 있어, 정해진 건만 다시 조회해 답한다.
+        # 첫 답변에는 되물을 건이나 지난 대화도 섞여 있어, 정해진 건만 다시 조회해 답한다.
         result = await graph.run(
             scope,
             text,
