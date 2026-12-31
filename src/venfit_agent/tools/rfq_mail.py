@@ -16,8 +16,8 @@ from ..clients.backend import ToolClient
 from ..harness import ExecutionHarness, RunContext
 from ..harness.state import ToolError
 
-# Seconds for writing one mail, rewrite included. The backend never resends an accepted run, so a
-# model that does not answer must not leave it running.
+# Seconds for writing one mail, rewrite included, without the wait for a model slot. The backend
+# never resends an accepted run, so a model that does not answer must not leave it running.
 TIMEOUT = 110
 KST = timezone(timedelta(hours=9))
 Text = Annotated[str, Field(min_length=1)]
@@ -194,7 +194,7 @@ async def compose(
     """The checked mail. A mail that fails the check is rewritten once."""
     question = {"품목명": item, "업체 이름": vendor}
     try:
-        async with asyncio.timeout(TIMEOUT):
+        async with harness.slots, asyncio.timeout(TIMEOUT):
             for _ in range(2):
                 result = await harness.run(scope, json.dumps(question, ensure_ascii=False))
                 if result.status != "DONE":

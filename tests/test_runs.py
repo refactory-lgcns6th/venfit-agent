@@ -6,6 +6,7 @@ import logging
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from uuid import uuid4
 
@@ -364,21 +365,55 @@ def test_rfq_draft_does_not_ask_the_model_about_an_unusable_rfq(tools, rfq_draft
     assert f"{third} VALIDATION_FAILED" in report["reason"]
 
 
+class PartlySilentModel(FixedChatModel):
+    """Never answers for the vendors in silent."""
+
+    silent: tuple[str, ...] = ()
+
+    async def _agenerate(self, messages, *args, **kwargs):
+        if json.loads(messages[1].text)["업체 이름"] in self.silent:
+            await asyncio.Event().wait()
+        return await super()._agenerate(messages, *args, **kwargs)
+
+
 def test_rfq_draft_stops_only_the_vendor_whose_mail_takes_too_long(tools, rfq_draft, monkeypatch):
     slow, *others = VENDORS
-
-    class SlowModel(FixedChatModel):
-        async def _agenerate(self, messages, *args, **kwargs):
-            if VENDORS[slow] in messages[1].text:
-                await asyncio.Event().wait()
-            return await super()._agenerate(messages, *args, **kwargs)
-
     monkeypatch.setattr(rfq_mail, "TIMEOUT", 1)
+    run = rfq_draft(model=partial(PartlySilentModel, silent=(VENDORS[slow],)))
     with TestClient(app) as client:
-        assert post(client, rfq_draft(model=SlowModel)).status_code == 202
+        assert post(client, run).status_code == 202
         wait_until(tools.finishes)
     assert saved_vendors(tools) == sorted(others)
     assert tools.finishes() == [{"status": "STOPPED", "reason": "TIME_LIMIT"}]
+
+
+def test_rfq_draft_does_not_count_the_wait_for_a_model_slot(tools, rfq_draft, monkeypatch):
+    # Three silent vendors take every slot, so the last one starts after their time is up.
+    last, silent = str(uuid4()), tuple(VENDORS.values())
+    data = tools.reads[f"/rfq-vendors/{next(iter(VENDORS))}/rfq"][1]
+    vendor = data["vendors"][0] | {"rfqVendorId": last, "vendorName": "가상밸브"}
+    tools.reads[f"/rfq-vendors/{last}/rfq"] = 200, data | {"vendors": [vendor]}
+    monkeypatch.setitem(VENDORS, last, "가상밸브")
+    monkeypatch.setattr(rfq_mail, "TIMEOUT", 0.5)
+    run = rfq_draft(model=partial(PartlySilentModel, silent=silent))
+    with TestClient(app) as client:
+        assert post(client, run).status_code == 202
+        wait_until(tools.finishes)
+    assert saved_vendors(tools) == [last]
+    assert tools.finishes() == [{"status": "STOPPED", "reason": "TIME_LIMIT"}]
+
+
+def test_rfq_draft_names_the_vendors_when_only_some_were_stopped(tools, rfq_draft, monkeypatch):
+    missing, slow, good = VENDORS
+    tools.reads[f"/rfq-vendors/{missing}/rfq"] = 404, None
+    monkeypatch.setattr(rfq_mail, "TIMEOUT", 0.5)
+    run = rfq_draft(model=partial(PartlySilentModel, silent=(VENDORS[slow],)))
+    with TestClient(app) as client:
+        assert post(client, run).status_code == 202
+        wait_until(tools.finishes)
+    assert saved_vendors(tools) == [good]
+    reason = f"{missing} HTTP_404, {slow} TIME_LIMIT"
+    assert tools.finishes() == [{"status": "FAILED", "reason": reason}]
 
 
 SPEC = {"specName": "호칭경", "value": "50", "unit": "A"}
