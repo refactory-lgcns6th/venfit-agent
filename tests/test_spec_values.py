@@ -5,9 +5,9 @@ import pytest
 from venfit_agent.tools.rfq_mail import Spec
 from venfit_agent.tools.spec_values import (
     find_unit,
+    has_only_numbers,
     read_request,
     same_writing,
-    unit_in_name,
 )
 
 
@@ -57,7 +57,8 @@ def test_reads_numbers_in_canonical_units(spec, op, quantity, spans):
 @pytest.mark.parametrize(
     "value",
     ["SUS304", "1/2", "4~20mA/V~3", "50~10", "1/0 inch", "Ø50×6T", "10kHz, 2MHz", "3상 220V"]
-    + ["220,380V", "110,220,380V", "220,380V 이하", "220,380~440V"],
+    + ["220,380V", "110,220,380V", "220,380V 이하", "220,380~440V"]
+    + ["16 GB", "5 GPM", "10 미만", "10 max", "4mA~20V", "10~20mm 이하"],
 )
 def test_unreadable_value_has_no_numbers(value):
     assert request("항목", value).numbers is None
@@ -79,6 +80,8 @@ def test_every_inch_spelling_gives_the_nominal_size(name, value, unit):
 
 def test_conflicting_units_and_other_fractions_are_unreadable():
     assert request("길이", "5m", "mm").numbers is None
+    assert request("길이", "5m", "GPM").numbers is None
+    assert request("길이", "5 mm", "mm").numbers.quantity == "length"
     assert request("관경", "50/65mm").numbers is None
 
 
@@ -86,14 +89,10 @@ def test_unit_can_come_from_the_name():
     assert request("사용 압력(MPa)", 1.6).numbers.quantity == "pressure"
 
 
-def test_unknown_unit_in_the_name_is_kept():
-    numbers = request("유량(GPM)", 5).numbers
-    assert (numbers.quantity, numbers.unit_text) == ("", "gpm")
-
-
-def test_unknown_unit_keeps_its_spelling():
-    numbers = request("관성", 5, "kg/㎡").numbers
-    assert (numbers.quantity, numbers.unit_text) == ("", "kg/㎡")
+def test_value_without_any_unit_is_read_as_a_bare_number():
+    assert request("행정", 15).numbers.quantity == ""
+    assert request("유량(GPM)", 5).numbers is None
+    assert request("채널 개수", 4).numbers.quantity == "number"
 
 
 @pytest.mark.parametrize(
@@ -137,6 +136,7 @@ def test_ambiguous_unit_is_not_guessed(unit):
         ("이미지센서 크기", "1/4인치", None),
         ("작업 가능 관경", "3인치", (80, 80)),
         ("적용 관경", "20A~100A", (20, 100)),
+        ("적용 관경", "100A~20A", None),
     ],
 )
 def test_pipe_size_is_also_read_as_nominal_diameter(name, value, size):
@@ -145,20 +145,21 @@ def test_pipe_size_is_also_read_as_nominal_diameter(name, value, size):
 
 
 @pytest.mark.parametrize(
-    ("name", "unit", "found"),
+    ("raw", "bare"),
     [
-        ("유량(GPM)", "gpm", True),
-        ("Inertia [kg / ㎡]", "kg/㎡", True),
-        ("Capacity", "c", False),
-        ("UPS 용량", "ps", False),
-        ("Button force", "ton", False),
-        ("용량(Capacity)", "c", False),
-        ("ID", "", True),
-        ("유량(최대)", "", False),
+        ("15", True),
+        ("1,500", True),
+        ("40x40", True),
+        ("-10 ~ 50", True),
+        ("85%RH", False),
+        ("3 (GPM)", False),
+        ("3℃/min", False),
+        ("5 미만", False),
+        ("15, 20", False),
     ],
 )
-def test_unit_of_a_name_is_only_what_the_brackets_hold(name, unit, found):
-    assert unit_in_name(name, unit) is found
+def test_value_without_a_unit_holds_only_numbers(raw, bare):
+    assert has_only_numbers(raw) is bare
 
 
 @pytest.mark.parametrize(
@@ -186,3 +187,5 @@ def test_same_writing_ignores_only_spaces_and_letter_case(a, b, same):
 
 def test_text_of_a_request_with_two_units_is_dropped():
     assert request("길이", "5m", "mm").text == ""
+    assert request("유량", "5 GPM", "CFH").text == ""
+    assert request("유량", "5 GPM", "GPM").text == "5 GPM"

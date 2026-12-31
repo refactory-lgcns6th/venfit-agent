@@ -104,12 +104,16 @@ def test_nominal_size_is_asked_only_for_unknown_items(client):
         given = body["parameters"]
         sent.append((given["quantity"], given["listingItemIds"]))
         first = given["quantity"] == "length"
-        met = {1: True, 2: False, 3: None} if first else {3: True}
-        return done([row(i, met.get(i)) for i in given["listingItemIds"]])
+        met = {1: True, 2: False, 3: None, 4: True} if first else {3: True}
+        rows = [row(i, met.get(i)) for i in given["listingItemIds"]]
+        for found in rows:
+            if found["listingItemId"] == 4:  # One of two values is known.
+                found["values"] += row(5)["values"]
+        return done(rows)
 
     asked = Spec(specName="배관 구경", value="2인치")
-    found = asyncio.run(compare_spec(client(answer), CALLER, asked, "Size", "수치", [1, 2, 3]))
-    assert sent == [("length", [1, 2, 3]), ("nominal_pipe", [3])]
+    found = asyncio.run(compare_spec(client(answer), CALLER, asked, "Size", "수치", [1, 2, 3, 4]))
+    assert sent == [("length", [1, 2, 3, 4]), ("nominal_pipe", [3])]
     assert [found[i][0].met for i in (1, 2, 3)] == [True, False, True]
 
 
@@ -199,14 +203,13 @@ def text(raw):
 
 
 def number_case(
-    op, spans, numbers, met, layout="하나", quantity="length", asks=None, unit="", name="규격"
+    op, spans, numbers, met, layout="하나", quantity="length", asks=None, name="규격", raw="값"
 ):
     spans = tuple((float(s[0]), float(s[1])) if isinstance(s, tuple) else (s, s) for s in spans)
-    asked = Numbers(quantity if asks is None else asks, spans, unit)
-    return op, asked, numeric("값", *numbers, quantity=quantity, layout=layout), met, name
+    asked = Numbers(quantity if asks is None else asks, spans)
+    return op, asked, numeric(raw, *numbers, quantity=quantity, layout=layout), met, name
 
 
-INERTIA = "Inertia (kg/㎡)"
 NUMBER_CASES = [
     number_case("이상", [5], [6], True),
     number_case("이상", [5], [4], False),
@@ -241,13 +244,16 @@ NUMBER_CASES = [
     number_case("이상", [300], [(200, 200, "min")], False, quantity="mass"),
     number_case("이하", [4, 5], [3, 5], True, "치수"),
     number_case("같음", [4], [4, 5], None, "치수"),
-    number_case("이상", [5], [6], True, quantity="", unit="kg/㎡", name=INERTIA),
-    number_case("이상", [5], [6], None, quantity="", unit="mm", name=INERTIA),
+    number_case("같음", [4, 5], [4, 5], None, "선택지"),
     number_case("이상", [5], [6], None, quantity="mass", asks="length"),
-    number_case("이상", [50], [30], None, quantity="", unit="c", name="Capacity"),
-    number_case("이상", [5], [8], None, quantity="", unit="ton", name="Button force"),
-    number_case("이상", [5], [6], True, quantity="", name="ID"),
-    number_case("이상", [5], [6], None, quantity="", name=INERTIA),
+    number_case("이상", [5], [6], True, quantity="", raw="6"),
+    number_case("이상", [5], [4], False, quantity="", raw="4"),
+    number_case("이상", [5], [6], None, quantity="", raw="6", name="유량(GPM)"),
+    number_case("이상", [5], [6], None, quantity="", raw="6", name="유량 [GPM]"),
+    number_case("이상", [5], [3], None, quantity="", raw="3 (GPM)"),
+    number_case("이상", [90], [85], None, quantity="", raw="85%RH"),
+    number_case("같음", [40, 40], [40, 40], True, "치수", quantity="", raw="40x40"),
+    number_case("같음", [40, 40], [30, 30], False, "치수", quantity="", raw="30x30"),
     number_case("이하", [(-0.5, 0.5)], [(-0.3, 0.3, "")], True, quantity="ratio"),
     number_case("이하", [-6], [-7.3], True),
     number_case("이하", [-6], [-5], False),
@@ -285,6 +291,9 @@ TEXT_CASES = [
     ("DC24V", "AC220V / DC24V", None),
     ("5-10mm", "7mm", None),
     ("~10mm", "7mm", None),
+    ("10mm 이상", "10mm 이상", True),
+    ("10mm 이상", "10 mm", True),
+    ("10mm 이상", "10mm 이하", None),
     ("10mm 이상", "5mm", None),
     ("10mm 이상", "최대 10mm", None),
     ("10'", '10"', None),
@@ -332,10 +341,9 @@ def test_tolerance_unknown_unit_and_unlisted_pipe_size(graph):
     assert judge(accuracy, "정확도", [1, 2, 3]) == [False, True, True]
     # Known limit: only a request written with ± is compared with both sides.
     assert judge(Spec(specName="정확도", maxValue=0.5, unit="%"), "정확도", [1]) == [True]
-    # A unit that is not in the unit table is compared only with the same spelling.
+    # A unit that is not in the unit table is never compared.
     assert judge(Spec(specName="유량", minValue=5), "유량", [4]) == [None]
-    assert judge(Spec(specName="유량", minValue=5, unit="GPM"), "유량", [4]) == [False]
-    assert judge(Spec(specName="유량", minValue=5, unit="CFH"), "유량", [4]) == [None]
+    assert judge(Spec(specName="유량", minValue=5, unit="GPM"), "유량", [4]) == [None]
     assert judge(Spec(specName="배관 구경", value="30인치"), "Bore", [5]) == [False]
     assert judge(Spec(specName="무게", minValue=8, unit="kg"), "무게", [6]) == [False]
 
@@ -376,13 +384,14 @@ def test_mixed_current_conditions_and_possible_pipe_sizes(graph):
     assert judge(Spec(specName="정확도", maxValue=0.5, unit="%"), "정확도", 6) is True
 
 
-def test_known_limits_of_voltage_kind_and_pipe_length(graph):
+def test_known_limits_of_electric_kind_and_pipe_length(graph):
     tools, load = graph
     load(
         {
             1: [("전압", numeric("24 VAC", 24, quantity="voltage"))],
             2: [("전압", numeric("24V", 24, quantity="voltage"))],
             3: [("Bore", numeric("100 mm", 0.1))],
+            4: [("전류", numeric("AC 5A", 5, quantity="current"))],
         }
     )
     volts = Spec(specName="전압", value="DC24V")
@@ -391,6 +400,9 @@ def test_known_limits_of_voltage_kind_and_pipe_length(graph):
     pipe = Spec(specName="배관 구경", value="4인치")
     found = asyncio.run(compare_spec(tools, CALLER, pipe, "Bore", "수치", [3]))
     assert found[3][0].met is False  # 4 in may be the 100A pipe.
+    amperes = Spec(specName="전류", value="DC 5A")
+    found = asyncio.run(compare_spec(tools, CALLER, amperes, "전류", "수치", [4]))
+    assert found[4][0].met is True  # AC 5A is not DC 5A.
 
 
 def test_graph_keeps_items_and_evidence_apart(graph):

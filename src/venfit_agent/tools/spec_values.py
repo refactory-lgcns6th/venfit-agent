@@ -219,12 +219,11 @@ _NOMINAL_TEXT = re.compile(
 class Numbers:
     """Same quantity throughout. One span, or one per side when a size such as 40x40x50 is asked.
 
-    An empty quantity means the unit is unknown; unit_text then limits which specs may match.
+    An empty quantity means that no unit is written. A unit missing from the table is not read.
     """
 
     quantity: str
     spans: tuple[tuple[float, float], ...]
-    unit_text: str = ""
 
 
 @dataclass(frozen=True)
@@ -303,12 +302,11 @@ def _read_numbers(name: str, text: str) -> Numbers | None:
             return None  # The T in 71x8T is a thickness, not tesla.
         spans = [(low * factor + offset, high * factor + offset) for low, high in parts]
         return Numbers(quantity, tuple(spans))
-    if re.search(r"[\s,~]", unit):
-        return None  # More than a unit follows, as in "32 kHz, 8 MHz".
     if not unit and _COUNT.search(name):
         return Numbers("number", tuple(parts))
-    unit = unit or _name_unit(name)
-    return Numbers("", tuple(parts), unit.lower().replace(" ", ""))
+    if unit or re.search(r"[(\[]", name):
+        return None  # A unit that is not in the table, or more text than a unit.
+    return Numbers("", tuple(parts))
 
 
 def _close(a: float, b: float) -> bool:
@@ -369,29 +367,26 @@ def read_request(spec: Spec) -> Requested:
             text, op = match[1], match[2]
         if written := _OWN_UNIT.search(text):
             own, given = find_unit(written[1]), find_unit(unit)
-            conflict = bool(own and given and own != given)
+            same = _writing(written[1]) == _writing(unit)
+            conflict = bool(unit) and not same and (own is None or own != given)
         else:
             text += unit
     numbers = None if conflict else _read_numbers(spec.spec_name, text)
     nominal = _read_nominal(spec.spec_name, text, numbers)
+    if op != "같음" and _RANGE.fullmatch(text):
+        numbers = nominal = None  # "10~20 mm 이상" does not say which end counts.
     if nominal and numbers and numbers.quantity == "current" and _is_pipe(spec.spec_name):
         numbers = None  # 100A in a pipe size is a diameter, not amperes.
     return Requested(spec.spec_name, "" if conflict else text, op, numbers, nominal)
 
 
-_NOT_A_UNIT = {"x", "to", "이상", "이하", "미만", "초과", "max", "min"}
+_PLAIN_NUMBER = rf"(?:{_THOUSANDS}|\d+(?:\.\d+)?)"
+_ONLY_NUMBERS = re.compile(rf"[-+±]?\s*{_PLAIN_NUMBER}(?:\s*[xX×*~–-]\s*[-+]?{_PLAIN_NUMBER})*")
 
 
-def has_other_unit(raw: str, unit_text: str) -> bool:
-    """True when a number of the product is written with a unit that was not asked for."""
-    written = re.findall(r"\d\s*([^\W\d_][^\s,;~()]*)", raw.lower())
-    return any(unit not in _NOT_A_UNIT | {unit_text} for unit in written)
-
-
-def unit_in_name(name: str, unit_text: str) -> bool:
-    """True when the catalog name puts exactly this unit in brackets, or no unit for an empty one."""
-    found = re.findall(r"[(\[]([^()\[\]]*)[)\]]", name.lower())
-    return unit_text in [unit.replace(" ", "") for unit in found] if unit_text else not found
+def has_only_numbers(raw: str) -> bool:
+    """True for 15 or 40x40. Anything more, as in 85%RH, may be a unit."""
+    return bool(_ONLY_NUMBERS.fullmatch(raw.strip()))
 
 
 def _writing(text: str) -> str:

@@ -16,10 +16,9 @@ from .rfq_mail import Input, Spec
 from .spec_values import (
     Numbers,
     Requested,
-    has_other_unit,
+    has_only_numbers,
     read_request,
     same_writing,
-    unit_in_name,
 )
 
 ROWS = 100  # T-25 returns no more; every query returns one row per listing item.
@@ -73,8 +72,8 @@ _LIMIT = "n.quantity IN ['temperature', 'pressure']"
 _NUMBERS = f"""MATCH (s:Spec {{specName: $specName}})-[:HAS_VALUE]->(v:SpecValue)
 WHERE v.listingItemId IN $listingItemIds AND v.specType = '수치'
 OPTIONAL MATCH (v)-[:HAS_NUMBER]->(n:SpecNumber)
-WHERE n.role = '기본값' AND n.quantity = $quantity AND ($quantity <> '' OR $unitInName
-  OR ($unitText <> '' AND replace(toLower(v.rawValue), ' ', '') ENDS WITH $unitText))
+WHERE n.role = '기본값' AND n.quantity = $quantity AND ($quantity <> ''
+  OR (NOT s.specName CONTAINS '(' AND NOT s.specName CONTAINS '['))
 WITH v, n,
   CASE WHEN n.bound = 'max' AND {_LIMIT} THEN -1e300 ELSE n.minValue END AS low,
   CASE WHEN n.bound = 'min' AND {_LIMIT} THEN 1e300 ELSE n.maxValue END AS high
@@ -137,7 +136,7 @@ WITH v, null AS met"""
 )
 
 
-def number_query(requested: Requested, numbers: Numbers | None, spec_name: str) -> tuple[str, dict]:
+def number_query(requested: Requested, numbers: Numbers | None) -> tuple[str, dict]:
     spans = numbers.spans if numbers else ((0.0, 0.0),)
     low, high = spans[0]
     if len(spans) > 1:
@@ -151,8 +150,6 @@ def number_query(requested: Requested, numbers: Numbers | None, spec_name: str) 
     return query, {
         # Null matches no number, so an unreadable request leaves every value unknown.
         "quantity": numbers.quantity if numbers else None,
-        "unitText": numbers.unit_text if numbers else "",
-        "unitInName": bool(numbers) and unit_in_name(spec_name, numbers.unit_text),
         "low": low,
         "high": high,
         "lows": [low for low, _ in spans],
@@ -207,24 +204,26 @@ async def compare_spec(
         found = await judge(TEXT, {}, item_ids)
         return {item: [_check_text(v, requested) for v in vs] for item, vs in found.items()}
     first = requested.numbers or requested.nominal
-    found = await judge(*number_query(requested, first, spec_name), item_ids)
+    found = await judge(*number_query(requested, first), item_ids)
     if first and not first.quantity:
         for item, values in found.items():
-            found[item] = [_check_unit(v, first.unit_text) for v in values]
+            found[item] = [_check_no_unit(v) for v in values]
     unknown = [i for i, values in found.items() if all(v.met is None for v in values)]
     if requested.nominal and requested.nominal != first and unknown:
-        found |= await judge(*number_query(requested, requested.nominal, spec_name), unknown)
+        found |= await judge(*number_query(requested, requested.nominal), unknown)
     return found
 
 
-def _check_unit(value: SpecVerdict, unit_text: str) -> SpecVerdict:
-    """A unit that is not in the unit table is compared only with the same spelling."""
-    if has_other_unit(value.raw_value, unit_text):
-        return value.model_copy(update={"met": None})
-    return value
+def _check_no_unit(value: SpecVerdict) -> SpecVerdict:
+    """A request without a unit is compared only with a value that has none either."""
+    if has_only_numbers(value.raw_value):
+        return value
+    return value.model_copy(update={"met": None})
 
 
 def _check_text(value: SpecVerdict, requested: Requested) -> SpecVerdict:
     """Only the same writing is met. Anything else needs a reader, so code never says not met."""
-    met = same_writing(requested.text, value.raw_value) or None
-    return value.model_copy(update={"met": met})
+    text, op = requested.text, requested.op
+    writings = [text] if op == "같음" else [text, f"{text} {op}"]
+    same = bool(text) and any(same_writing(writing, value.raw_value) for writing in writings)
+    return value.model_copy(update={"met": same or None})
