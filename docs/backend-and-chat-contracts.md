@@ -28,6 +28,7 @@ R-01은 SSE를 열기 전에 [현재 도구 권한](agent-roles-and-boundaries.m
 - 답변은 경로가 끝나는 대로 `message.delta`로 보내고, 두 번째부터 앞에 빈 줄을 넣는다. 한 경로가 실패하면 그 부분만 실패로 안내하고 나머지 답변은 보낸다.
 - 요청 접수의 답변 끝에는 초안에 저장되지 않았다는 안내를 코드가 붙인다. T-03을 연결하면 지운다.
 - 되묻는 답변 바로 뒤에 `target.choice`나 `scope.consent.required`를 보낸다. 형식은 refactory-lgcns6th/venfit-backend#296에서 정했고, 후보는 T-05에서 받은 행을 그대로 보낸다. `scope.consent.required`는 한 턴에 한 번만 보낸다.
+- 상태 질문은 [T-05](../src/venfit_agent/tools/lookup.py)로 조회한다. 경로와 `X-Pr-Id`는 연결된 초안 ID, `X-Stage`는 `CHAT`이다. `TOOL_API_URL`이나 `TOOL_API_TOKEN_FILE`을 쓸 수 없으면 채팅을 받지 않고 503을 반환한다.
 - `draftVersionNo`가 1이면 아직 저장하지 않은 빈 초안으로 보고 초안이 없는 것으로 분류한다. 백엔드가 말을 전달하기 전에 빈 초안을 버전 1로 만들기 때문이다.
 
 R-05 `POST /convert`는 에이전트가 아니라 [PDF 변환 서버](../src/venfit_agent/converter.py)가 받는다. PDF 원본(`application/pdf`)을 보내면 `{markdown, scanned}`를 반환한다. 서비스 계정 토큰을 확인하고, 변환 중이면 바로 503, 읽을 수 없거나 한도를 넘은 PDF는 422로 거절하고 이유를 `error.message`에 적는다.

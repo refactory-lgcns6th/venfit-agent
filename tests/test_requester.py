@@ -19,6 +19,7 @@ from venfit_agent.intent import Intent
 from venfit_agent.orchestration import AgentGraph
 from venfit_agent.requester import (
     NOT_LOOKED_UP,
+    NOT_REGISTERED,
     NOT_SAVED,
     ROUTES,
     SHARES,
@@ -500,7 +501,8 @@ def test_choice_event_carries_the_candidates_as_received(tmp_path, monkeypatch):
     assert len(received) > 1 and "\n- PR 번호 없음 (" in result.answer
 
 
-def test_draft_without_a_number_or_stage_is_answered(tmp_path, monkeypatch):
+def test_unregistered_draft_has_no_stage_to_answer(tmp_path, monkeypatch):
+    """제품에서 채팅에 연결된 구매요청은 등록 전 초안이다. 모델이 진행 단계를 말해도 쓰지 않는다."""
     request = HttpTools.request
 
     async def draft(self, method, path, *args, **kwargs):
@@ -508,7 +510,10 @@ def test_draft_without_a_number_or_stage_is_answered(tmp_path, monkeypatch):
         return {"status": GOOD_STATUS} if path.endswith("/status") else data
 
     monkeypatch.setattr(HttpTools, "request", draft)
-    assert ask_status(tmp_path, {}).reason is None
+    replies = iter([call({}), AIMessage("업체 추천이 끝나기 전입니다.")])
+    result = ask_status(tmp_path, {}, reply=lambda _: next(replies))
+    assert (result.status, result.reason) == ("DONE", "NOT_REGISTERED")
+    assert result.answer == NOT_REGISTERED and result.artifacts == ()
 
 
 def test_stopped_run_stays_stopped_even_with_matches(tmp_path):

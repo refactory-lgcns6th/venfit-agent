@@ -47,6 +47,12 @@ NOT_LOOKED_UP = (
     "본인의 구매요청만 조회할 수 있으니 PR 번호나 품목명을 알려 주세요."
 )
 
+# 등록을 마친 대화에도 백엔드가 새 초안을 연결하므로 등록한 요청이 없다고 하지 않는다.
+NOT_REGISTERED = (
+    "지금 대화의 초안은 등록 전이라 진행 단계가 없습니다. "
+    "등록한 구매요청의 상태는 PR 번호나 품목명을 알려 주시면 확인하겠습니다."
+)
+
 # shortcut: 접수 모델이 저장한 것처럼 답할 수 있어 코드가 붙인다. T-03으로 초안을 저장하면 지운다.
 NOT_SAVED = "아직 초안에 저장되지 않았습니다. 채팅으로 저장하는 기능은 준비 중입니다."
 
@@ -115,6 +121,12 @@ def _lookups(result: RunResult) -> list[ToolArtifact]:
 def _status_ids(result: RunResult) -> set[str]:
     found = (artifact.data.get("status") for artifact in _lookups(result))
     return {status["purchaseRequestId"] for status in found if status}
+
+
+def _only_drafts(result: RunResult) -> bool:
+    """조회한 것이 등록 전 초안뿐인지. 초안의 빈 단계는 추천을 기다리는 단계와 구분되지 않는다."""
+    found = [status for artifact in _lookups(result) if (status := artifact.data.get("status"))]
+    return bool(found) and not any(status["erpPrNo"] for status in found)
 
 
 def _merge(lists: list[list[dict]]) -> list[dict]:
@@ -196,6 +208,8 @@ async def run_intent(
     if first.status != "DONE":
         return [first]
     clear, unclear, missed = _split_targets(first, text)
+    if not (clear or unclear or missed) and _only_drafts(first):
+        return [replace(first, answer=NOT_REGISTERED, reason="NOT_REGISTERED", artifacts=())]
     label = ", ".join(row["erpPrNo"] or "PR 번호 없음" for row in clear.values())
     if not unclear and not missed and (not clear or _status_ids(first) == clear.keys()):
         return [replace(first, answer=f"[{label}]\n{first.answer}") if clear else first]

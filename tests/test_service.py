@@ -15,6 +15,7 @@ from langchain_core.messages import AIMessage
 from pydantic import BaseModel
 
 from venfit_agent import chat, service
+from venfit_agent.clients import backend
 from venfit_agent.main import app as product
 from venfit_agent.roles import AGENTS
 from venfit_agent.service import install_errors, verify_caller
@@ -243,8 +244,11 @@ def test_token_never_leaks(issuer, caplog, capsys, status):
 
 
 @pytest.fixture
-def ask(issuer):
+def ask(issuer, monkeypatch, tmp_path):
     """제품 앱에 채팅을 보낸다. 모델 설정은 검사마다 새로 읽는다."""
+    (tmp_path / "token").write_text("tool-token")
+    monkeypatch.setenv("TOOL_API_URL", "http://backend:8081/tools/v1")
+    monkeypatch.setenv("TOOL_API_TOKEN_FILE", str(tmp_path / "token"))
 
     def post(token=None, **patch):
         headers = {"Authorization": f"Bearer {token}"} if token else {}
@@ -271,6 +275,42 @@ def test_r01_without_model_settings_is_503(issuer, ask, monkeypatch):
     response = ask(issuer.token(), channel="REQUESTER")
     assert refused(response, 503)
     assert response.json()["error"]["message"] == "모델 설정을 확인할 수 없습니다."
+
+
+@pytest.mark.parametrize("name", ["TOOL_API_URL", "TOOL_API_TOKEN_FILE"])
+def test_r01_without_tool_settings_is_503(issuer, ask, monkeypatch, name):
+    monkeypatch.setattr(chat, "local_anthropic_model", lambda: pytest.fail("모델을 만들면 안 됨"))
+    monkeypatch.delenv(name)
+    response = ask(issuer.token(), channel="REQUESTER")
+    assert refused(response, 503)
+    assert response.json()["error"]["message"] == "도구 API 설정을 확인할 수 없습니다."
+
+
+def test_r01_offers_the_status_lookup(issuer, ask, monkeypatch):
+    """제품 서버의 상태 질문이 실제 도구로 백엔드를 부르고, 받은 값으로 답한다."""
+    seen = []
+
+    async def send(url, method, path, headers, *, params=None, **_):
+        seen.append((method, url + path, headers["X-Pr-Id"], params))
+        found = {"purchaseRequestId": "pr-3", "erpPrNo": "PR-0003", "stage": "RFQ"}
+        return {"data": {"status": found | {"lines": [], "asOf": "2026-12-31T00:00:00Z"}}}
+
+    def reply(messages):
+        if messages[-1].type == "tool":
+            return AIMessage("견적 요청까지 끝났습니다.")
+        if messages[0].text.startswith(AGENTS["requester"].name):
+            call = {"name": "T-05", "args": {"item_name": "너트"}, "id": "c1"}
+            return AIMessage("", tool_calls=[call])
+        return AIMessage(json.dumps({"intents": ["STATUS"]}))
+
+    monkeypatch.setattr(backend, "send", send)
+    monkeypatch.setattr(chat, "local_anthropic_model", lambda: FixedChatModel(reply=reply))
+    draft = {"purchaseRequestId": "draft-01", "draftVersionNo": 1}
+    response = ask(issuer.token(), channel="REQUESTER", text="너트 건 어때?", **draft)
+    assert '"toolInvocationAllowed": true' in response.text
+    assert "[PR-0003]\\n견적 요청까지 끝났습니다." in response.text
+    url = "http://backend:8081/tools/v1/purchase-requests/draft-01/status"
+    assert seen == [("GET", url, "draft-01", {"itemName": "너트"})]
 
 
 def test_r01_answers_a_verified_requester(issuer, ask, monkeypatch):
