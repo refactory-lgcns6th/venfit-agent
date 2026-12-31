@@ -59,7 +59,7 @@ def test_requested_tools_do_not_replace_a_current_permission_check():
     [
         ("buyer", {"T-05", "T-06", "T-08", "T-09", "T-23", "T-26", "T-28"}),
         ("requester", {"T-05", "T-23", "T-26"}),
-        ("intake", {"T-02", "T-07", "T-27"}),
+        ("intake", {"T-02", "T-27"}),
         ("recommendation", {"T-07", "T-08", "T-09", "T-25", "T-28", "T-32"}),
         ("metadata", {"T-08", "T-09", "T-11", "T-12"}),
         ("quotation", {"T-01", "T-15", "T-26"}),
