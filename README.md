@@ -2,7 +2,7 @@
 
 벤핏의 고객사 환경에서 구매요청과 구매 담당자의 업무를 연결하는 Python 서비스 저장소입니다. Spring Boot 백엔드가 인증과 업무 처리를 맡고, AI 서비스는 FastAPI로 요청을 받아 LangGraph로 에이전트를 연결합니다. LangChain 미들웨어에서 모델과 도구 호출을 검사합니다.
 
-직접 질문하려면 [로컬 채팅 테스트](#로컬-채팅-테스트)를 실행하세요. [공통 실행 하네스](src/venfit_agent/harness/runtime.py)를 통해 모의 도구를 호출합니다. [R-01 채팅 API](src/venfit_agent/chat.py)는 로컬에서 모의 인증과 합성 데이터로 검증할 수 있습니다. 제품 서버는 Spring Boot의 [서비스 토큰](src/venfit_agent/service.py)을 확인하며, 지금은 요청자 채팅만 실행합니다. 조회 도구는 아직 연결하지 않았습니다. [R-02 작업 실행 API](src/venfit_agent/runs.py)는 견적 비교(`QUOTE_COMPARE`)만 실행하고 나머지 작업은 422로 거절합니다. [R-04 견적 항목 추출 API](src/venfit_agent/quotes.py)는 모델 설정이 있을 때만 응답합니다.
+직접 질문하려면 [로컬 채팅 테스트](#로컬-채팅-테스트)를 실행하세요. [공통 실행 하네스](src/venfit_agent/harness/runtime.py)를 통해 모의 도구를 호출합니다. [R-01 채팅 API](src/venfit_agent/chat.py)는 로컬에서 모의 인증과 합성 데이터로 검증할 수 있습니다. 제품 서버는 Spring Boot의 [서비스 토큰](src/venfit_agent/service.py)을 확인하며, 지금은 요청자 채팅만 실행합니다. 조회 도구는 구매요청 상태(T-05)만 연결했습니다. [R-02 작업 실행 API](src/venfit_agent/runs.py)는 견적 비교(`QUOTE_COMPARE`)만 실행하고 나머지 작업은 422로 거절합니다. [R-04 견적 항목 추출 API](src/venfit_agent/quotes.py)는 모델 설정이 있을 때만 응답합니다.
 
 [공통 실행 모듈 #8](https://github.com/refactory-lgcns6th/venfit-agent/issues/8)에서 오케스트레이터 2개와 업무 에이전트 5개를 [LangGraph에 등록](src/venfit_agent/orchestration.py)했습니다. 로컬 채팅에서는 역할별 위임과 차단을 확인할 수 있습니다. 업무별 판정과 실제 데이터 연동은 후속 작업입니다.
 
