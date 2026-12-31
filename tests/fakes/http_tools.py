@@ -14,6 +14,7 @@ from venfit_agent.clients.backend import ToolError, send
 from venfit_agent.harness.permissions import RunStoppedError
 from venfit_agent.harness.state import RunState
 from venfit_agent.orchestration import MetadataGrant
+from venfit_agent.tools.lookup import STATUS
 
 from .tools.server import headers
 
@@ -106,13 +107,12 @@ class HttpTools:
         return [self.lookup(name, vendor_id) for name in LOOKUPS]
 
     def requester_tools(self):
-        @tool("T-05", response_format="content_and_artifact")
+        @tool("T-05", description=STATUS, response_format="content_and_artifact")
         async def status(
             runtime: ToolRuntime[RunState],
             erp_pr_no: str | None = None,
             item_name: str | None = None,
         ) -> tuple[str, dict]:
-            """본인 구매요청의 진행 상태. 요청자가 PR 번호나 품목명을 말했으면 그 값을 넣는다. PR 번호와 품목명이 서로 다른 건이면 따로 조회한다."""
             scope = runtime.context.scope
             if (
                 scope.tenant_id,

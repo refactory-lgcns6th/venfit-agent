@@ -11,6 +11,7 @@ from fastapi import Depends, FastAPI
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, model_validator
 
+from .clients.backend import ToolClient
 from .consent import EVENT as CONSENT_EVENT
 from .consent import splitter
 from .harness import ExecutionHarness, RunContext, RunResult
@@ -22,6 +23,7 @@ from .orchestration import AgentGraph
 from .requester import CHOICE_EVENT, ROUTES, run_turn
 from .roles import AgentId
 from .service import ApiError, ErrorResponse, verify_caller
+from .tools.lookup import requester_tools
 
 logger = logging.getLogger(__name__)
 
@@ -79,10 +81,10 @@ class RequesterExecution:
 
 
 @lru_cache
-def _requester() -> tuple[AgentGraph, ExecutionHarness, ExecutionHarness]:
+def _requester(client: ToolClient) -> tuple[AgentGraph, ExecutionHarness, ExecutionHarness]:
     model = local_anthropic_model()
-    # shortcut: 연결한 조회 도구가 없어 상태 질문에는 확인하지 못했다고 답한다. T-05와 T-23을 만들면 넣는다.
-    harness = ExecutionHarness(model, lookup_permissions=role_permissions)
+    # shortcut: 지난 대화 검색(T-23)은 아직 없다. 만들면 requester_tools에 넣는다.
+    harness = ExecutionHarness(model, requester_tools(client), lookup_permissions=role_permissions)
     return AgentGraph(harness), classifier(model), splitter(model)
 
 
@@ -93,7 +95,12 @@ def resolve_chat(
     if turn.channel == "BUYER":
         raise ApiError(503, "POLICY_UNAVAILABLE", "구매 담당자 채팅은 아직 지원하지 않습니다.")
     try:
-        graph, intents, split = _requester()
+        client = ToolClient.configured()
+    except (KeyError, OSError, ValueError) as exc:
+        logger.error("도구 API 설정 확인 실패: %s", type(exc).__name__)
+        raise ApiError(503, "POLICY_UNAVAILABLE", "도구 API 설정을 확인할 수 없습니다.") from None
+    try:
+        graph, intents, split = _requester(client)
     except ValueError as exc:
         logger.error("모델 설정 확인 실패: %s", type(exc).__name__)
         raise ApiError(503, "POLICY_UNAVAILABLE", "모델 설정을 확인할 수 없습니다.") from None
