@@ -1,6 +1,7 @@
 """Opt-in local OTLP and Phoenix experiments.
 
-Experiments export only the allowlisted summary. Local chat adds steps and synthetic content.
+Tool experiments export only the allowlisted summary. Local chat and requester turns add steps
+and synthetic content.
 """
 
 import json

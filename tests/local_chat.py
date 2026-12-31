@@ -182,21 +182,25 @@ def requester_reply(messages) -> AIMessage:
     # 섞인 말에서는 이번 경로가 맡은 부분이 지시문에 적혀 있다.
     share = "다음 부분만 처리" in prompt
     if SHARES["STATUS"] in prompt if share else requester_lookup(text.replace(" ", "")):
-        again = re.search(r"이번에 답할 구매요청은 (.+?)이다", prompt)
-        searches = [{"erp_pr_no": no} for no in re.findall(r"PR-\d+", again[1] if again else text)]
-        if not again:
-            # "볼트 10개"처럼 수량이 붙은 품목은 새로 사 달라는 말이라 찾지 않는다.
-            searches += [{"item_name": n} for n in re.findall(rf"({ITEMS})(?!\s*\d)", text)]
-        return AIMessage(
-            content="",
-            tool_calls=[
-                {"name": "T-05", "args": args, "id": f"demo-{i}"}
-                for i, args in enumerate(searches or [{}])
-            ],
-        )
+        return status_calls(prompt, text)
     if SERVICE.search(text):
         return AIMessage(content="설치, 수리, 외주 같은 용역은 접수하지 않습니다.")
     return AIMessage(content="요청자 모드에서는 ‘볼트 10개 구매 요청’을 입력해 보세요.")
+
+
+def status_calls(prompt: str, text: str) -> AIMessage:
+    again = re.search(r"이번에 답할 구매요청은 (.+?)이다", prompt)
+    searches = [{"erp_pr_no": no} for no in re.findall(r"PR-\d+", again[1] if again else text)]
+    if not again:
+        # "볼트 10개"처럼 수량이 붙은 품목은 새로 사 달라는 말이라 찾지 않는다.
+        searches += [{"item_name": n} for n in re.findall(rf"({ITEMS})(?!\s*\d)", text)]
+    return AIMessage(
+        content="",
+        tool_calls=[
+            {"name": "T-05", "args": args, "id": f"demo-{i}"}
+            for i, args in enumerate(searches or [{}])
+        ],
+    )
 
 
 def buyer_reply(question: str, http=False) -> AIMessage:
@@ -433,7 +437,7 @@ async def execute(question, session=None, vendor_id=None):
     else:
         execution = mock_requester(turn, model, backend=backend)
     phoenix = local_phoenix()
-    # Only this function opts in. The R-01 route and experiments never collect content.
+    # Only this function and turn_eval opt in. The R-01 route never collects content.
     with collect_content() if phoenix else nullcontext() as content:
         start = time_ns()
         if buyer:

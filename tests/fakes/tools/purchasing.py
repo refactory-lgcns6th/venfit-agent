@@ -99,7 +99,7 @@ def status(ctx: Context, pr_id: PrId, request: Request):
         "status": {
             "purchaseRequestId": pr["purchaseRequestId"],
             "erpPrNo": pr["erpPrNo"],
-            "stage": "IN_PROGRESS",
+            "stage": pr.get("stage", "IN_PROGRESS"),
             "lines": [
                 {"erpItemCode" if k == "itemCode" else k: v for k, v in line.items()}
                 for line in lines
@@ -250,6 +250,11 @@ def draft(ctx: Context, pr_id: PrId, body: Draft, if_match: Annotated[str, Heade
     numbers = {ctx.require("line", key)["lineNo"]: key for key in pr["lines"]}
     if len({line.line_no for line in body.lines}) != len(body.lines):
         fail(422, "VALIDATION_FAILED")
+    edited = {e.purchase_request_line_id or numbers.get(e.line_no) for e in body.lines} - {None}
+    if edited and not ctx.line:
+        fail(422, "VALIDATION_FAILED")
+    if ctx.line and ctx.line not in edited:
+        fail(404, "NOT_FOUND")
     for edit in body.lines:
         key = edit.purchase_request_line_id or numbers.get(edit.line_no)
         if key:
