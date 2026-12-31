@@ -123,7 +123,7 @@ def test_code_links_names_that_differ_only_in_spacing_and_letter_case():
         # One letter in the other case is often another dimension, so the model decides.
         ("T", "t", False),
         ("D1", "d1", False),
-        ("길이 L", "길이 l", False),
+        ("지름 D", "지름 d", False),
         ("압력", "압력 범위", False),
     ],
 )

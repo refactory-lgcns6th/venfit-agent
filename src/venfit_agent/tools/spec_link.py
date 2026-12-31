@@ -136,7 +136,11 @@ def _links(answer: str, candidates: list[CatalogSpec]) -> Links:
 
 
 def _same_name(asked: str, name: str) -> bool:
-    """Equal except for spaces and letter case. A lone letter keeps its case: T and t differ."""
+    """Equal except for spaces and letter case.
+
+    A name with a single Latin letter keeps its case, with or without Korean words: 지름 D and
+    지름 d are often the outer and the inner diameter.
+    """
     asked, name = ("".join(unicodedata.normalize("NFKC", text).split()) for text in (asked, name))
     lone = sum(letter.lower() != letter.upper() for letter in asked) == 1
     return asked == name if lone else asked.casefold() == name.casefold()
