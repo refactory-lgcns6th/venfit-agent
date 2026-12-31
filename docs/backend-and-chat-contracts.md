@@ -32,12 +32,13 @@ R-01은 SSE를 열기 전에 [현재 도구 권한](agent-roles-and-boundaries.m
 
 R-05 `POST /convert`는 에이전트가 아니라 [PDF 변환 서버](../src/venfit_agent/converter.py)가 받는다. PDF 원본(`application/pdf`)을 보내면 `{markdown, scanned}`를 반환한다. 서비스 계정 토큰을 확인하고, 변환 중이면 바로 503, 읽을 수 없거나 한도를 넘은 PDF는 422로 거절하고 이유를 `error.message`에 적는다.
 
-[작업 실행 경로](../src/venfit_agent/runs.py)는 R-02를 받으면 작업이 끝나기 전에 202를 반환하고, 같은 프로세스에서 실행한 뒤 T-34로 결과를 알린다. 지금은 `QUOTE_COMPARE`(T-17)와 `REINQUIRY_DRAFT`(T-35, T-14)를 실행하며 나머지 작업은 422로 거절한다.
+[작업 실행 경로](../src/venfit_agent/runs.py)는 R-02를 받으면 작업이 끝나기 전에 202를 반환하고, 같은 프로세스에서 실행한 뒤 T-34로 결과를 알린다. 지금은 `VENDOR_RECOMMEND`(T-28, T-07), `QUOTE_COMPARE`(T-17), `REINQUIRY_DRAFT`(T-35, T-14)를 실행하며 나머지 작업은 422로 거절한다.
 
 - **중복:** 같은 `taskRunId`를 다시 받으면 실행 중이거나 끝난 업무를 다시 시작하지 않는다. 기록은 프로세스 메모리에만 있어 다른 파드나 재시작 뒤에는 막지 못한다.
 - **재개:** 체크포인트가 없어 실행 중이 아닌 작업의 `resume=true`는 `409 NOT_RESUMABLE`로 거절한다.
 - **종료 보고:** 성공은 `DONE`, 실패는 `FAILED`와 백엔드 오류 코드를 보낸다. 하네스가 정책·형식 위반으로 멈춘 실행은 `STOPPED`와 그 사유를 보낸다. 연결 오류와 5xx는 약 30초에 걸쳐 최대 5회 보낸다. 그래도 실패한 작업은 같은 요청이 다시 오면 처음부터 다시 실행한다. 백엔드는 202를 받지 못한 요청만 다시 보내므로, 이미 접수된 작업은 `RUNNING`으로 남을 수 있다. 서버를 종료하면 10초까지 기다리고, 끝내지 못한 작업은 `FAILED`(`SERVER_SHUTDOWN`)로 알린다.
-- **도구 헤더:** `X-Pr-Id`는 R-02의 `purchaseRequestId`, `X-Stage`는 작업 이름으로 정한다. 견적 비교는 `COMPARE`, 재문의 초안은 `REPLY`다.
+- **도구 헤더:** `X-Pr-Id`는 R-02의 `purchaseRequestId`, `X-Stage`는 작업 이름으로 정한다. 업체 추천은 `RECOMMEND`, 견적 비교는 `COMPARE`, 재문의 초안은 `REPLY`다.
+- **업체 추천:** [실행 뼈대](../src/venfit_agent/tools/recommendation.py)는 평가 조건과 후보 업체를 차례로 조회한다. 후보가 0건이면 `DONE`으로 끝낸다. 후보가 있으면 평가와 저장(T-13)이 구현되기 전까지 `FAILED`(`EVALUATION_NOT_IMPLEMENTED`)로 끝낸다. 조회에 실패하거나 응답 형식이 틀리면 후보 0건으로 보지 않고 `FAILED`로 끝낸다. 품목명은 R-02의 `itemName`으로 받는다. 백엔드가 보내기 전까지는 선택 값이며(refactory-lgcns6th/venfit-backend#379), 없으면 조회하지 않고 `FAILED`(`ITEM_NAME_MISSING`)로 끝낸다.
 - **재문의 초안:** [작성 코드](../src/venfit_agent/tools/reinquiry_mail.py)는 담당자가 고른 항목만 묻는다. 모델은 제목, 인사말, 맺음말만 쓰고 품목, 수량, 물을 항목은 코드가 적는다. 백엔드가 회신을 앞 견적과 합치지 않으므로 전체 견적서를 다시 요청한다. 모델이 110초 안에 쓰지 못하면 `STOPPED`(`TIME_LIMIT`)로 끝낸다. T-14 저장은 다시 보내지 않는다.
 - **설정:** `TOOL_API_URL`이나 `TOOL_API_TOKEN_FILE`을 쓸 수 없으면 작업을 받지 않고 503을 반환한다.
 

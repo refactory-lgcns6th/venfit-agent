@@ -27,7 +27,7 @@ ID = str(uuid4())
 COMPARE = {"task": "QUOTE_COMPARE", "input": {"quoteId": ID}}
 # Synthetic input for every task name in R-02.
 INPUTS = {
-    "VENDOR_RECOMMEND": {"evalRunId": ID},
+    "VENDOR_RECOMMEND": {"evalRunId": ID, "itemName": "볼밸브"},
     "RECOMMEND_MORE": {"evalRunId": ID, "shownRound": 1},
     "RECOMMEND_RERUN": {"evalRunId": ID},
     "EVIDENCE_COLLECT": {"evalRunId": ID, "targets": [{"vendor": "sample"}]},
@@ -55,7 +55,8 @@ class Tools:
 
     def __init__(self):
         self.calls, self.compare = [], (200, {"data": {}})
-        self.rfq = {}  # T-35
+        self.rfq = {}  # T-35, or T-28 for a recommendation
+        self.read_status = 200
         self.finish, self.finish_delay = [200], 0  # The last status repeats.
         self.open = threading.Event()
         self.open.set()
@@ -80,7 +81,7 @@ class Tools:
 
             def do_GET(handler):
                 self.calls.append((handler.path.removeprefix("/tools/v1"), handler.headers, None))
-                handler.send_response(200)
+                handler.send_response(self.read_status)
                 handler.end_headers()
                 handler.wfile.write(json.dumps({"data": self.rfq}).encode())
 
@@ -276,6 +277,87 @@ def test_reinquiry_ends_when_the_model_never_answers(tools, monkeypatch):
         assert post(client, reinquiry("moq")).status_code == 202
     assert tools.finishes() == [{"status": "STOPPED", "reason": "TIME_LIMIT"}]
     assert not [path for path, _, _ in tools.calls if path == "/mail-drafts"]
+
+
+SPEC = {"specName": "호칭경", "value": "50", "unit": "A"}
+# Synthetic T-28 answer.
+EVALUATION = {
+    "runs": [
+        {
+            "evalRunId": ID,
+            "criteria": [
+                {"criterionKey": "SPEC_1", "metaCode": "product_spec", "value": SPEC},
+                {"criterionKey": "CAPABILITY", "value": None},
+            ],
+        }
+    ]
+}
+NOT_EVALUATED = {"status": "FAILED", "reason": "EVALUATION_NOT_IMPLEMENTED"}
+
+
+@pytest.fixture
+def recommend(tools):
+    tools.rfq = EVALUATION
+    return body(task="VENDOR_RECOMMEND", input=INPUTS["VENDOR_RECOMMEND"])
+
+
+@pytest.mark.parametrize(
+    ("candidates", "report"),
+    [([], {"status": "DONE", "reason": None}), ([{"vendorId": 1}], NOT_EVALUATED)],
+)
+def test_recommendation_reads_criteria_then_candidates(tools, recommend, candidates, report):
+    tools.compare = 200, {"data": {"candidates": candidates}}
+    with TestClient(app) as client:
+        assert post(client, recommend).status_code == 202
+        wait_until(tools.finishes)
+        assert post(client, recommend).status_code == 202
+    line = recommend["purchaseRequestLineId"]
+    search = {
+        "purchaseRequestLineId": line,
+        "specs": {"category": ["볼밸브"], "specList": [SPEC]},
+        "terms": [],
+        "embeddingModelId": "amazon.titan-embed-text-v2:0",
+    }
+    assert [(path, sent) for path, _, sent in tools.calls] == [
+        (f"/purchase-request-lines/{line}/recommendation?evalRunId={ID}", None),
+        ("/vendors/candidates", search),
+        (f"/runs/{recommend['taskRunId']}/finish", report),
+    ]
+    for _, headers, _ in tools.calls:
+        assert (headers["X-Agent-Id"], headers["X-Stage"]) == ("recommendation", "RECOMMEND")
+
+
+@pytest.mark.parametrize(
+    ("change", "calls", "reason"),
+    [
+        ({"read_status": 500}, 1, "HTTP_500"),
+        ({"rfq": {"runs": []}}, 1, "EVALUATION_MISMATCH"),
+        (
+            {"rfq": {"runs": [{"evalRunId": str(uuid4()), "criteria": []}]}},
+            1,
+            "EVALUATION_MISMATCH",
+        ),
+        ({"rfq": {}}, 1, "ValidationError"),
+        ({"compare": (503, {"error": {"code": "SEARCH_UNAVAILABLE"}})}, 2, "SEARCH_UNAVAILABLE"),
+        ({"compare": (200, {"data": {}})}, 2, "ValidationError"),
+    ],
+)
+def test_failed_lookup_is_never_reported_as_no_candidates(tools, recommend, change, calls, reason):
+    for name, value in change.items():
+        setattr(tools, name, value)
+    with TestClient(app) as client:
+        assert post(client, recommend).status_code == 202
+    assert tools.finishes() == [{"status": "FAILED", "reason": reason}]
+    assert len(tools.calls) == calls + 1
+
+
+def test_recommendation_without_an_item_name_fails_before_any_lookup(tools):
+    run = body(task="VENDOR_RECOMMEND", input={"evalRunId": ID})
+    with TestClient(app) as client:
+        assert post(client, run).status_code == 202
+    assert [sent for _, _, sent in tools.calls] == [
+        {"status": "FAILED", "reason": "ITEM_NAME_MISSING"}
+    ]
 
 
 @pytest.mark.parametrize(
