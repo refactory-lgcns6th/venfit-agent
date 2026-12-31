@@ -55,9 +55,12 @@ class Session:
     run: str = "run-demo"
     scenario: str = "partial"
     lock: Lock = field(default_factory=Lock)
+    closing: bool = False
 
     def run_sql(self, sql, values):
         with self.lock:
+            if self.closing:
+                raise sqlite3.ProgrammingError("닫는 중인 연결")
             return self.db.execute(sql, values).fetchall()
 
     def get(self, kind, key, default=None):
@@ -135,13 +138,15 @@ def session(request: Request):
         h.get("X-Demo-Scenario", "partial"),
     )
     try:
-        with db:
-            # Reserve the write lock before reading versions, quotas and idempotency records.
-            db.execute("BEGIN IMMEDIATE" if request.method != "GET" else "BEGIN")
-            ctx.authorize(request)
-            yield ctx
+        # Reserve the write lock before reading versions, quotas and idempotency records.
+        db.execute("BEGIN IMMEDIATE" if request.method != "GET" else "BEGIN")
+        ctx.authorize(request)
+        yield ctx
+        db.commit()
     finally:
         # 취소된 요청의 스레드가 아직 조회 중일 수 있다. 조회 중에 닫으면 파이썬이 비정상 종료된다.
+        # 확정하지 않은 저장은 닫을 때 버려진다. 따로 되돌리면 그 뒤의 저장이 남을 수 있다.
+        ctx.closing = True
         with ctx.lock:
             db.close()
 
