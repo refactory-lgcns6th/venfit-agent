@@ -51,7 +51,7 @@ _BASE = [
     ("Pa", "pressure", 1, 0, "mhkMG"),
     ("Mpa|MPA|N/mm2", "pressure", 1e6, 0, ""),
     ("bar|bars|barg", "pressure", 1e5, 0, "m"),
-    ("psi|psig|psia", "pressure", 6894.757293168361, 0, ""),
+    ("psi|psig", "pressure", 6894.757293168361, 0, ""),
     ("kgf/cm2|kg/cm2", "pressure", 98066.5, 0, ""),
     ("atm", "pressure", 101325, 0, ""),
     ("mmHg", "pressure", 133.322387415, 0, ""),
@@ -379,7 +379,7 @@ def current_kinds(text: str) -> set[str]:
 
 # Words that say nothing about the value itself.
 _STOP = {"타입", "type", "형식", "사양", "규격", "제품", "방식", "등급", "for", "of", "the", "and"}
-_STOP |= {"or", "in", "to", "with", "x", "etc", "이상", "이하", "ip", "iec", "ec"}
+_STOP |= {"or", "in", "to", "with", "x", "etc", "ip", "iec", "ec"}
 _SIZE_NAME = re.compile(
     r"size|inlet|outlet|suction|discharge|thread|port|pipe|connection|\bin\b|\bout\b"
     r"|구경|나사|포트|접속|관경|크기|사이즈|치수|압력포트",
@@ -415,7 +415,9 @@ def normalize_text(text: str) -> str:
     """Equal results mean the same value: 4-20 and 4~20, but not 420 or -10 and 10."""
     text = _strip_sign(_tidy(text))
     text = re.sub(rf"(?<=\d)\s*[~-]\s*(?=[\d{_MINUS}])|(?<=\d)\s+(?=\d)", "~", text)
-    return re.sub(rf"[^\w./%\",~±°{_MINUS}]|_", "", text)
+    # Only marks without a meaning go away, and never so that two numbers become one.
+    text = re.sub(r"(?<=\d)[\s()\[\]{}·_-]+(?=\d)", "|", text)
+    return re.sub(r"[\s()\[\]{}·_-]", "", text)
 
 
 # Comparisons that a value with 이상, 이하 or equality cannot express.
@@ -434,6 +436,21 @@ class TextNumber:
     low: float
     high: float
     position: int | None = None  # Side of a size such as 96x48x112.
+
+
+def _split_words(text: str) -> list[str]:
+    """Keep what changes the meaning of a number: its sign, 1:10, 4~20, 40x50 and %."""
+    text = _strip_sign(text)
+    text = re.sub(r"(?<=[a-z0-9ø])(?=[가-힣])|(?<=[가-힣])(?=[a-z0-9ø])", " ", text)
+    text = re.sub(rf"(?<=\d)\s*[~-]\s*(?=[\d{_MINUS}])", "~", text)
+    text = re.sub(r"(?<=\d)\s*([:x*])\s*(?=\d)", r"\1", text)
+    text = re.sub(rf"([{_MINUS}±])\s+(?=\d)", r"\1", text)
+    text = re.sub(r"(?<=\d)\s+(?=%)", "", text)
+    text = re.sub(r"([<>≤≥])", r" \1 ", text)
+    text = re.sub(r"(?<!\d):|:(?!\d)|(?<![a-z])\+|_", " ", text)
+    text = re.sub(r"(?<![\d.])\.(?=\d)", "0.", text)
+    words = (w.rstrip(".") for w in re.split(rf"[^\w.:~*%+±<>≤≥{_MINUS}]+", text))
+    return [w for w in words if w and w not in _STOP]
 
 
 def read_text(name: str, raw: str) -> tuple[list[TextNumber], list[str]]:
@@ -572,11 +589,7 @@ def read_text(name: str, raw: str) -> tuple[list[TextNumber], list[str]]:
         lambda m: words.append(m[1] + m[2]),
     )
     text = re.sub(r"\bflg\b", "flange", text)
-    text = re.sub(r"(?<=[a-z0-9ø])(?=[가-힣])|(?<=[가-힣])(?=[a-z0-9ø])", " ", text)
-    for word in re.split(r"[^0-9a-z가-힣一-龥.ø]+", text):
-        word = word.strip(".")
-        if word and word not in _STOP:
-            words.append(word)
+    words.extend(_split_words(text))
 
     if partial:  # The numbers left may be only a part of the value.
         numbers = [n for n in numbers if n.position is not None]

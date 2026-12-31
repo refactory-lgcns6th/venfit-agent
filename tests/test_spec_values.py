@@ -86,7 +86,7 @@ def test_unknown_unit_keeps_its_spelling():
 
 
 @pytest.mark.parametrize(
-    "unit", ["GPM", "NM", "MW ", "mpa", "K", "Min", "M", "C", "MJ", "MV", "MA", "bara"]
+    "unit", ["GPM", "NM", "MW ", "mpa", "K", "Min", "M", "C", "MJ", "MV", "MA", "bara", "psia"]
 )
 def test_ambiguous_unit_is_not_guessed(unit):
     # MW is exact and mW is exact; only other spellings of them are ambiguous.
@@ -144,7 +144,11 @@ def test_pipe_size_is_also_read_as_nominal_diameter(name, value, size):
         ("Outlet Size", "NH40(F)", {}, ["nh40", "f"]),
         ("제어출력", "PNP오픈콜렉터", {}, ["pnp", "오픈콜렉터"]),
         ("재질", "STS 316", {}, ["sts", "316"]),
-        ("보호구조", "IP44 이상", {"ip": [44]}, []),
+        ("보호구조", "IP44 이상", {"ip": [44]}, ["이상"]),
+        ("출력", "-10 bar", {}, ["−10", "bar"]),
+        ("비율", "1 : 10", {}, ["1:10"]),
+        ("정밀도", "±.5 %", {}, ["±0.5%"]),
+        ("크기", "40 x 50", {}, ["40x50"]),
         ("Outlet Size", "3″FLANGE", {"nominal_pipe": [80]}, ["flange"]),
         ("Outlet Size", "NH3”(F)", {"nominal_pipe": [80]}, ["nh", "f"]),
         ("Size(Male X Male)", "NH3-1/2” x NH2-1/2”", {"nominal_pipe": [90, 65]}, ["nh"]),
@@ -188,6 +192,11 @@ def test_reads_text_as_numbers_and_words(name, raw, numbers, words):
         ("-10℃", "10℃", False),
         ("1½", "11/2", False),
         ("10㎛", "10m", False),
+        ("<10mm", ">10mm", False),
+        ("<10mm", "10mm", False),
+        ("1:10", "110", False),
+        ("1(10)", "110", False),
+        ("SUS-304", "sus 304", True),
     ],
 )
 def test_normalized_text_is_equal_only_for_the_same_value(a, b, same):

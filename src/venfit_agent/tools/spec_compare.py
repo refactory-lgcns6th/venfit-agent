@@ -77,7 +77,7 @@ OPTIONAL MATCH (v)-[:HAS_NUMBER]->(n:SpecNumber)
 WHERE n.role = '기본값' AND n.quantity = $quantity AND ($quantity <> ''
   OR ($unitText <> '' AND replace(replace(replace(toLower(s.specName), ' ', ''), '[', '('), ']', ')')
     CONTAINS '(' + $unitText + ')')
-  OR ($unitText = '' AND NOT s.specName CONTAINS '(' AND NOT s.specName CONTAINS '['))
+  OR ($unitText = '' AND v.status <> '단위 모름' AND NOT s.specName CONTAINS '(' AND NOT s.specName CONTAINS '['))
 WITH v, n,
   CASE WHEN n.bound = 'max' AND {_LIMIT} THEN -1e300 ELSE n.minValue END AS low,
   CASE WHEN n.bound = 'min' AND {_LIMIT} THEN 1e300 ELSE n.maxValue END AS high
@@ -89,11 +89,15 @@ RETURN v.listingItemId AS listingItemId, collect({{productSpecId: v.productSpecI
   evidenceId: v.evidenceId, rawValue: v.rawValue, status: v.status, met: met}}) AS values LIMIT {ROWS}"""
 
 
+# ±1 % says how far a value may be off, so it is not a range that holds 0.5 %.
+_TOLERANCE = "(NOT $tolerance AND v.rawValue CONTAINS '±' AND low = -high AND high > 0)"
+
+
 def _one_number(condition: str) -> str:
     # Options (220/380 V) need one match. Other values with several numbers must agree.
     return (
         _NUMBERS
-        + f"WITH v, collect(CASE WHEN n IS NULL THEN null ELSE {condition} END) AS found"
+        + f"WITH v, collect(CASE WHEN n IS NULL OR {_TOLERANCE} THEN null ELSE {condition} END) AS found"
         + """
 WITH v, CASE WHEN size(found) = 0 THEN null
   WHEN v.layout = '선택지' AND any(x IN found WHERE x) THEN true
@@ -106,9 +110,9 @@ def _sizes(condition: str) -> str:
     return (
         _NUMBERS
         + f"""WITH v, collect(low) AS lows, collect(high) AS highs
-WITH v, CASE WHEN size(lows) = 0 OR (size(lows) > 1 AND v.layout <> '치수') THEN null
-  WHEN size(lows) <> size($lows) THEN false
-  ELSE all(i IN range(0, size(lows) - 1) WHERE {condition}) END AS met"""
+WITH v, CASE WHEN size(lows) = 0 OR v.layout <> '치수' THEN null
+  WHEN any(i IN range(0, size(lows) - 1) WHERE i < size($lows) AND NOT {condition}) THEN false
+  WHEN size(lows) <> size($lows) THEN null ELSE true END AS met"""
         + _VALUES
     )
 
@@ -124,6 +128,10 @@ RANGE = _one_number(
     f"ELSE ({_at_least('$low', 'low')} AND {_at_least('high', '$high')}) END"
 )
 WITHIN = _one_number(f"({_at_least('$high', 'high')} AND {_at_least('low', '$low')})")
+SAME_TOLERANCE = _one_number(
+    f"CASE WHEN {_at_least('$high', 'high')} AND {_at_least('high', '$high')} "
+    f"AND low = -high THEN true ELSE null END"
+)
 SIZES = {
     "이상": _sizes(_at_least("highs[i]", "$lows[i]")),
     "이하": _sizes(_at_least("$lows[i]", "lows[i]")),
@@ -143,24 +151,45 @@ _SAME = """n.quantity = x.quantity AND (x.quantity <> 'length'
     OR (x.position IS NOT NULL AND v.layout = '치수' AND n.order = x.position))"""
 
 
-# "브레이크 없음" holds the word 브레이크 but does not mean it.
-_NEGATIVE = "['없', '아님', '아닌', '불가', '미포함', '제외', '별도', '별매', '옵션', '선택', "
-_NEGATIVE += "'not', 'non', 'without', 'except', 'excl', 'optional']"
+# Beside a number: "DC24V 불가" is not 24 V.
+_NEGATIVE = ["없", "아님", "아닌", "불", "미", "해당", "제외", "별도", "별매", "옵션", "선택"]
+_NEGATIVE += ["no", "n/a", "without", "except", "excl", "optional"]
+# "10 mm 이하" is a limit, not a value of 10 mm.
+_LIMITS = ["이상", "이하", "이내", "미만", "초과", "최대", "최소", "약", "<", ">", "≤", "≥"]
+_LIMITS += ["max", "min", "less", "more", "over", "under", "up", "approx", "about"]
+# Except that "최대 1500 rpm" answers "1000 rpm 이상", and 최소 answers 이하.
+_ANSWERED = {"이상": ("최대", "max"), "이하": ("최소", "min"), "같음": ()}
 
 
-def _text(condition: str) -> str:
-    # A missing word stays unknown because it may be written in another language.
+def _text(op: str, condition: str) -> str:
+    # A missing word stays unknown because it may be written in another language. So does an extra
+    # word next to a requested word, because it may deny it (브레이크 불포함) or narrow it (304 L).
+    within = f"{_at_least('x.maxValue', 'n.maxValue')} AND {_at_least('n.minValue', 'x.minValue')}"
+    same = f"{within} AND {_at_least('n.maxValue', 'x.maxValue')}"
+    tolerance = within if op == "이하" else same
     return (
         f"""MATCH (s:Spec {{specName: $specName}})-[:HAS_VALUE]->(v:SpecValue)
 WHERE v.listingItemId IN $listingItemIds AND v.specType = '범주'
 WITH v, [(v)-[:HAS_NUMBER]->(n:SpecNumber) |
   n {{.quantity, .minValue, .maxValue, .order}}] AS numbers
-WITH v, [x IN $numbers | CASE WHEN none(n IN numbers WHERE {_SAME}) THEN null
-    ELSE any(n IN numbers WHERE {_SAME} AND {condition}) END]
+WITH v, [x IN $numbers | CASE
+    WHEN x.tolerance THEN
+      CASE WHEN any(n IN numbers WHERE {_SAME} AND n.minValue < n.maxValue AND {tolerance})
+      THEN true ELSE null END
+    WHEN none(n IN numbers WHERE {_SAME}) THEN null
+    WHEN any(n IN numbers WHERE {_SAME} AND n.minValue = -n.maxValue AND n.maxValue > 0
+      AND v.rawValue CONTAINS '±') THEN null
+    WHEN any(n IN numbers WHERE {_SAME} AND {condition}) THEN true
+    WHEN x.minValue < x.maxValue AND any(n IN numbers WHERE {_SAME} AND n.minValue = n.maxValue)
+    THEN null ELSE false END]
   + [w IN $words | CASE WHEN w IN v.words THEN true ELSE null END]
-  + [w IN v.words WHERE NOT w IN $words AND any(no IN {_NEGATIVE} WHERE w STARTS WITH no) | null]
+  + [w IN v.words WHERE NOT w IN $words AND (any(no IN $negative WHERE w STARTS WITH no)
+      OR ($wordsAsked AND w =~ '[^0-9]+')) | null]
+  + CASE WHEN $sides > 0 AND v.layout = '치수' AND size(numbers) <> $sides THEN [null] ELSE [] END
   AS found
-WITH v, CASE WHEN $norm <> '' AND v.norm = $norm THEN true WHEN any(x IN found WHERE NOT x) THEN false
+WITH v, CASE WHEN v.norm IN $norms THEN true
+  WHEN any(w IN v.words WHERE any(limit IN $limits WHERE w STARTS WITH limit)) THEN null
+  WHEN any(x IN found WHERE NOT x) THEN false
   WHEN size(found) = 0 OR any(x IN found WHERE x IS NULL) THEN null ELSE true END AS met"""
         + _VALUES
     )
@@ -168,10 +197,11 @@ WITH v, CASE WHEN $norm <> '' AND v.norm = $norm THEN true WHEN any(x IN found W
 
 TEXT = {
     "같음": _text(
-        f"{_at_least('x.minValue', 'n.minValue')} AND {_at_least('n.maxValue', 'x.maxValue')}"
+        "같음",
+        f"{_at_least('x.minValue', 'n.minValue')} AND {_at_least('n.maxValue', 'x.maxValue')}",
     ),
-    "이상": _text(f"{_at_least('n.maxValue', 'x.minValue')} AND {_ip('>=')}"),
-    "이하": _text(f"{_at_least('x.maxValue', 'n.minValue')} AND {_ip('<=')}"),
+    "이상": _text("이상", f"{_at_least('n.maxValue', 'x.minValue')} AND {_ip('>=')}"),
+    "이하": _text("이하", f"{_at_least('x.maxValue', 'n.minValue')} AND {_ip('<=')}"),
 }
 
 
@@ -184,6 +214,8 @@ def number_query(requested: Requested, numbers: Numbers | None) -> tuple[str, di
         query = ONE_NUMBER[requested.op]
     elif requested.op == "이하" and abs(low + high) <= 1e-9 * abs(high):
         query = WITHIN
+    elif "±" in requested.text:
+        query = SAME_TOLERANCE
     else:
         query = RANGE
     return query, {
@@ -193,6 +225,7 @@ def number_query(requested: Requested, numbers: Numbers | None) -> tuple[str, di
         "low": low,
         "high": high,
         "lows": [low for low, _ in spans],
+        "tolerance": "±" in requested.text,
     }
 
 
@@ -200,15 +233,21 @@ def text_query(requested: Requested, spec_name: str) -> tuple[str, dict]:
     numbers, words = read_text(spec_name, requested.text)
     if has_other_comparison(requested.text):
         numbers, words = [], [requested.text]  # Only the same writing can be judged.
+    same = {normalize_text(requested.text), normalize_text(requested.text + requested.op)}
     return TEXT[requested.op], {
-        "norm": normalize_text(requested.text),
+        "norms": sorted(same - {"", "같음"}),
         "words": words,
+        "wordsAsked": bool(set(words) - {"ac", "dc"}),
+        "negative": _NEGATIVE,
+        "limits": [w for w in _LIMITS if w not in _ANSWERED[requested.op]],
+        "sides": sum(n.position is not None for n in numbers),
         "numbers": [
             {
                 "quantity": n.quantity,
                 "minValue": n.low,
                 "maxValue": n.high,
                 "position": n.position,
+                "tolerance": "±" in requested.text and n.low == -n.high,
             }
             for n in numbers
         ],
@@ -267,6 +306,10 @@ async def compare_spec(
     unknown = [i for i, values in found.items() if all(v.met in unproven for v in values)]
     if requested.nominal and requested.nominal != first and unknown:
         found |= await judge(*number_query(requested, requested.nominal), unknown)
+    elif requested.pipe and first and first.quantity == "length":
+        # 30 in has no entry in our nominal table, yet it may be the same pipe as 750 mm.
+        for item, values in found.items():
+            found[item] = [v.model_copy(update={"met": v.met or None}) for v in values]
     if first and first.quantity == "voltage":
         asked_kinds = current_kinds(f"{asked.spec_name} {requested.text} {asked.unit or ''}")
         for item, values in found.items():
