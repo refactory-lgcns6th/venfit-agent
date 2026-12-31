@@ -1,11 +1,10 @@
 """Recommend vendors for one line: criteria (T-28), candidates (T-07), then evaluation."""
 
+import os
 from uuid import UUID
 
 from ..clients.backend import ToolClient
 from .rfq_mail import Input
-
-EMBEDDING_MODEL = "amazon.titan-embed-text-v2:0"
 
 
 class RecommendationFailed(Exception):
@@ -47,7 +46,11 @@ async def read_criteria(
 
 
 async def find_candidates(
-    tools: ToolClient, caller: dict[str, str], item_name: str, criteria: list[Criterion]
+    tools: ToolClient,
+    caller: dict[str, str],
+    item_name: str,
+    criteria: list[Criterion],
+    embedding_model: str,
 ) -> list[dict[str, object]]:
     specs = [c.value for c in criteria if c.meta_code == "product_spec"]
     # shortcut: only the local mock T-07 finds vendors by category; send terms with embeddings
@@ -56,7 +59,7 @@ async def find_candidates(
         "purchaseRequestLineId": caller["line_id"],
         "specs": {"category": [item_name], "specList": specs},
         "terms": [],
-        "embeddingModelId": EMBEDDING_MODEL,
+        "embeddingModelId": embedding_model,
     }
     found = await tools.call("POST", "/vendors/candidates", **caller, payload=payload)
     return Found.model_validate(found["data"]).candidates
@@ -65,7 +68,10 @@ async def find_candidates(
 async def recommend(
     tools: ToolClient, caller: dict[str, str], eval_run_id: UUID, item_name: str
 ) -> None:
+    embedding_model = os.getenv("TERM_EMBEDDING_MODEL_ID")
+    if not embedding_model:
+        raise RecommendationFailed("EMBEDDING_MODEL_MISSING")
     criteria = await read_criteria(tools, caller, eval_run_id)
-    if await find_candidates(tools, caller, item_name, criteria):
+    if await find_candidates(tools, caller, item_name, criteria, embedding_model):
         # The backend closes a DONE run without saved vendors as "no vendor fits".
         raise RecommendationFailed("EVALUATION_NOT_IMPLEMENTED")

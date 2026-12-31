@@ -296,7 +296,8 @@ NOT_EVALUATED = {"status": "FAILED", "reason": "EVALUATION_NOT_IMPLEMENTED"}
 
 
 @pytest.fixture
-def recommend(tools):
+def recommend(tools, monkeypatch):
+    monkeypatch.setenv("TERM_EMBEDDING_MODEL_ID", "test-embedding")
     tools.rfq = EVALUATION
     return body(task="VENDOR_RECOMMEND", input=INPUTS["VENDOR_RECOMMEND"])
 
@@ -316,7 +317,7 @@ def test_recommendation_reads_criteria_then_candidates(tools, recommend, candida
         "purchaseRequestLineId": line,
         "specs": {"category": ["볼밸브"], "specList": [SPEC]},
         "terms": [],
-        "embeddingModelId": "amazon.titan-embed-text-v2:0",
+        "embeddingModelId": "test-embedding",
     }
     assert [(path, sent) for path, _, sent in tools.calls] == [
         (f"/purchase-request-lines/{line}/recommendation?evalRunId={ID}", None),
@@ -351,13 +352,17 @@ def test_failed_lookup_is_never_reported_as_no_candidates(tools, recommend, chan
     assert len(tools.calls) == calls + 1
 
 
-def test_recommendation_without_an_item_name_fails_before_any_lookup(tools):
-    run = body(task="VENDOR_RECOMMEND", input={"evalRunId": ID})
+@pytest.mark.parametrize("missing", ["ITEM_NAME_MISSING", "EMBEDDING_MODEL_MISSING"])
+def test_recommendation_without_what_it_needs_fails_before_any_lookup(
+    tools, recommend, monkeypatch, missing
+):
+    if missing == "ITEM_NAME_MISSING":
+        recommend["input"] = {"evalRunId": ID}
+    else:
+        monkeypatch.delenv("TERM_EMBEDDING_MODEL_ID")
     with TestClient(app) as client:
-        assert post(client, run).status_code == 202
-    assert [sent for _, _, sent in tools.calls] == [
-        {"status": "FAILED", "reason": "ITEM_NAME_MISSING"}
-    ]
+        assert post(client, recommend).status_code == 202
+    assert [sent for _, _, sent in tools.calls] == [{"status": "FAILED", "reason": missing}]
 
 
 @pytest.mark.parametrize(
