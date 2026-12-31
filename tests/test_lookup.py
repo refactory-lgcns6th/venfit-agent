@@ -293,6 +293,30 @@ def test_request_found_after_dropping_the_condition_is_asked_back(run, text, mis
     assert "업체 추천" not in result.answer
 
 
+@pytest.mark.parametrize(
+    ("rows", "text", "names"),
+    [
+        # 말한 이름으로 못 찾은 뒤 모델이 이름을 바꿔 찾았다.
+        ([], "저번에 장갑 얘기한 건 어떻게 됐어?", ["장갑", "글러브"]),
+        # 규격이 붙은 품목명은 요청자가 말한 이름으로 확인되지 않는다.
+        ([], "지난주에 얘기한 M8볼트 건 어떻게 됐어?", ["볼트"]),
+        ([MOTOR], "지난번 건 어떻게 됐어?", ["볼트"]),
+    ],
+)
+def test_picked_request_missing_from_the_sessions_is_offered(run, rows, text, names):
+    """지난 대화 목록에 없는 건은 버리면 알 길이 없으므로 후보로 보여 주고 되묻는다."""
+
+    def backend(request):
+        missed = request.url.params.get("itemName") == "장갑"
+        return reply_with(rows, {"candidates": []} if missed else FOUND)(request)
+
+    calls = [("T-23", {}), *(("T-05", {"item_name": name}) for name in names)]
+    choice, listed = run(calls, backend, text)[0]
+    assert choice.reason == "TARGET_CHOICE" and "PR-0003" in choice.answer
+    assert listed.reason == ("SESSION_LIST" if rows else "SESSION_NOT_FOUND")
+    assert "업체 추천" not in choice.answer + listed.answer
+
+
 def test_missing_request_and_found_session_are_both_told(run):
     calls = [("T-05", {"item_name": "볼트"}), ("T-23", {"item_name": "볼트"})]
     found = [session(26, "BEFORE_REGISTRATION", items=["볼트"])]

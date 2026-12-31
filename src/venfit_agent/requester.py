@@ -252,7 +252,10 @@ def _split_targets(result: RunResult, text: str) -> tuple[dict[str, dict], list[
     unnumbered = any(row["items"] and not row["prNos"] for row in chats)
     others = seen - {row["erpPrNo"] for row in clear.values()}
     if others or unnumbered or any(data["more"] or not data["sessions"] for data in past):
+        picked = [row for key, row in clear.items() if key not in named]
         clear = {key: row for key, row in clear.items() if key in named}
+        # 지난 대화 목록에 나오지 않는 건은 후보로 보여 준다.
+        unclear += [[row] for row in picked if row["erpPrNo"] not in seen]
     # 여러 후보를 봤거나 찾지 못한 뒤에는 모델이 고르거나 조건을 바꾼 것일 수 있다.
     # 그래서 요청자가 PR 번호를 직접 말한 건만 답하고 나머지는 되묻는다.
     doubtful = _merge([list(clear.values()) if missed else [], *unclear])
