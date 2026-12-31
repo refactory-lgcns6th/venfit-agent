@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 
 from venfit_agent.roles import AGENTS
 
-from .core import callers
+from .core import NO_LINE, NO_PR, callers
 from .fields import FIELDS
 from .seed import FIXTURES
 
@@ -36,7 +36,7 @@ GUIDE = """에이전트 개발용 목업입니다. 데이터는 모두 합성이
 STEPS = {
     "1. 브리핑·업무 기록": "오늘 할 일과 품목행의 지난 기록",
     "2. 구매 조회": "구매 담당자 채팅이 직접 쓰는 조회",
-    "3. 실행 한도": "모델 호출 전후의 한도 확인과 실행 종료. 하네스만 호출",
+    "3. 실행 한도": "모델 호출 전후의 한도 확인과 실행 종료",
     "4. 요청 접수": "품목 찾기, 단위 환산, 구매요청 초안 저장",
     "5. 업체 추천": "후보 검색, 근거 수집, 평가 저장",
     "6. 견적": "메일 초안, 회신 분류, 견적 추출과 비교",
@@ -45,7 +45,7 @@ STEPS = {
     "서버 상태": "인증 없이 호출",
 }
 
-CODE_CALLERS = {"event": "이벤트 처리기", "erp": "ERP 전송 준비 워크플로", "harness": "하네스"}
+CODE_CALLERS = {"event": "이벤트 처리기", "handoff": "ERP 전송 준비 워크플로", "harness": "하네스"}
 NAMES = {k: role.name for k, role in AGENTS.items()} | CODE_CALLERS
 
 # Every tool can return these. The rest are listed per tool.
@@ -54,6 +54,7 @@ COMMON = {
     "ACTION_NOT_ALLOWED": "호출할 수 없는 에이전트이거나, 인증값과 `X-Agent-Id`가 다르거나, "
     "이미 끝난 실행임",
     "NOT_FOUND": "대상이 없거나 이 실행의 범위 밖임. 둘을 구분하지 않음",
+    "VALIDATION_FAILED": "필요한 헤더가 없음",
     "POLICY_UNAVAILABLE": "정책 검사기 장애. `X-Demo-Scenario: unavailable`로 재현",
 }
 STATUS = {
@@ -77,7 +78,7 @@ STATUS = {
     "USAGE_LIMIT_REACHED": 429,
     "POLICY_UNAVAILABLE": 503,
 }
-INVALID = "필수값이 없거나 형식이 다름"
+INVALID = "필수값이나 필요한 헤더가 없거나 형식이 다름"
 BAD_PAGE = "`cursor`나 `limit`의 형식이 잘못됨"
 BAD_RANGE = "날짜 형식이 잘못됐거나 `from`이 `to`보다 늦음"
 STALE = "비교표가 최신이 아니거나 그 뒤 품목행이 바뀜"
@@ -141,7 +142,7 @@ TOOLS = {
         "인증 같은 업체 정보를 유효기간, 근거와 함께 돌려줌. 유효기간이 지났거나 없는 값은 빠짐. "
         "모델이나 사업장에 한정된 값은 `productModelRef`, `siteRef`까지 같아야 나옴. "
         "메타데이터 에이전트는 T-10으로 지정된 업체와 항목만 조회할 수 있음.",
-        {"VALIDATION_FAILED": "`metaCodes`가 없거나 비어 있음"},
+        {"VALIDATION_FAILED": "`metaCodes`가 없거나 비어 있음. 필요한 헤더가 없을 때도 같음"},
     ),
     "T-23_sessions": Tool(
         LOOKUP,
@@ -185,12 +186,15 @@ TOOLS = {
         BUDGET,
         "run.finish",
         "실행 종료 기록",
-        "같은 내용으로 다시 보내면 기존 결과를 돌려줌. 목업에서는 `run-demo`만 끝낼 수 있음. "
+        "하네스 코드가 부르지만 `X-Agent-Id`에는 작업을 맡은 에이전트를 넣음. "
+        "같은 내용으로 다시 보내면 기존 결과를 돌려줌. `DONE`의 `reason`은 저장하지 않음. "
+        "목업에서는 `run-demo`만 끝낼 수 있음. "
         "**실행하면 `run-demo`를 쓰는 다른 예시가 모두 403이 됨.** 되돌리려면 데이터를 초기화함.",
         {
             "ACTION_NOT_ALLOWED": "`run-demo`가 아니거나, 이미 다른 내용으로 끝난 실행임. "
             "인증값과 `X-Agent-Id`가 다를 때도 같음",
-            "VALIDATION_FAILED": f"{INVALID}. `FAILED`, `STOPPED`인데 `reason`이 없을 때도 같음",
+            "VALIDATION_FAILED": f"{INVALID}. `FAILED`, `STOPPED`인데 `reason`이 없거나, "
+            "`STOPPED`의 `reason`이 정해진 중단 사유가 아닐 때도 같음",
         },
     ),
     "T-02_items": Tool(
@@ -220,7 +224,8 @@ TOOLS = {
         "`versionNo`와 `If-Match`에 넣음.",
         {
             "NOT_FOUND": COMMON["NOT_FOUND"]
-            + ". `purchaseRequestLineId`와 `lineNo`가 서로 다른 행일 때도 같음",
+            + ". `purchaseRequestLineId`와 `lineNo`가 서로 다른 행이거나, "
+            "`X-Pr-Line-Id`가 고칠 행에 없을 때도 같음",
             "VERSION_MISMATCH": "`versionNo`나 `If-Match`가 현재 초안과 다르거나, "
             "이미 확인된 품목명·단위를 바꾸려 함",
             "VALIDATION_FAILED": f"{INVALID}. `lineNo`가 겹칠 때도 같음",
@@ -454,8 +459,9 @@ TOOLS = {
 HEADERS = {
     "X-Agent-Id": "호출하는 에이전트. 인증값의 끝부분과 같아야 함",
     "X-Run-Id": "실행 ID(`taskRunId`). 목업은 구매요청과 품목행이 정해진 실행만 받음",
-    "X-Pr-Id": "구매요청 ID. 목업은 항상 필요함",
-    "X-Pr-Line-Id": "품목행 ID. 명세에서는 품목행 업무에만 필요하지만 목업은 항상 필요함",
+    "X-Pr-Id": "구매요청 ID. T-02와 T-23만 생략할 수 있음",
+    "X-Pr-Line-Id": "품목행 ID. T-02, T-23과 요청자의 T-05는 생략할 수 있음. "
+    "T-03은 새 품목행만 저장할 때 생략하고, 기존 행을 고칠 때는 그중 하나를 넣음",
     "X-Stage": "업무 단계. 목업은 `DEMO`만 받고, 다르면 403임",
 }
 SCENARIOS = ["partial", "complete", "empty", "revoked", "unavailable", "graph-offline"]
@@ -580,7 +586,14 @@ def describe_tool(op, method):
         if name == "X-Agent-Id":
             node["enum"] = [k for k in NAMES if k in allowed]
         params.append(
-            dict({"in": "header"}, name=name, required=True, description=text, schema=node)
+            dict(
+                {"in": "header"},
+                name=name,
+                required=not (name == "X-Pr-Id" and number in NO_PR)
+                and not (name == "X-Pr-Line-Id" and number in {tool for _, tool in NO_LINE}),
+                description=text,
+                schema=node,
+            )
         )
     for p in params:
         if p["name"] in sample:
