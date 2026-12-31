@@ -2,8 +2,8 @@
 
 import json
 import sqlite3
-from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from threading import Lock
 from typing import Annotated, NoReturn
 
 from fastapi import Depends, HTTPException, Request
@@ -54,10 +54,15 @@ class Session:
     line: str = "line-10"
     run: str = "run-demo"
     scenario: str = "partial"
+    lock: Lock = field(default_factory=Lock)
+
+    def run_sql(self, sql, values):
+        with self.lock:
+            return self.db.execute(sql, values).fetchall()
 
     def get(self, kind, key, default=None):
-        row = self.db.execute("SELECT doc FROM demo WHERE kind=? AND id=?", (kind, key)).fetchone()
-        return json.loads(row[0]) if row else default
+        rows = self.run_sql("SELECT doc FROM demo WHERE kind=? AND id=?", (kind, key))
+        return json.loads(rows[0][0]) if rows else default
 
     def require(self, kind, key):
         value = self.get(kind, key)
@@ -66,7 +71,7 @@ class Session:
         return value
 
     def put(self, kind, key, value):
-        self.db.execute(
+        self.run_sql(
             "INSERT OR REPLACE INTO demo(kind,id,doc) VALUES (?,?,?)",
             (kind, key, json.dumps(value, ensure_ascii=False, allow_nan=False)),
         )
@@ -74,7 +79,7 @@ class Session:
     def all(self, kind):
         return [
             json.loads(row[0])
-            for row in self.db.execute("SELECT doc FROM demo WHERE kind=? ORDER BY rowid", (kind,))
+            for row in self.run_sql("SELECT doc FROM demo WHERE kind=? ORDER BY rowid", (kind,))
         ]
 
     def authorize(self, request: Request):
@@ -120,19 +125,25 @@ def session(request: Request):
         fail(422, "VALIDATION_FAILED")
     if token != "Bearer local-only-" + agent:
         fail(403, "ACTION_NOT_ALLOWED")
-    with closing(sqlite3.connect(request.app.state.path, check_same_thread=False)) as db, db:
-        # Reserve the write lock before reading versions, quotas and idempotency records.
-        db.execute("BEGIN IMMEDIATE" if request.method != "GET" else "BEGIN")
-        ctx = Session(
-            db,
-            agent,
-            h.get("X-Pr-Id", ""),
-            h.get("X-Pr-Line-Id", ""),
-            h.get("X-Run-Id", ""),
-            h.get("X-Demo-Scenario", "partial"),
-        )
-        ctx.authorize(request)
-        yield ctx
+    db = sqlite3.connect(request.app.state.path, check_same_thread=False)
+    ctx = Session(
+        db,
+        agent,
+        h.get("X-Pr-Id", ""),
+        h.get("X-Pr-Line-Id", ""),
+        h.get("X-Run-Id", ""),
+        h.get("X-Demo-Scenario", "partial"),
+    )
+    try:
+        with db:
+            # Reserve the write lock before reading versions, quotas and idempotency records.
+            db.execute("BEGIN IMMEDIATE" if request.method != "GET" else "BEGIN")
+            ctx.authorize(request)
+            yield ctx
+    finally:
+        # 취소된 요청의 스레드가 아직 조회 중일 수 있다. 조회 중에 닫으면 파이썬이 비정상 종료된다.
+        with ctx.lock:
+            db.close()
 
 
 Context = Annotated[Session, Depends(session, scope="function")]

@@ -1,9 +1,13 @@
+import asyncio
 import sqlite3
 from contextlib import closing
+from threading import Event
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from .fakes.tools.core import Context, Session
 from .fakes.tools.server import create_app, headers
 
 ROOT = "/tools/v1"
@@ -232,8 +236,6 @@ def test_reset_refuses_unrelated_db(tmp_path):
 
 
 def test_quotes_match_vendor_catalog(client):
-    from .fakes.tools.core import Session
-
     with closing(sqlite3.connect(client.app.state.path)) as db:
         ctx = Session(db)
         for row in ctx.all("quote"):
@@ -269,3 +271,34 @@ def test_new_draft_invalidates_prior_comparison(client):
     assert r.status_code == 409
     updated = client.post(path, headers=quotation, json={}).json()["data"]
     assert updated["versionNo"] == 2 and not updated["rows"][0]["meetsRequestedDate"]
+
+
+def test_connection_stays_open_until_a_cancelled_request_stops_using_it(tmp_path):
+    path = tmp_path / "demo.sqlite"
+    app = create_app(path)
+    started, stopped = Event(), Event()
+
+    def busy(ctx: Context):
+        try:
+            for _ in range(100_000):
+                ctx.put("pr", "late", {})
+                ctx.all("item")
+                started.set()
+        except sqlite3.ProgrammingError:  # 연결이 닫힌 뒤의 조회
+            stopped.set()
+
+    app.add_api_route("/busy", busy, name="T-05")
+
+    async def leave_running():
+        http = httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://localhost")
+        request = asyncio.create_task(http.get("/busy", headers=headers("buyer")))
+        assert await asyncio.to_thread(started.wait, 5) and not request.done()
+
+    # asyncio.run은 끝날 때 남은 요청을 취소하지만 스레드의 조회는 기다리지 않는다.
+    for _ in range(20):
+        started.clear()
+        stopped.clear()
+        asyncio.run(leave_running())
+        assert stopped.wait(5)
+    with closing(sqlite3.connect(path)) as db:
+        assert Session(db).get("pr", "late") is None
