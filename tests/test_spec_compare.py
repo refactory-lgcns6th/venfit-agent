@@ -286,6 +286,27 @@ def test_number_rules_on_the_graph(graph, monkeypatch):
 
 
 TEXT_CASES = [
+    ("소비전력", "입력 10W 출력 5W", "입력 5W 출력 10W", None),
+    ("저항", "100 MΩ", "100 M Ω", True),
+    ("두께", "10mm 이하 (공차 포함)", "5mm", None),
+    ("두께", "5mm 이상 10mm 이하", "7mm", None),
+    ("두께", "10mm 이하로", "5mm", None),
+    ("두께", "10mm 까지", "5mm", None),
+    ("두께", "up to 10mm", "5mm", None),
+    ("구성", "4입력 2출력", "2입력 4출력", None),
+    ("구성", "4입력 2출력", "4입력 2출력", True),
+    ("구성", "2단 3열", "3단 2열", None),
+    ("전원", "AC 24V", "AC220V / DC24V", None),
+    ("저항", "100MΩ", "100mΩ", None),
+    ("출력", "5MW", "5mW", None),
+    ("출력", "10W", "10W/m", None),
+    ("무게", "10kg", "10kg/m", None),
+    ("두께", "5mm", "10mm 까지", None),
+    ("두께", "20mm", "at least 10mm", None),
+    ("두께", "10mm", "below 10mm", None),
+    ("구성", "브레이크", "브레이크 X", None),
+    ("구성", "브레이크", "브레이크 -", None),
+    ("전원", "DC24V", "DC24V 지원 안 함", None),
     ("두께", "<10mm", ">10mm", None),
     ("두께", "10mm", "<10mm", None),
     ("두께", "<10mm", "< 10 mm", True),
@@ -356,8 +377,9 @@ TEXT_CASES = [
     ("크기", "96x48x112", "96(W) × 48(H) × 112(D)", True),
     ("크기", "48x96x112", "96(W) × 48(H) × 112(D)", False),
     ("크기", "96mm", "96(W) × 48(H) × 112(D)", None),
-    ("접속 구경", '2"', "50A NPT", True),
+    ("접속 구경", '2"', "50A NPT", None),
     ("접속 구경", '3" NPT', "50A NPT", False),
+    ("접속 구경", '2" NPT', "50A NPT", True),
 ]
 
 
@@ -401,6 +423,42 @@ def test_tolerance_unknown_unit_and_unlisted_pipe_size(graph):
     assert judge(Spec(specName="유량", minValue=5), "유량", [4]) == [None]
     assert judge(Spec(specName="배관 구경", value="30인치"), "Bore", [5]) == [None]
     assert judge(Spec(specName="무게", minValue=8, unit="kg"), "무게", [6]) == [False]
+
+
+def test_mixed_current_conditions_and_possible_pipe_sizes(graph):
+    tools, load = graph
+    volts = numeric("AC220V / DC24V", 220, 24, quantity="voltage", layout="선택지")
+    accuracy = numeric(
+        "±0.5% (20℃), ±1% (0~50℃)", (-0.5, 0.5, ""), (-1, 1, ""), quantity="ratio", layout="조건별"
+    )
+    load(
+        {
+            1: [("전원", volts)],
+            2: [("정확도", accuracy)],
+            3: [("사이즈", numeric("100 mm", 0.1))],
+            4: [("유량(최대)", numeric("3 GPM", 3, quantity="", status="단위 모름"))],
+            5: [("크기", numeric("50 mm", 0.05))],
+            6: [
+                (
+                    "정확도",
+                    numeric("0.3%, ±1%", 0.3, (-1, 1, ""), quantity="ratio", layout="조건별"),
+                )
+            ],
+            7: [("크기", numeric("50x50 mm", 0.05, 0.05, layout="치수"))],
+        }
+    )
+
+    def judge(asked, name, item):
+        found = asyncio.run(compare_spec(tools, CALLER, asked, name, "수치", [item]))
+        return found[item][0].met
+
+    assert judge(Spec(specName="전원", value="AC 24V"), "전원", 1) is None
+    assert judge(Spec(specName="정확도", value="±0.5%"), "정확도", 2) is None
+    assert judge(Spec(specName="사이즈", value="4인치"), "사이즈", 3) is not False
+    assert judge(Spec(specName="유량(최대)", minValue=5), "유량(최대)", 4) is None
+    assert judge(Spec(specName="크기", value="40x40 mm"), "크기", 5) is None
+    assert judge(Spec(specName="크기", value="40x40 mm"), "크기", 7) is False
+    assert judge(Spec(specName="정확도", maxValue=0.5, unit="%"), "정확도", 6) is None
 
 
 def test_same_number_with_another_meaning_is_unknown(graph):

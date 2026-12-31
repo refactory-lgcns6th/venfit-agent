@@ -151,7 +151,7 @@ def test_pipe_size_is_also_read_as_nominal_diameter(name, value, size):
         ("크기", "40 x 50", {}, ["40x50"]),
         ("Outlet Size", "3″FLANGE", {"nominal_pipe": [80]}, ["flange"]),
         ("Outlet Size", "NH3”(F)", {"nominal_pipe": [80]}, ["nh", "f"]),
-        ("Size(Male X Male)", "NH3-1/2” x NH2-1/2”", {"nominal_pipe": [90, 65]}, ["nh"]),
+        ("Size(Male X Male)", "NH3-1/2” x NH2-1/2”", {"nominal_pipe": [90, 65]}, ["nh", "nh", "x"]),
         ("Outlet Size", "NH1-1/4″", {"nominal_pipe": [32]}, ["nh"]),
         ("나사선치수", "1/4″NPTF", {"nominal_pipe": [8]}, ["nptf"]),
         ("나사선치수", "1/4''BSP", {"nominal_pipe": [8]}, ["bsp"]),

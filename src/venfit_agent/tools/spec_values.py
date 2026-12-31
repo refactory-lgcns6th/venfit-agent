@@ -203,6 +203,7 @@ _PIPE_NAME = re.compile(
 _BARE_SIZE = re.compile(
     r"(?:unit\s*:\s*mm\s*/\s*)?(?:size|사이즈|크기|규격)(?:\s*/\s*(?:inch|mm))?", re.I
 )
+_MAYBE_PIPE = re.compile(r"size|사이즈|크기", re.I)
 _INCH = re.compile(r'["″”]|인치|(?<![a-z])in(?:ch(?:es)?)?(?![a-z])', re.I)
 _CURRENT = re.compile(r"current|전류|ampere|\bamps?\b|fuse|퓨즈", re.I)
 _NOMINAL_TEXT = re.compile(
@@ -229,7 +230,8 @@ class Requested:
     op: Op
     numbers: Numbers | None
     nominal: Numbers | None  # The same pipe size as a nominal diameter, tried second.
-    pipe: bool = False  # 4 in and 100 mm are the same pipe, so a different length proves nothing.
+    # 4 in and 100 mm may be the same pipe, so a different length proves nothing.
+    pipe: bool = False
 
 
 def find_unit(text: str) -> tuple[str, float, float] | None:
@@ -368,7 +370,11 @@ def read_request(spec: Spec) -> Requested:
     nominal = _read_nominal(spec.spec_name, text, numbers)
     if nominal and numbers and numbers.quantity == "current" and _is_pipe(spec.spec_name):
         numbers = None  # 100A in a pipe size is a diameter, not amperes.
-    return Requested(spec.spec_name, text, op, numbers, nominal, _is_pipe(spec.spec_name))
+    # 40x40 mm is a real size, but a single 사이즈 may be a nominal one.
+    one = numbers is None or len(numbers.spans) == 1
+    size = _MAYBE_PIPE.search(spec.spec_name) and not _REAL_LENGTH.search(spec.spec_name)
+    pipe = _is_pipe(spec.spec_name) or bool(one and size)
+    return Requested(spec.spec_name, text, op, numbers, nominal, pipe)
 
 
 def current_kinds(text: str) -> set[str]:
@@ -379,7 +385,7 @@ def current_kinds(text: str) -> set[str]:
 
 # Words that say nothing about the value itself.
 _STOP = {"타입", "type", "형식", "사양", "규격", "제품", "방식", "등급", "for", "of", "the", "and"}
-_STOP |= {"or", "in", "to", "with", "x", "etc", "ip", "iec", "ec"}
+_STOP |= {"or", "in", "to", "with", "etc", "ip", "iec", "ec"}
 _SIZE_NAME = re.compile(
     r"size|inlet|outlet|suction|discharge|thread|port|pipe|connection|\bin\b|\bout\b"
     r"|구경|나사|포트|접속|관경|크기|사이즈|치수|압력포트",
@@ -396,9 +402,13 @@ def _tidy(text: str) -> str:
     text = re.sub("[″‶“”„‟＂]|′′|''|’’", '"', text)
     for mark, fraction in {"½": " 1/2", "¼": " 1/4", "¾": " 3/4"}.items():
         text = text.replace(mark, fraction)
-    text = unicodedata.normalize("NFKC", text).lower().replace("⁄", "/")
+    text = unicodedata.normalize("NFKC", text)
+    # Lower case would turn 100 MΩ into 100 mΩ. For Hz and Pa only mega makes sense.
+    text = re.sub(r"(?<=\d)(\s*)M(?=\s*(?:Ω|ohm)|[WVAJN])", r"\1mega", text)
+    text = text.lower().replace("⁄", "/")
     text = text.replace("×", "x").replace("–", "-").replace("\u200e", "").replace("φ", "ø")
     text = re.sub(r"\s+", " ", text.replace("''", '"')).strip()
+    text = re.sub(r"(?<=[\s:])-$", "none", text)  # "브레이크 -" has no brake.
     text = re.sub(r"(?<=[\da-z°])\s*\.{2,3}\s*(?=-?\d)", "~", text)  # 3...32 V
     return re.sub(r"(?<![\d,.])\d{1,3}(?:,\d{3})+(?![\d,])", lambda m: m[0].replace(",", ""), text)
 
@@ -420,9 +430,10 @@ def normalize_text(text: str) -> str:
     return re.sub(r"[\s()\[\]{}·_-]", "", text)
 
 
-# Comparisons that a value with 이상, 이하 or equality cannot express.
+# Comparisons still in a request after its closing 이상 or 이하 is read.
 _OTHER_COMPARISON = re.compile(
-    r"미만|초과|이내|최대|최소|약(?=\s*\d)|[<>≤≥]|(?<![a-z])(?:max|min|less|more|over|under)(?![a-z])"
+    r"이상|이하|미만|초과|이내|까지|부터|최대|최소|약(?=\s*\d)|[<>≤≥]"
+    r"|(?<![a-z])(?:max|min|less|more|over|under|below|above|least|most|up)(?![a-z])"
 )
 
 
@@ -449,12 +460,13 @@ def _split_words(text: str) -> list[str]:
     text = re.sub(r"([<>≤≥])", r" \1 ", text)
     text = re.sub(r"(?<!\d):|:(?!\d)|(?<![a-z])\+|_", " ", text)
     text = re.sub(r"(?<![\d.])\.(?=\d)", "0.", text)
-    words = (w.rstrip(".") for w in re.split(rf"[^\w.:~*%+±<>≤≥{_MINUS}]+", text))
+    # Any other mark stays in its word, so a mark we do not know never passes unseen.
+    words = (w.rstrip(".") for w in re.split(r"[\s()\[\]{}·,;/'&|_-]+", text))
     return [w for w in words if w and w not in _STOP]
 
 
 def read_text(name: str, raw: str) -> tuple[list[TextNumber], list[str]]:
-    """Split a text value into numbers and the words left over.
+    """Split a text value into numbers and the words left over, in their order.
 
     Words in another language or with another spelling (회색 and gray) stay different.
     """
@@ -540,7 +552,7 @@ def read_text(name: str, raw: str) -> tuple[list[TextNumber], list[str]]:
             return unread(match)
         for low, high in found:
             add("voltage", low, high)
-        words.extend(sorted(set(re.findall("dc|ac", match[0]))))
+        words.extend(sorted(set(re.findall("dc|ac", match[0])) - set(words)))
 
     def inch(match):
         value = _number(match[1])
@@ -596,4 +608,4 @@ def read_text(name: str, raw: str) -> tuple[list[TextNumber], list[str]]:
     # A size written twice, as in 1-1/2"(40A), is one condition.
     kept = [n for i, n in enumerate(numbers) if n.position is not None or n not in numbers[:i]]
     kept.sort(key=lambda n: 9 if n.position is None else n.position)
-    return kept, list(dict.fromkeys(words))
+    return kept, words

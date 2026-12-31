@@ -5,6 +5,7 @@ unknown (None). The graph shape is shared with venfit-central, which loads it:
 (ListingItem)-[:HAS_SPEC]->(Spec)-[:HAS_VALUE]->(SpecValue)-[:HAS_NUMBER]->(SpecNumber)
 """
 
+import re
 from collections.abc import Collection
 from itertools import batched
 from typing import Literal
@@ -74,10 +75,10 @@ _LIMIT = "n.quantity IN ['temperature', 'pressure']"
 _NUMBERS = f"""MATCH (s:Spec {{specName: $specName}})-[:HAS_VALUE]->(v:SpecValue)
 WHERE v.listingItemId IN $listingItemIds AND v.specType = '수치'
 OPTIONAL MATCH (v)-[:HAS_NUMBER]->(n:SpecNumber)
-WHERE n.role = '기본값' AND n.quantity = $quantity AND ($quantity <> ''
+WHERE n.role = '기본값' AND n.quantity = $quantity AND v.status <> '단위 모름' AND ($quantity <> ''
   OR ($unitText <> '' AND replace(replace(replace(toLower(s.specName), ' ', ''), '[', '('), ']', ')')
     CONTAINS '(' + $unitText + ')')
-  OR ($unitText = '' AND v.status <> '단위 모름' AND NOT s.specName CONTAINS '(' AND NOT s.specName CONTAINS '['))
+  OR ($unitText = '' AND NOT s.specName CONTAINS '(' AND NOT s.specName CONTAINS '['))
 WITH v, n,
   CASE WHEN n.bound = 'max' AND {_LIMIT} THEN -1e300 ELSE n.minValue END AS low,
   CASE WHEN n.bound = 'min' AND {_LIMIT} THEN 1e300 ELSE n.maxValue END AS high
@@ -94,10 +95,13 @@ _TOLERANCE = "(NOT $tolerance AND v.rawValue CONTAINS '±' AND low = -high AND h
 
 
 def _one_number(condition: str) -> str:
+    # collect() leaves out null, so each result is wrapped to keep the unknown ones.
     # Options (220/380 V) need one match. Other values with several numbers must agree.
     return (
         _NUMBERS
-        + f"WITH v, collect(CASE WHEN n IS NULL OR {_TOLERANCE} THEN null ELSE {condition} END) AS found"
+        + "WITH v, collect(CASE WHEN n IS NULL THEN null "
+        + f"WHEN {_TOLERANCE} THEN {{met: null}} ELSE {{met: {condition}}} END) AS all"
+        + "\nWITH v, [one IN all | one.met] AS found"
         + """
 WITH v, CASE WHEN size(found) = 0 THEN null
   WHEN v.layout = '선택지' AND any(x IN found WHERE x) THEN true
@@ -151,19 +155,15 @@ _SAME = """n.quantity = x.quantity AND (x.quantity <> 'length'
     OR (x.position IS NOT NULL AND v.layout = '치수' AND n.order = x.position))"""
 
 
-# Beside a number: "DC24V 불가" is not 24 V.
-_NEGATIVE = ["없", "아님", "아닌", "불", "미", "해당", "제외", "별도", "별매", "옵션", "선택"]
-_NEGATIVE += ["no", "n/a", "without", "except", "excl", "optional"]
-# "10 mm 이하" is a limit, not a value of 10 mm.
-_LIMITS = ["이상", "이하", "이내", "미만", "초과", "최대", "최소", "약", "<", ">", "≤", "≥"]
-_LIMITS += ["max", "min", "less", "more", "over", "under", "up", "approx", "about"]
-# Except that "최대 1500 rpm" answers "1000 rpm 이상", and 최소 answers 이하.
-_ANSWERED = {"이상": ("최대", "max"), "이하": ("최소", "min"), "같음": ()}
+# "최대 1500 rpm" answers "1000 rpm 이상", and 최소 answers 이하. Any other word that only one side
+# has leaves the value unknown: it may limit, deny or narrow it, or be in another language.
+_ANSWERED = {"이상": ["최대", "max"], "이하": ["최소", "min"], "같음": []}
+# In "AC220V / DC24V" nothing tells which voltage belongs to which current.
+_MIXED_CURRENT = "v.rawValue =~ '(?is).*(ac|dc).*[0-9].*(ac|dc).*'"
 
 
 def _text(op: str, condition: str) -> str:
-    # A missing word stays unknown because it may be written in another language. So does an extra
-    # word next to a requested word, because it may deny it (브레이크 불포함) or narrow it (304 L).
+    # "mixed" is a value such as 입력 10 W 출력 5 W: which number belongs to which word is lost.
     within = f"{_at_least('x.maxValue', 'n.maxValue')} AND {_at_least('n.minValue', 'x.minValue')}"
     same = f"{within} AND {_at_least('n.maxValue', 'x.maxValue')}"
     tolerance = within if op == "이하" else same
@@ -182,15 +182,20 @@ WITH v, [x IN $numbers | CASE
     WHEN any(n IN numbers WHERE {_SAME} AND {condition}) THEN true
     WHEN x.minValue < x.maxValue AND any(n IN numbers WHERE {_SAME} AND n.minValue = n.maxValue)
     THEN null ELSE false END]
-  + [w IN $words | CASE WHEN w IN v.words THEN true ELSE null END]
-  + [w IN v.words WHERE NOT w IN $words AND (any(no IN $negative WHERE w STARTS WITH no)
-      OR ($wordsAsked AND w =~ '[^0-9]+')) | null]
   + CASE WHEN $sides > 0 AND v.layout = '치수' AND size(numbers) <> $sides THEN [null] ELSE [] END
-  AS found
+  AS found, numbers,
+  [w IN v.words WHERE NOT any(a IN $answered WHERE w STARTS WITH a)
+    AND (w IN $words OR NOT w IN ['ac', 'dc'])] AS said
+WITH v, found, size(said) = size($words) AND all(w IN $words WHERE w IN said)
+    AND (none(w IN $words WHERE w =~ '.*[0-9].*') OR said = $words) AS agreed,
+  size([w IN said WHERE NOT w IN ['ac', 'dc']]) > 1 AND v.layout <> '치수'
+    AND any(n IN numbers WHERE size([m IN numbers WHERE m.quantity = n.quantity]) > 1) AS mixed
 WITH v, CASE WHEN v.norm IN $norms THEN true
-  WHEN any(w IN v.words WHERE any(limit IN $limits WHERE w STARTS WITH limit)) THEN null
+  WHEN NOT agreed OR mixed THEN null
+  WHEN any(w IN $words WHERE w IN ['ac', 'dc']) AND {_MIXED_CURRENT} THEN null
   WHEN any(x IN found WHERE NOT x) THEN false
-  WHEN size(found) = 0 OR any(x IN found WHERE x IS NULL) THEN null ELSE true END AS met"""
+  WHEN any(x IN found WHERE x IS NULL) OR size(found) + size($words) = 0 THEN null
+  ELSE true END AS met"""
         + _VALUES
     )
 
@@ -237,9 +242,7 @@ def text_query(requested: Requested, spec_name: str) -> tuple[str, dict]:
     return TEXT[requested.op], {
         "norms": sorted(same - {"", "같음"}),
         "words": words,
-        "wordsAsked": bool(set(words) - {"ac", "dc"}),
-        "negative": _NEGATIVE,
-        "limits": [w for w in _LIMITS if w not in _ANSWERED[requested.op]],
+        "answered": _ANSWERED[requested.op],
         "sides": sum(n.position is not None for n in numbers),
         "numbers": [
             {
@@ -304,8 +307,9 @@ async def compare_spec(
     found = await judge(*number_query(requested, first), item_ids)
     unproven = (None, False) if requested.pipe else (None,)
     unknown = [i for i, values in found.items() if all(v.met in unproven for v in values)]
-    if requested.nominal and requested.nominal != first and unknown:
-        found |= await judge(*number_query(requested, requested.nominal), unknown)
+    if requested.nominal and requested.nominal != first:
+        if unknown:
+            found |= await judge(*number_query(requested, requested.nominal), unknown)
     elif requested.pipe and first and first.quantity == "length":
         # 30 in has no entry in our nominal table, yet it may be the same pipe as 750 mm.
         for item, values in found.items():
@@ -320,6 +324,8 @@ async def compare_spec(
 def _check_current(value: SpecVerdict, asked: set[str], spec_name: str) -> SpecVerdict:
     """24 V DC does not meet a request for 24 V AC, though the number is the same."""
     written = current_kinds(f"{spec_name} {value.raw_value}")
-    if value.met and asked and written and not asked & written:
+    # In "AC220V / DC24V" nothing tells which voltage belongs to which current.
+    mixed = len(asked) == 1 and re.search(r"(?:ac|dc).*\d.*(?:ac|dc)", value.raw_value, re.I | re.S)
+    if value.met and asked and (mixed or (written and not asked & written)):
         return value.model_copy(update={"met": None})
     return value
