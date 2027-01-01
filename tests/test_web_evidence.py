@@ -281,6 +281,10 @@ def test_page_must_be_the_vendors(run):
     backend = Backend({URL: page})
     backend.homepage = "https://gaon.example/"
     assert run(backend, by_url(MATERIAL)).results[0].evidence
+    # The homepage of one host says nothing about another.
+    backend = Backend({URL: page})
+    backend.homepage = "https://elsewhere.example/"
+    assert run(backend, by_url(MATERIAL)).results[0].reason == "NO_RESULT"
     # A homepage on a shared host covers only its own part of it.
     backend = Backend({URL: page})
     backend.homepage = "https://gaon.example/vv"
@@ -598,18 +602,30 @@ def test_names_with_units_and_letters_are_found(run, names, line):
     assert result.evidence and result.evidence.values == {names[0]: value}
 
 
+FULL_WIDTH = {code: code + 0xFEE0 for code in range(0x21, 0x7F)}
+
+
 @pytest.mark.parametrize("layout", ["{}: 30", "{} : 30", "{}\t30", "{}\n30"])
 @pytest.mark.parametrize("unit", ["", "(mm)", " (mm)"])
 @pytest.mark.parametrize("before", ["", "본체 ", "본체", "Body ", "Max. ", "Body\u3000 "])
 @pytest.mark.parametrize("name", ["재질", "사용 압력", "D", "DN", "Material", "Working Pressure"])
 def test_name_is_found_however_the_page_writes_it(name, before, unit, layout):
-    for written in {name, name.replace(" ", ""), name.upper()}:
-        assert taken("30", layout.format(before + written + unit), name)
+    for written in {name, name.replace(" ", ""), name.upper(), name.translate(FULL_WIDTH)}:
+        page = layout.format(before + written + unit)
+        assert taken("30", page, name) and taken("30", page, name.translate(FULL_WIDTH))
 
 
-def test_end_of_another_latin_name_is_not_the_name():
-    assert not taken("30", "OD: 30", "D")
-    assert not taken("VV-100", "Model: VV-100", "L")
+@pytest.mark.parametrize("layout", ["{}: 30", "{}\t30", "{}\n30"])
+@pytest.mark.parametrize(
+    ("other", "name"), [("OD", "D"), ("Body OD", "D"), ("PID", "ID"), ("Model", "L"), ("2D", "D")]
+)
+def test_end_of_another_latin_name_is_not_the_name(other, name, layout):
+    for page in (layout.format(other), layout.format(other.translate(FULL_WIDTH))):
+        assert not taken("30", page, name)
+        assert not taken("30", page, name.translate(FULL_WIDTH))
+
+
+def test_words_before_the_name_do_not_hide_it():
     assert taken("30", "외경 D: 30", "D")
     assert taken("SUS304L", "Body 재질: SUS304L", "재질")
 

@@ -324,8 +324,9 @@ def is_whole(text: str, start: int, end: int, name: str) -> bool:
     # Runs of blanks go first. A pattern that skips them takes minutes on a long one.
     label = re.sub(r" ?[:=]\Z", "", " ".join(label.split()).casefold())
     # "D" is not the name in "OD". A unit in parentheses may follow the name.
+    name = squash(name)
     alone = r"(?<![0-9a-z])" if name[:1].isascii() else ""
-    name = " ?".join(map(re.escape, squash(name)))
+    name = " ?".join(map(re.escape, name))
     return bool(re.search(rf"{alone}{name}( ?\([^()]*\))?\Z", label))
 
 
