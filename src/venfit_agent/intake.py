@@ -541,16 +541,17 @@ def _is_written(spec: dict, item: dict) -> bool:
     parts = r"\s*".join(
         map(re.escape, re.findall(r"[0-9]+|[^0-9\s]+", _no_commas(text.casefold())))
     )
-    unit = re.escape((spec.get("unit") or "").casefold())
+    unit = (spec.get("unit") or "").casefold()
+    # "DN30"처럼 단위를 앞에 적기도 한다. 한 글자면 길이 12m가 나사 규격 "M12"와 맞게 된다.
+    ahead = rf"(?:{re.escape(unit)}\s*)?" if len(unit) > 1 else ""
     written = f"{item['standardName']} {item['spec'] or ''}"
     if isinstance(value, str):
         # 품목코드를 규격처럼 말할 수 있다. 길이 20이 "BT-20"의 20과 맞지는 않게 글자 값만 본다.
         written += f" {item['itemCode']}"
     return bool(
         re.search(
-            # "DN30"처럼 단위를 앞에 적기도 한다.
-            rf"{START}(?:{unit}\s*)?{parts}"
-            rf"(?:\s*{unit})?(?:(?![0-9a-z]|\.[0-9])|(?=[x×*][0-9]))",
+            rf"{START}{ahead}{parts}"
+            rf"(?:\s*{re.escape(unit)})?(?:(?![0-9a-z]|\.[0-9])|(?=[x×*][0-9]))",
             _no_commas(written.casefold()),
         )
     )

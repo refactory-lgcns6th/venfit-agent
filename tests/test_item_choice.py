@@ -157,11 +157,14 @@ def test_a_picked_item_is_shown_again_when_only_the_quantity_changes(run):
     assert codes(choice) == ["BT-20"]
 
 
-def test_an_item_is_not_searched_while_its_spec_is_left_to_ask(run):
+def test_an_item_is_not_searched_while_its_name_or_spec_is_left_to_ask(run):
     said = [change([2], "장갑 20개로", **qty("20"))]
     backend = draft(erp=[SHORT])
     _, choices = run(backend, said, text="장갑 20개로")
     assert backend.searches == [] and choices == []
+    backend = draft(line(1, None, missingFields=["itemName", "erpItemCode"]), erp=[SHORT])
+    _, choices = run(backend, [change([1], "20개로", **qty("20"))], text="20개로")
+    assert len(backend.saves) == 1 and backend.searches == [] and choices == []
 
 
 def test_an_item_is_searched_before_its_quantity_and_date_are_told(run):
@@ -288,6 +291,7 @@ def test_searches_do_not_hit_the_erp_all_at_once(run):
         (spec("매수", 100, "매"), "M8,100매", True),
         (spec("호칭", 30, "DN"), "DN30, SUS304", True),
         (spec("호칭", 30, "DN"), "DN300", False),
+        (spec("길이", 12, "m"), "M12 8핀, 차폐, 5m", False),
         # 품목코드를 규격처럼 말해도 찾는다.
         (spec("품목코드") | {"categorical": "BT-20"}, "M8", True),
         # 범위는 글자로 비교할 수 없어 거르지 않는다.
