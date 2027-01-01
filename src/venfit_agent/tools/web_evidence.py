@@ -292,7 +292,7 @@ def spans(words: str, text: str) -> list[tuple[int, int]]:
 
 
 def squash(words: str) -> str:
-    return "".join(words.split()).casefold()
+    return "".join(words.translate(SAME_SIGN).split()).casefold()
 
 
 def is_whole(text: str, start: int, end: int, name: str) -> bool:
@@ -322,8 +322,10 @@ def is_whole(text: str, start: int, end: int, name: str) -> bool:
         if "\t" in label or rest[1] == "\t":
             return False
     # Blanks go first. A pattern that skips them takes minutes on a long run of blanks.
-    label = re.sub(r"(\([^()]*\))?[:=]?\Z", "", squash(label))
-    return label.endswith(squash(name))
+    label, name = re.sub(r"[:=]\Z", "", squash(label)), squash(name)
+    # "D" is not the name in "OD". A unit in parentheses may follow the name.
+    alone = r"(?<![0-9a-z])" if name[:1].isascii() else ""
+    return bool(re.search(rf"{alone}{re.escape(name)}(\([^()]*\))?\Z", label))
 
 
 def is_vendors(page: dict, listing: Listing, homepage: str | None) -> bool:
@@ -346,8 +348,9 @@ def check(claim: Claim, listing: Listing, read: dict[str, dict], homepage: str |
         return "읽은 페이지의 주소가 아니다."
     if not is_vendors(page, listing, homepage):
         return "페이지에 업체 이름이 없다."
-    others = (squash(name) for name in listing.spec_names if name != claim.specName)
-    if any(name in squash(claim.value) for name in others):
+    # Names such as "L" or "DN" also stand in values, so only Korean ones show another item.
+    others = {name for name in listing.spec_names if re.search("[가-힣]", name)} - {claim.specName}
+    if any(squash(name) in squash(claim.value) for name in others):
         return "value에 다른 규격이 섞여 있다. 한 줄에 여러 항목이 이어져 있으면 그 규격은 뺀다."
     text = page["text"]
     if not (quoted := spans(claim.snippet, text)):
@@ -382,7 +385,7 @@ def agreed(proofs: list[Proof]) -> list[Proof]:
     """Leave out every spec with two different values. Choosing one is not ours."""
     told: dict[str, set[str]] = {}
     for proof in proofs:
-        value = squash(proof.value.translate(SAME_SIGN))
+        value = squash(proof.value)
         told.setdefault(proof.name, set()).add(value)
     return [proof for proof in proofs if len(told[proof.name]) == 1]
 

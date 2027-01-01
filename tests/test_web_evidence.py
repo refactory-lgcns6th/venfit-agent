@@ -4,6 +4,7 @@ import asyncio
 import json
 import re
 import time
+from dataclasses import replace
 from uuid import uuid4
 
 import httpx
@@ -574,6 +575,34 @@ def test_value_with_another_spec_to_find_is_not_taken(run):
     claim = MATERIAL | {"value": line.removeprefix("재질: "), "snippet": line}
     result = run(Backend({URL: f"가온정밀\n{line}\n"}), by_url(claim)).results[0]
     assert (result.evidence, result.reason) == (None, "NO_RESULT")
+
+
+@pytest.mark.parametrize(
+    ("names", "line"),
+    [
+        (("D(mm)",), "D(mm): 20"),
+        (("압력（MPa）",), "최고 압력 (MPa) : 10"),
+        (("재질(본체)",), "재질(본체)\tSUS304L"),
+        (("압력",), "압력(MPa): 10"),
+        # Short names in Latin letters are also part of values.
+        (("재질", "L"), "재질: SUS304L"),
+        (("호칭", "D", "DN"), "호칭: DN25"),
+        (("유량", "L"), "유량: 10 L/분"),
+    ],
+)
+def test_names_with_units_and_letters_are_found(run, names, line):
+    value = re.split(r": |\t", line)[1]
+    listing = replace(GAON, spec_names=names)
+    claim = {"specName": names[0], "value": value, "url": URL, "snippet": line}
+    result = run(Backend({URL: f"가온정밀\n{line}\n"}), by_url(claim), listing).results[0]
+    assert result.evidence and result.evidence.values == {names[0]: value}
+
+
+def test_end_of_another_latin_name_is_not_the_name():
+    assert not taken("30", "OD: 30", "D")
+    assert not taken("VV-100", "Model: VV-100", "L")
+    assert taken("30", "외경 D: 30", "D")
+    assert taken("SUS304L", "Body 재질: SUS304L", "재질")
 
 
 def test_long_blanks_do_not_stop_the_server():
