@@ -73,11 +73,21 @@ class ToolClient:
         return token
 
     async def request(
-        self, scope: RunContext, method, path, *, payload=None, params=None, idempotency_key=None
+        self,
+        scope: RunContext,
+        method,
+        path,
+        *,
+        payload=None,
+        params=None,
+        idempotency_key=None,
+        if_match=None,
     ):
         if not scope.stage:
             raise ValueError("실행 범위를 확인하세요.")
-        headers = {"Idempotency-Key": str(idempotency_key)} if idempotency_key else None
+        headers = {"Idempotency-Key": str(idempotency_key)} if idempotency_key else {}
+        if if_match is not None:
+            headers["If-Match"] = str(if_match)
         return await self.call(
             method,
             path,
