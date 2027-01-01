@@ -150,12 +150,12 @@ async def answer(session, body, run, http) -> AsyncIterator[str]:
                 await task
 
 
-async def write_mails(session, offset, mode, draft_rfq) -> AsyncIterator[str]:
+async def write_mails(session, offset, mode, draft) -> AsyncIterator[str]:
     # Runs inside the stream, so a closed connection also cancels the model.
-    yield event("status", text="견적요청 메일 작성 중")
+    yield event("status", text="메일 작성 중")
     try:
         vendors = {c["code"]: c["vendor"] for c in workflow.unwritten(session)}
-        workflow.fill(session, await draft_rfq(session, vendors, mode))
+        workflow.fill(session, await draft(session, vendors, mode))
         store.save(session)
     except HTTPException as exc:
         yield event("error", text=exc.detail)
@@ -171,7 +171,7 @@ def apply(operation, *args):
         raise HTTPException(409, str(exc)) from None
 
 
-def install_lab(app, run, http_enabled, draft_rfq):
+def install_lab(app, run, http_enabled, draft):
     router = APIRouter(prefix="/api")
     busy = set()
 
@@ -284,7 +284,7 @@ def install_lab(app, run, http_enabled, draft_rfq):
         apply(workflow.act, s, body.cardId, body.action, body.payload or {})
         if workflow.unwritten(s):
             with claim(sid, body.revision):
-                yield write_mails(s, offset, body.mode, draft_rfq)
+                yield write_mails(s, offset, body.mode, draft)
         else:
             store.save(s)
             yield changes(s, offset)

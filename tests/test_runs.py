@@ -21,7 +21,13 @@ from venfit_agent.harness.model import bedrock_client
 from venfit_agent.log import setup_logging
 from venfit_agent.main import app
 from venfit_agent.service import verify_caller
-from venfit_agent.tools import embedding, item_search, negotiation_target, rfq_mail
+from venfit_agent.tools import (
+    embedding,
+    item_search,
+    negotiation_mail,
+    negotiation_target,
+    rfq_mail,
+)
 from venfit_agent.tools.recommendation import Steps
 from venfit_agent.tools.reinquiry_mail import writer
 
@@ -442,6 +448,33 @@ def test_nego_target_proposes_for_every_vendor_then_reports_done(tools, monkeypa
         )
         assert estimate < save
     assert len(paths) == 2 + 2 * len(VENDORS)
+    for _, headers, _ in tools.calls:
+        assert (headers["X-Agent-Id"], headers["X-Stage"]) == ("negotiation", "COMPARE")
+    assert tools.finishes() == [{"status": "DONE", "reason": None}]
+
+
+def test_negotiation_draft_reads_the_target_and_saves_one_draft(tools, monkeypatch):
+    model = FixedChatModel(reply=lambda _: AIMessage(content=json.dumps(MAIL)))
+    monkeypatch.setattr(runs, "negotiation_writer", lambda: negotiation_mail.writer(model))
+    run = body(task="NEGOTIATION_DRAFT", input=INPUTS["NEGOTIATION_DRAFT"])
+    table = f"/purchase-request-lines/{run['purchaseRequestLineId']}/comparisons"
+    target = {
+        "draftVersionId": ID,
+        "approvedAt": "2027-01-01T01:00:00Z",
+        "targetAmount": "87000.00",
+        "targetLeadDays": 14,
+    }
+    draft = {"kind": "NEGOTIATION_MAIL", "rfqVendorId": ID, "basisDraftVersionId": ID}
+    tools.reads = {
+        f"/mail-drafts/{ID}": (200, draft),
+        f"/rfq-vendors/{ID}/negotiation-targets": (200, {"versions": [target]}),
+        f"/rfq-vendors/{ID}/rfq": (200, RFQ),
+        table: (200, {"quoteComparisonId": ID, "basisQty": "5.000", "rows": []}),
+    }
+    with TestClient(app) as client:
+        assert post(client, run).status_code == 202
+    saved, finish = "/mail-drafts", f"/runs/{run['taskRunId']}/finish"
+    assert [path for path, _, _ in tools.calls] == [*tools.reads, saved, finish]
     for _, headers, _ in tools.calls:
         assert (headers["X-Agent-Id"], headers["X-Stage"]) == ("negotiation", "COMPARE")
     assert tools.finishes() == [{"status": "DONE", "reason": None}]

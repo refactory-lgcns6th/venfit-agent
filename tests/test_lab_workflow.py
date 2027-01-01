@@ -200,6 +200,13 @@ def test_manual_replies_comparison_negotiation_and_final_scope():
     refused(s, click, choices, "review")
     revised = cards(s, "mail")[-1]
     assert revised["kind"] == "negotiation"
+    # A failed draft gives the choice back and never changes the selected vendors.
+    fill(s, {a["code"]: "MAIL_CHECK_FAILED"})
+    assert not s["messages"][-1]["cards"] and "MAIL_CHECK_FAILED" in s["messages"][-1]["text"]
+    assert all(row["selected"] for row in cards(s, "vendors")[0]["rows"])
+    click(s, choices, "delivery-" + a["code"])
+    revised = cards(s, "mail")[-1]
+    fill(s, {a["code"]: {"subject": "조건 협의", "body": "본문"}})
     click(s, revised, "approve", version=revised["version"])
     latest = s["targets"][-1]
     reply(s, latest["id"], "최종 제안", "수정 견적")

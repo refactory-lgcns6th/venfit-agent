@@ -238,18 +238,7 @@ def respond(session: dict, text: str):
     _say(s, "진행하려면 가장 최근 카드에서 다음 작업을 선택해 주세요.")
 
 
-def _draft(s, code, vendor, kind="rfq"):
-    subject = body = ""  # fill() adds the text of an RFQ mail.
-    purpose = "견적 요청"
-    if kind == "negotiation":
-        p = s["purchase"]
-        item = f"{p['item']} {p['spec']} {p['qty']} EA"
-        purpose = "납기 협상"
-        subject = f"[{purpose}] {item}"
-        body = (
-            f"{vendor} 담당자님, 안녕하세요.\n{item} 관련 문의드립니다.\n"
-            f"희망 입고일 {p['due']}에 맞춰 납기 조정이 가능한지 회신 부탁드립니다."
-        )
+def _draft(code, vendor, kind="rfq", purpose="견적 요청", **fields):
     return _card(
         "mail",
         f"{vendor} · {purpose} v1",
@@ -257,8 +246,8 @@ def _draft(s, code, vendor, kind="rfq"):
         code=code,
         kind=kind,
         to=f"{code}@example.test",
-        subject=subject,
-        body=body,
+        subject="",  # fill() adds the text.
+        body="",
         version=1,
         status="draft",
         actions=[
@@ -266,6 +255,7 @@ def _draft(s, code, vendor, kind="rfq"):
             _button("edit", "고치기"),
             _button("reject", "발송 취소"),
         ],
+        **fields,
     )
 
 
@@ -311,7 +301,7 @@ def _vendors(s, card, payload):
     for row in rows:
         row["selected"] = row["code"] in selected
         if row["selected"] and row["code"] not in previous:
-            drafts.append(_draft(s, row["code"], row["name"]))
+            drafts.append(_draft(row["code"], row["name"]))
     _done(s, card, "rfq", "업체 선택함")
     _say(s, "업체별 메일 초안을 확인해 주세요." if drafts else "업체 선택을 변경했어요.", *drafts)
 
@@ -321,10 +311,12 @@ def unwritten(session):
 
 
 def fill(session, mails):
-    """Add the written text per vendor code. A reason instead of a mail frees the vendor again."""
+    """Add the written text per vendor code. A reason instead of a mail gives the choice back."""
     msg = session["messages"][-1]
     failed = {}
+    negotiation = False
     for card in unwritten(session):
+        negotiation = card["kind"] == "negotiation"
         mail = mails[card["code"]]
         if isinstance(mail, dict):
             card.update(mail)
@@ -332,9 +324,15 @@ def fill(session, mails):
             failed[card["code"]] = f"{card['vendor']} 초안을 만들지 못했어요. ({mail})"
     if failed:
         msg["cards"] = [c for c in msg["cards"] if c.get("code") not in failed]
-        for row in _cards(session, "vendors")[-1]["rows"]:
-            row["selected"] = row["selected"] and row["code"] not in failed
-        retry = "회신을 등록하기 전에는 추천 업체 카드의 업체 선택 변경에서 다시 만들 수 있어요."
+        if negotiation:
+            del _cards(session, "bundle")[-1]["done"]
+            retry = "다음 단계 카드에서 다시 만들 수 있어요."
+        else:
+            for row in _cards(session, "vendors")[-1]["rows"]:
+                row["selected"] = row["selected"] and row["code"] not in failed
+            retry = (
+                "회신을 등록하기 전에는 추천 업체 카드의 업체 선택 변경에서 다시 만들 수 있어요."
+            )
         msg["text"] = "\n".join([*([msg["text"]] if msg["cards"] else []), *failed.values(), retry])
 
 
@@ -482,7 +480,8 @@ def _compare(s, latest):
             )
         )
         if t["kind"] == "rfq":
-            actions.append(_button(f"negotiate-{code}", f"{t['vendor']} 납기 협상"))
+            actions.append(_button(f"negotiate-{code}", f"{t['vendor']} 금액·납기 협상"))
+            actions.append(_button(f"delivery-{code}", f"{t['vendor']} 납기만 협상"))
     table = _card(
         "table",
         "견적 비교 · 샘플",
@@ -570,9 +569,23 @@ def _bundle(s, card, action, payload):
     if action == "reject":
         _say(s, "선정과 전송을 취소했어요.", role="event")
         return _ready(s)
-    code = action.removeprefix("negotiate-")
-    mail = _draft(s, code, latest[code]["vendor"], "negotiation")
-    _say(s, "납기 조정 요청을 검토하고 승인해 주세요.", mail)
+    scope, code = action.split("-", 1)
+    # The lab has no target approval, so synthetic values stand in for an approved target.
+    p = s["purchase"]
+    target = dict(
+        amount=fixture("purchasing.json")["historyPrice"] * p["qty"],
+        due=p["due"],
+        amountMet=scope == "delivery",
+    )
+    purpose = "납기 협상" if target["amountMet"] else "금액·납기 협상"
+    mail = _draft(code, latest[code]["vendor"], "negotiation", purpose, target=target)
+    met = " 현재 견적이 목표 금액을 이미 만족한다고 가정해요." if target["amountMet"] else ""
+    _say(
+        s,
+        f"합성 목표는 금액 {target['amount']:,}원, 납기 {target['due']}예요.{met}\n"
+        "협상 메일을 검토하고 승인해 주세요.",
+        mail,
+    )
 
 
 def act(session: dict, card_id: str, action: str, payload: dict):
