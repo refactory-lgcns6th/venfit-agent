@@ -45,7 +45,7 @@ def writer(model: BaseChatModel) -> ExecutionHarness:
 
 
 def body(mail: Mail, item: Item, target: Target, current: Decimal | None) -> str:
-    """current is the vendor's own quote for the whole quantity, None when it is not known."""
+    """current is the vendor's own valid quote for the whole quantity, None when there is none."""
     days = target.target_lead_days
     delivery = [target.target_delivery_date, days and f"발주 후 {days}일 이내"]
     asked = [f"- 희망 납기: {', '.join(str(value) for value in delivery if value)}"]
@@ -93,7 +93,8 @@ async def draft_negotiation(
     table = Comparison.model_validate(
         await read(f"/purchase-request-lines/{scope.purchase_request_line_id}/comparisons")
     )
-    quotes = {row.rfq_vendor_id: row.final_amount for row in table.rows}
+    # Other rows can hold an amount too, but the backend does not take it as a valid quote.
+    quotes = {r.rfq_vendor_id: r.final_amount for r in table.rows if r.inclusion == "INCLUDED"}
     mail = await compose(harness, scope, item.item_name, vendor.vendor_name, ())
     # Never sent again: each T-14 call adds a version and expires the buyer's approval.
     await tools.request(

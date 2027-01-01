@@ -614,7 +614,8 @@ async def draft_negotiation(session, vendors, mode):
         "targetDeliveryDate": target["due"],
     }
     # The lab never reads an amount from a reply, so the current quote is otherwise unknown.
-    row = {"rfqVendorId": code, "finalAmount": target["amount"] if target["amountMet"] else None}
+    current = target["amount"] if target["amountMet"] else None
+    row = {"rfqVendorId": code, "finalAmount": current, "inclusion": "INCLUDED"}
     saved = SavedMails(
         {
             "/mail-drafts/draft": {

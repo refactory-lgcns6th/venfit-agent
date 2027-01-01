@@ -75,7 +75,12 @@ def answers():
             "basisQty": "1200.000",
             "rows": [
                 {"rfqVendorId": "rv-2", "vendorName": "예시정밀", "finalAmount": "86000.00"},
-                {"rfqVendorId": "rv-1", "vendorName": "가상볼트", "finalAmount": "95000.00"},
+                {
+                    "rfqVendorId": "rv-1",
+                    "vendorName": "가상볼트",
+                    "finalAmount": "95000.00",
+                    "inclusion": "INCLUDED",
+                },
             ],
         },
     }
@@ -133,8 +138,8 @@ def edit_target(**fields):
     return lambda data: data[TARGETS]["versions"][0].update(fields)
 
 
-def quote(amount):
-    return lambda data: data[TABLE]["rows"][1].update(finalAmount=amount)
+def quote(amount, **fields):
+    return lambda data: data[TABLE]["rows"][1].update(finalAmount=amount, **fields)
 
 
 def test_mail_carries_the_approved_amount_and_delivery(run):
@@ -179,7 +184,14 @@ def test_amount_the_vendor_already_meets_is_not_asked_for(run, current):
 
 @pytest.mark.parametrize(
     "change",
-    [quote("87001.00"), quote(None), lambda data: data[TABLE].update(rows=[])],
+    [
+        quote("87001.00"),
+        quote(None),
+        lambda data: data[TABLE].update(rows=[]),
+        # Low, but not a quote the backend compares.
+        quote("80000.00", inclusion="REFERENCE_ONLY"),
+        quote("80000.00", inclusion="HOLD"),
+    ],
 )
 def test_amount_stays_when_the_quote_is_higher_or_unknown(run, change):
     error, _, saved, _ = run(change)
