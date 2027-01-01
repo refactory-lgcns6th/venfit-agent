@@ -45,7 +45,8 @@ def test_file_that_can_never_be_read_is_422_with_its_reason(post, monkeypatch, c
     error = post().json()["error"]
     assert (error["code"], error["message"]) == ("VALIDATION_FAILED", pdf.TOO_LARGE)
     logged = [r.message for r in caplog.records if "판독 실패" in r.message]
-    assert logged == ["PDF 판독 실패: 읽을 수 없는 이유", f"PDF 판독 실패: {pdf.TOO_LARGE}"]
+    assert logged == ["PDF 판독 실패"] * 2
+    assert "읽을 수 없는 이유" not in caplog.text and pdf.TOO_LARGE not in caplog.text
 
 
 def test_unexpected_error_is_503_without_its_message(post, monkeypatch):

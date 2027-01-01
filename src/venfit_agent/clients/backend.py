@@ -26,10 +26,10 @@ async def send(url, method, path, headers, *, transport=None, payload=None, para
         if not r.is_success:
             try:
                 error = r.json()["error"]
-                code, trace_id = error["code"], error.get("traceId")
+                code, trace_id, details = error["code"], error.get("traceId"), error.get("details")
             except (ValueError, KeyError, TypeError):
-                code = trace_id = None  # A proxy error has no envelope.
-            raise ToolError(r.status_code, code, trace_id)
+                code = trace_id = details = None  # A proxy error has no envelope.
+            raise ToolError(r.status_code, code, trace_id, details)
         envelope = r.json()
         if (
             not isinstance(envelope, dict)

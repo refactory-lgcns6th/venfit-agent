@@ -37,7 +37,7 @@ SHARES: dict[Intent, str] = {
     "OUT_OF_SCOPE": "접수하지 않는 일을 해 달라는 말",
     "STATUS": "이미 낸 요청의 상태를 묻거나 지난 요청과 대화를 찾는 말",
     "NEW_REQUEST": "부품이나 소모품을 새로 사 달라는 말",
-    "DRAFT_UPDATE": "초안을 고치거나 채우거나 취소하거나 등록하려는 말",
+    "DRAFT_UPDATE": "초안을 고치거나 채우거나 취소하거나 등록하거나 초안 품목을 ERP에서 찾으려는 말",
 }
 
 TARGET_FOCUS = (
@@ -65,12 +65,8 @@ UNLINKED = {
     "UNVERIFIED": "연결된 구매요청을 확인하지 못함",
 }
 
-# shortcut: 접수 모델이 저장한 것처럼 답할 수 있어 코드가 붙인다. 작성 중인 초안도 고쳐 저장하면 지운다.
-NOT_SAVED = (
-    "이번에 말씀하신 내용은 초안에 저장하지 않았습니다. "
-    "작성 중인 초안을 채팅으로 고치는 기능은 준비 중입니다. "
-    "이미 담긴 품목은 초안에서 확인해 주세요."
-)
+# 연결된 초안이 없으면 저장할 곳이 없는데, 접수 모델이 저장한 것처럼 답할 수 있어 코드가 붙인다.
+NOT_SAVED = "이번에 말씀하신 내용은 초안에 저장하지 않았습니다."
 
 
 class _Target(BaseModel):
@@ -344,11 +340,11 @@ async def run_turn(
     *,
     has_draft: bool,
     splitter: ExecutionHarness,
-    save_new: Callable[[str], Awaitable[RunResult]] | None = None,
+    save_draft: Callable[[str], Awaitable[RunResult]] | None = None,
 ) -> AsyncIterator[RunResult]:
     """섞인 말을 경로별로 나눠 처리하고 끝나는 대로 돌려준다. 한 경로가 실패해도 나머지는 이어 간다.
 
-    save_new는 품목이 없는 초안에 새 요청을 저장한다. 작성 중인 초안이 있으면 쓰지 않는다.
+    save_draft는 새 요청이나 고칠 내용을 대화에 연결된 초안에 저장한다.
     """
 
     def failed(part: Collection[Intent]) -> RunResult:
@@ -394,8 +390,8 @@ async def run_turn(
             if scoped.reason:
                 return [scoped]
             checked = scoped.calls
-        if handoff == "intake" and save_new and not has_draft:
-            saved = await save_new(text)
+        if handoff == "intake" and save_draft:
+            saved = await save_draft(text)
             return [replace(saved, calls=checked + saved.calls)]
         share = ", ".join(SHARES[intent] for intent in part)
         focus = f"다음 부분만 처리하고 나머지는 언급하지 않는다: {share}"
