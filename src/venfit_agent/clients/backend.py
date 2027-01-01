@@ -14,6 +14,8 @@ from ..harness.state import RunContext, ToolError
 TIMEOUT = 15.0
 # Backend writes can fail for about 30 seconds while its database fails over.
 FINISH_RETRY_DELAYS = (1, 3, 9, 20)
+# The backend took the request but did not answer within TIMEOUT.
+SlowAnswer = httpx.ReadTimeout
 
 
 async def send(url, method, path, headers, *, transport=None, payload=None, params=None):

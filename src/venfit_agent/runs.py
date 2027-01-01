@@ -16,8 +16,7 @@ from .harness.state import ToolError
 from .log import current_trace
 from .service import ApiError, ErrorResponse, verify_caller
 from .tools import negotiation_target, rfq_mail
-from .tools.item_search import ItemSearch
-from .tools.recommendation import RecommendationFailed, recommend
+from .tools.recommendation import RecommendationFailed, Steps, recommend
 from .tools.reinquiry_mail import QUESTIONS, draft_reinquiry, writer
 from .tools.rfq_mail import DraftFailed
 
@@ -136,15 +135,17 @@ async def propose_targets(run: RunRequest, tools: ToolClient, caller: dict[str, 
     )
 
 
-def item_search() -> ItemSearch | None:
-    # shortcut: the search needs Titan embeddings, which a laptop cannot call. Build it here once
+def recommendation_steps() -> Steps | None:
+    # shortcut: the steps need Titan embeddings, which a laptop cannot call. Build them here once
     # the Bedrock clients exist; until then every recommendation ends as EMBEDDING_MODEL_MISSING.
     return None
 
 
 async def recommend_vendors(run: RunRequest, tools: ToolClient, caller: dict[str, str]) -> None:
     asked = INPUTS[run.task].model_validate(run.input)
-    await recommend(item_search(), tools, scope_of(caller), asked.evalRunId, asked.itemName)
+    await recommend(
+        recommendation_steps(), tools, scope_of(caller), asked.evalRunId, asked.itemName
+    )
 
 
 # Task name -> the X-Agent-Id and X-Stage the API spec sets for it, and the work.

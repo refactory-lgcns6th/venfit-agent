@@ -20,7 +20,7 @@ from venfit_agent.log import setup_logging
 from venfit_agent.main import app
 from venfit_agent.service import verify_caller
 from venfit_agent.tools import item_search, negotiation_target, rfq_mail
-from venfit_agent.tools.item_search import ItemSearch
+from venfit_agent.tools.recommendation import Steps
 from venfit_agent.tools.reinquiry_mail import writer
 
 from .fakes.chat import FixedChatModel
@@ -89,6 +89,8 @@ class Tools:
                 handler.send_response(status)
                 handler.end_headers()
                 handler.wfile.write(json.dumps({"data": data}).encode())
+
+            do_PUT = do_POST
 
             def log_message(handler, *args): ...
 
@@ -449,8 +451,13 @@ EVALUATION = {
         {
             "evalRunId": ID,
             "criteria": [
-                {"criterionKey": "SPEC_1", "metaCode": "product_spec", "value": SPEC},
-                {"criterionKey": "CAPABILITY", "value": None},
+                {
+                    "criterionKey": "SPEC_1",
+                    "isRequired": True,
+                    "metaCode": "product_spec",
+                    "value": SPEC,
+                },
+                {"criterionKey": "CAPABILITY", "isRequired": False, "value": None},
             ],
         }
     ]
@@ -469,26 +476,29 @@ def recommend(tools, monkeypatch):
         verdicts = [{"number": x["number"], "answer": "SAME"} for x in asked["listings"]]
         return AIMessage(content=json.dumps({"verdicts": verdicts}))
 
-    search = ItemSearch(FixedChatModel(reply=answer), embed)
-    monkeypatch.setattr(runs, "item_search", lambda: search)
+    steps = Steps.build(FixedChatModel(reply=answer), embed)
+    monkeypatch.setattr(runs, "recommendation_steps", lambda: steps)
     monkeypatch.setenv("TERM_EMBEDDING_MODEL_ID", "test-embedding")
     tools.rfq = EVALUATION
     return body(task="VENDOR_RECOMMEND", input=INPUTS["VENDOR_RECOMMEND"])
 
 
-LISTED = {"vendorId": 1, "matchedItems": [{"itemId": 1014, "rawName": "볼 밸브 50A"}]}
+LISTED = {
+    "vendorId": 1,
+    "businessRegNo": None,
+    "bizStatus": None,
+    "bizStatusAsOf": None,
+    "matchedItems": [{"itemId": 1014, "rawName": "볼 밸브 50A"}],
+}
 
 
 @pytest.mark.parametrize(
-    ("candidates", "report"),
-    [
-        # Nothing found is a finished search. Listings wait for the evaluation.
-        ([], {"status": "DONE", "reason": None}),
-        ([LISTED | {"matchedItems": []}], {"status": "DONE", "reason": None}),
-        ([LISTED], {"status": "FAILED", "reason": "EVALUATION_NOT_IMPLEMENTED"}),
-    ],
+    ("candidates", "saved"),
+    [([], []), ([LISTED | {"matchedItems": []}], []), ([LISTED], ["/vendors/1"])],
 )
-def test_recommendation_reads_criteria_then_candidates(tools, recommend, candidates, report):
+def test_recommendation_reads_criteria_then_candidates_and_saves(
+    tools, recommend, candidates, saved
+):
     tools.compare = 200, {"data": {"candidates": candidates}}
     with TestClient(app) as client:
         assert post(client, recommend).status_code == 202
@@ -504,11 +514,14 @@ def test_recommendation_reads_criteria_then_candidates(tools, recommend, candida
         ],
         "embeddingModelId": "test-embedding",
     }
-    assert [(path, sent) for path, _, sent in tools.calls] == [
+    calls = [(path, sent) for path, _, sent in tools.calls]
+    assert calls[:2] == [
         (f"/purchase-request-lines/{line}/recommendation?evalRunId={ID}", None),
         ("/vendors/candidates", search),
-        (f"/runs/{recommend['taskRunId']}/finish", report),
     ]
+    assert [path for path, _ in calls[2:-1]] == [f"/eval-runs/{ID}{path}" for path in saved]
+    report = {"status": "DONE", "reason": None}
+    assert calls[-1] == (f"/runs/{recommend['taskRunId']}/finish", report)
     for _, headers, _ in tools.calls:
         assert (headers["X-Agent-Id"], headers["X-Stage"]) == ("recommendation", "RECOMMEND")
 
@@ -579,15 +592,13 @@ def no_terms(messages):
         (partial(BrokenModel, step="pick", silent=True), zeros, "TIME_LIMIT"),
         (FixedChatModel, broken_embed, "RuntimeError"),
         (FixedChatModel, silent_embed, "TIME_LIMIT"),
-        # The model turned every listing down. Only the evaluation may call that "no vendor".
-        (FixedChatModel, zeros, "EVALUATION_NOT_IMPLEMENTED"),
     ],
 )
 def test_a_failed_search_is_never_reported_as_no_candidates(
     tools, recommend, monkeypatch, model, embed, reason
 ):
-    search = ItemSearch(model(reply=no_terms), embed)
-    monkeypatch.setattr(runs, "item_search", lambda: search)
+    steps = Steps.build(model(reply=no_terms), embed)
+    monkeypatch.setattr(runs, "recommendation_steps", lambda: steps)
     monkeypatch.setattr(item_search, "TIMEOUT", 0.5)
     tools.compare = 200, {"data": {"candidates": [LISTED]}}
     with TestClient(app) as client:
@@ -603,7 +614,7 @@ def test_recommendation_without_embeddings_fails_before_any_lookup(
     if missing == "model ID":
         monkeypatch.delenv("TERM_EMBEDDING_MODEL_ID")
     else:
-        monkeypatch.setattr(runs, "item_search", lambda: None)
+        monkeypatch.setattr(runs, "recommendation_steps", lambda: None)
     with TestClient(app) as client:
         assert post(client, recommend).status_code == 202
     report = {"status": "FAILED", "reason": "EMBEDDING_MODEL_MISSING"}
