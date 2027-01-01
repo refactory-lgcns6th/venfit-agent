@@ -146,7 +146,7 @@ def test_follow_up_changes_only_what_was_said(build, monkeypatch):
     assert events[2][1]["text"] == (
         "말씀하신 내용을 초안에 반영했습니다. 아직 등록되지 않았습니다.\n"
         f"1. 육각 볼트 20개, 길이 20mm, 희망 입고일 {DAY}\n"
-        "1번 품목: ERP에서 찾지 못했습니다. 품목명을 바꿔 말씀해 주시면 다시 찾겠습니다."
+        "1번 품목: ERP에서 찾지 못했습니다. 품목명을 바꾼 뒤 품목을 다시 찾아 달라고 말씀해 주세요."
     )
     assert events[3][1] == {"purchaseRequestId": "draft-1", "versionNo": 4}
     asked = json.loads(seen[0])

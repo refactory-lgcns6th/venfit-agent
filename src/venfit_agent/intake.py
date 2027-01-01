@@ -167,7 +167,8 @@ lines에는 고칠 초안 품목과 더 사 달라는 부품, 자재, 소모품�
 - needsButton: 초안에서 품목을 빼거나, 초안을 취소하거나, 등록해 달라는 말이 있으면 true.
   뺄 품목은 lines에 넣지 않는다.
 - findItems: "ERP 품목 찾아 줘", "품목 다시 찾아 줘"처럼 초안 품목을 ERP에서 찾아 달라는 말이면 찾을 품목의 번호.
-  어느 품목인지 말하지 않았으면 품목코드가 없는 품목의 번호를 모두 적는다. 찾아 달라는 말이 없으면 빈 목록으로 둔다.
+  어느 품목인지 말하지 않았으면 품목코드가 없거나 확인할 항목에 품목코드가 있는 품목의 번호를 모두 적는다.
+  찾아 달라는 말이 없으면 빈 목록으로 둔다.
   찾아 달라고만 한 품목은 lines에 넣지 않는다.
 
 규격이나 희망 입고일을 초안의 값에서 늘리거나 줄이거나 미루거나 당기는 말이면 계산하지 않는다.
@@ -591,7 +592,8 @@ MORE = "수량(바꾸려면 전체 수량을, 따로 사려면 새 품목으로 
 FILL_IN = "확인이 필요한 내용은 이어서 말씀해 주세요."
 NOT_SEARCHED = "ERP 품목은 아직 찾지 못했습니다. 품목을 찾아 달라고 말씀해 주세요."
 NOT_FOUND = {
-    "NONE": "ERP에서 찾지 못했습니다. 품목명을 바꿔 말씀해 주시면 다시 찾겠습니다.",
+    # 규격이 있는 품목은 품목명을 바꾸면 규격부터 확인하므로 저절로 다시 찾지 않는다.
+    "NONE": "ERP에서 찾지 못했습니다. 품목명을 바꾼 뒤 품목을 다시 찾아 달라고 말씀해 주세요.",
     "LOOKUP_FAILED": "ERP 품목을 조회하지 못했습니다. ERP에 없다는 뜻은 아니니 "
     "잠시 뒤 품목을 다시 찾아 달라고 말씀해 주세요.",
     "FORBIDDEN": "ERP 품목을 조회할 권한이 없습니다. ERP 담당자에게 확인해 주세요.",
@@ -747,7 +749,9 @@ def _brief(line: _DraftLine) -> dict:
         "희망 입고일": line.requestedDeliveryDate,
         "확인할 항목": [
             FIELDS[name] for name in line.missingFields + line.needsReconfirm if name in FIELDS
-        ],
+        ]
+        # 고른 뒤 수량이나 단위가 바뀐 품목은 코드가 남아 있어도 다시 골라야 한다.
+        + (["품목코드"] if "erpItemCode" in line.needsReconfirm else []),
     }
     return {name: value for name, value in shown.items() if value}
 

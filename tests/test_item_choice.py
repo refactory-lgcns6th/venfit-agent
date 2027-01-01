@@ -13,6 +13,7 @@ from venfit_agent.intake import (
     BUTTON,
     DRAFT_EVENT,
     ITEM_EVENT,
+    NOT_FOUND,
     NOT_SEARCHED,
     Intake,
     _is_written,
@@ -206,6 +207,36 @@ def test_asking_again_shows_every_item_without_saving(run):
     )
     result, [choice] = run(backend, find=[2], text="장갑 다시 찾고 등록해 줘", button=True)
     assert result.answer.startswith(BUTTON) and codes(choice) == ["GLV"]
+
+
+def test_the_model_sees_which_picked_item_must_be_picked_again(run):
+    """코드가 남아 있어 이 표시가 없으면 "품목 다시 찾아 줘"의 대상에서 빠진다."""
+    backend = draft(PICKED, erp=refuse(503))
+    run(backend, text="품목 다시 찾아 줘")
+    assert "확인할 항목" not in run.asked
+    result, _ = run(backend, TO_20)
+    assert NOT_FOUND["LOOKUP_FAILED"] in result.answer
+    run(backend, text="품목 다시 찾아 줘")
+    assert '"확인할 항목": ["품목코드"]' in run.asked
+
+
+def test_a_renamed_item_with_a_spec_is_found_as_the_guide_says(run):
+    size = {"specName": "크기", "categorical": "M"}
+    row = line(
+        1,
+        "고무 장갑",
+        specs={"category": [], "specList": [size]},
+        requestedQty="20.000",
+        requestedUom="켤레",
+    )
+    backend = draft(row, erp=[erp("GLV-M", "니트릴 장갑", "M, 100매")])
+    result, _ = run(backend, find=[1], text="다시 찾아 줘")
+    assert "품목명을 바꾼 뒤 품목을 다시 찾아 달라고" in result.answer
+    text = "고무 장갑 말고 니트릴 장갑으로 바꿔 줘"
+    _, choices = run(backend, [change([1], text, name="니트릴 장갑")], text=text)
+    assert choices == [] and backend.lines[0]["itemName"] == "니트릴 장갑"
+    _, [choice] = run(backend, find=[1], text="품목 다시 찾아 줘")
+    assert codes(choice) == ["GLV-M"]
 
 
 def test_changes_and_a_search_can_come_together(run):
