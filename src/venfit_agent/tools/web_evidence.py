@@ -291,6 +291,10 @@ def spans(words: str, text: str) -> list[tuple[int, int]]:
     return [match.span() for match in found]
 
 
+def squash(words: str) -> str:
+    return "".join(words.split()).casefold()
+
+
 def is_whole(text: str, start: int, end: int, name: str) -> bool:
     """Whether start:end is all that a line or a table cell says about the spec.
 
@@ -300,7 +304,7 @@ def is_whole(text: str, start: int, end: int, name: str) -> bool:
     value = text[start:end]
     line = text.rfind("\n", 0, start) + 1
     *cells, label = text[line:start].split("\t")
-    rest = re.compile(r"[^\S\n\t]*\.?[^\S\n\t]*([\n\t])").match(text, end)
+    rest = re.compile(r"(?:[^\S\n\t]*\.)?[^\S\n\t]*([\n\t])").match(text, end)
     if not rest or re.search(r"[\n\t]", value) or NEXT_ITEM.search(value):
         return False
     # A range, a size or a list can go on in the next line.
@@ -317,8 +321,9 @@ def is_whole(text: str, start: int, end: int, name: str) -> bool:
         label = text[:line].removesuffix("\n").rpartition("\n")[2]
         if "\t" in label or rest[1] == "\t":
             return False
-    label = re.sub(r"(\([^()]*\))?\s*[:=]?\s*\Z", "", label)
-    return "".join(label.split()).casefold().endswith("".join(name.split()).casefold())
+    # Blanks go first. A pattern that skips them takes minutes on a long run of blanks.
+    label = re.sub(r"(\([^()]*\))?[:=]?\Z", "", squash(label))
+    return label.endswith(squash(name))
 
 
 def is_vendors(page: dict, listing: Listing, homepage: str | None) -> bool:
@@ -341,6 +346,9 @@ def check(claim: Claim, listing: Listing, read: dict[str, dict], homepage: str |
         return "읽은 페이지의 주소가 아니다."
     if not is_vendors(page, listing, homepage):
         return "페이지에 업체 이름이 없다."
+    others = (squash(name) for name in listing.spec_names if name != claim.specName)
+    if any(name in squash(claim.value) for name in others):
+        return "value에 다른 규격이 섞여 있다. 한 줄에 여러 항목이 이어져 있으면 그 규격은 뺀다."
     text = page["text"]
     if not (quoted := spans(claim.snippet, text)):
         return "snippet이 페이지에 그대로 있지 않다."
@@ -353,7 +361,10 @@ def check(claim: Claim, listing: Listing, read: dict[str, dict], homepage: str |
         if start <= value[0] and value[1] <= end
     ]
     if not inside:
-        return "value가 snippet 안에 없거나 적힌 값의 일부다. 규격 이름 뒤부터 줄이나 칸의 끝까지 옮긴다."
+        return (
+            "value가 snippet 안에 없거나 적힌 값의 일부다. 규격 이름 뒤부터 줄이나 칸의 끝까지 옮긴다. "
+            "그 안에 다른 항목이 있으면 그 규격은 뺀다."
+        )
     start, end, value = inside[0]
     # Whole lines keep words such as "옵션" that change what the value means.
     line_end = text.find("\n", end)
@@ -371,7 +382,7 @@ def agreed(proofs: list[Proof]) -> list[Proof]:
     """Leave out every spec with two different values. Choosing one is not ours."""
     told: dict[str, set[str]] = {}
     for proof in proofs:
-        value = "".join(proof.value.translate(SAME_SIGN).split()).casefold()
+        value = squash(proof.value.translate(SAME_SIGN))
         told.setdefault(proof.name, set()).add(value)
     return [proof for proof in proofs if len(told[proof.name]) == 1]
 

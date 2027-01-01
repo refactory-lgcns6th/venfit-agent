@@ -3,6 +3,7 @@
 import asyncio
 import json
 import re
+import time
 from uuid import uuid4
 
 import httpx
@@ -391,12 +392,12 @@ def together(*calls):
 
 
 def test_lookups_asked_together_run_up_to_the_limit(run):
-    others = [f"https://gaon.example/{n}" for n in range(4)]
-    backend = Backend({URL: PAGE} | dict.fromkeys(others, "가온정밀"))
+    backend = Backend({f"https://gaon.example/{n}": "가온정밀" for n in range(5)})
     searches = together(*(use("T-11", query=f"검색 {n}") for n in range(4)))
     reads = together(*(use("T-12", url=url) for url in backend.pages))
-    steps = iter([searches, reads, AIMessage(json.dumps(answer(MATERIAL)))])
-    assert run(backend, lambda _: next(steps)).results[0].evidence
+    steps = iter([searches, reads])
+    run(backend, lambda _: next(steps, AIMessage(json.dumps(answer()))))
+    # Which of the pages is left out depends on the order they start in.
     assert len(backend.sent("/web/fetch")) == web_evidence.MAX_LOOKUPS - 4
 
 
@@ -566,6 +567,21 @@ def test_page_joined_into_one_line_never_gives_a_wrong_value(run, title, body):
         claim = MATERIAL | {"value": value, "snippet": page}
         result = run(Backend({URL: page}), by_url(claim)).results[0]
         assert (result.evidence, result.reason) == (None, "NO_RESULT"), value
+
+
+def test_value_with_another_spec_to_find_is_not_taken(run):
+    line = "재질: SUS304L, 압력 10 MPa"
+    claim = MATERIAL | {"value": line.removeprefix("재질: "), "snippet": line}
+    result = run(Backend({URL: f"가온정밀\n{line}\n"}), by_url(claim)).results[0]
+    assert (result.evidence, result.reason) == (None, "NO_RESULT")
+
+
+def test_long_blanks_do_not_stop_the_server():
+    blanks = "\u3000" * 3_000
+    started = time.perf_counter()
+    assert taken("SUS304L", f"가온정밀{blanks}볼 밸브 재질{blanks}: SUS304L{blanks}", "재질")
+    assert not taken("SUS304L", f"재질: SUS304L{blanks}끝", "재질")
+    assert time.perf_counter() - started < 1
 
 
 def taken(value, page, name):
