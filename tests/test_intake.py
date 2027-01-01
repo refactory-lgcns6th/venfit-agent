@@ -135,7 +135,7 @@ def save(intake):
 def ask(intake, monkeypatch):
     """채팅으로 보내고 받은 이벤트를 돌려준다."""
 
-    def send(backend, intents=("NEW_REQUEST",), version=1):
+    def send(backend, intents=("NEW_REQUEST",), version=1, text=TEXT, split=None):
         def fixed(answer):
             return FixedChatModel(reply=lambda _: AIMessage(answer))
 
@@ -144,13 +144,13 @@ def ask(intake, monkeypatch):
             SCOPE,
             AgentGraph(harness),
             classifier(fixed(json.dumps({"intents": intents}))),
-            splitter(fixed("{}")),
+            splitter(fixed(json.dumps(split))),
             intake(backend, [BOLT, GLOVES]),
         )
         monkeypatch.setitem(app.dependency_overrides, resolve_chat, lambda: execution)
         target = {"purchaseRequestId": "draft-1", "draftVersionNo": version}
         with TestClient(app) as client:
-            body = TURN | {"channel": "REQUESTER", "text": TEXT} | target
+            body = TURN | {"channel": "REQUESTER", "text": text} | target
             response = client.post(PATH, headers=HEADERS, json=body)
         frames = [frame.splitlines() for frame in response.text.rstrip().split("\n\n")]
         return [(name[7:], json.loads(data[6:])) for name, data in frames]
@@ -225,6 +225,20 @@ def test_existing_draft_is_not_touched_yet(ask):
     assert backend.saves == [] and NOT_SAVED in events[2][1]["text"]
 
 
+def test_nothing_is_saved_before_the_requester_agrees_to_leave_services_out(ask):
+    backend = Backend()
+    bolt = {"quotes": ["볼트 100개"], "itemName": "볼트"}
+    bolt |= {"requestedQty": "100", "requestedUom": "개"}
+    events = ask(
+        backend,
+        intents=("NEW_REQUEST", "OUT_OF_SCOPE"),
+        text="볼트 100개 사고 설비 점검도 해 줘",
+        split={"lines": [bolt], "excluded": ["설비 점검"], "registeredChanges": []},
+    )
+    assert "scope.consent.required" in [name for name, _ in events]
+    assert backend.saves == []
+
+
 def test_other_answers_stay_when_the_save_fails(ask):
     events = ask(Backend(save_error=(503, None)), intents=("GENERAL", "NEW_REQUEST"))
     texts = [data["text"] for name, data in events if name == "message.delta"]
@@ -269,6 +283,18 @@ def test_nothing_is_saved_when_an_item_does_not_match_the_message(save, text, li
             {"dateQuote": "1월 5일", "requestedDeliveryDate": "2020-01-05"},
             "requestedDeliveryDate",
         ),
+        *(
+            (f"볼트 {said}", {"dateQuote": quote, "requestedDeliveryDate": DAY}, field)
+            for field in ["requestedDeliveryDate"]
+            for said, quote in [
+                ("1월 중순쯤", "1월 중순쯤"),
+                ("1월 중순까지", "1월 중순"),
+                ("1월 15일쯤", "1월 15일"),
+                ("대략 1월 15일", "1월 15일"),
+                ("다음 달 초", "다음 달 초"),
+                ("최대한 빨리", "최대한 빨리"),
+            ]
+        ),
         (
             "볼트 언젠가",
             {"dateQuote": "언젠가", "requestedDeliveryDate": "미정"},
@@ -292,7 +318,38 @@ def test_a_value_the_requester_did_not_clearly_say_is_asked(save, text, values, 
         ("내압 10bar 이상", spec("내압", unit="bar", low="10"), {"unit": "bar", "minValue": 10}),
         # 말하지 않은 단위는 짐작이므로 보내지 않는다.
         ("길이 20", spec("길이", "20", "mm"), {"value": 20}),
-        ("길이 20mm", spec("길이", "20", "m"), {"value": 20}),
+        ("길이 20mm", spec("길이", "20mm", "mm"), {"unit": "mm", "value": 20}),
+        ("치수 20x30x5mm", spec("내경", "20", "mm"), {"unit": "mm", "value": 20}),
+        ("길이 20으로", spec("길이", "20"), {"value": 20}),
+        ("길이 20 SUS304", spec("길이", "20"), {"value": 20}),
+        (
+            "온도 -20~80℃",
+            spec("온도", unit="℃", low="-20", high="80"),
+            {"unit": "℃", "minValue": -20, "maxValue": 80},
+        ),
+        ("내압 최대 10bar", spec("내압", unit="bar", high="10"), {"unit": "bar", "maxValue": 10}),
+        ("재질 SUS304", spec("재질", "SUS304"), {"categorical": "SUS304"}),
+        # 어림잡은 값은 정해진 값으로 저장하지 않는다.
+        ("길이 약 20mm", spec("길이", "20", "mm"), None),
+        ("길이 약 20mm", spec("길이", "약 20", "mm"), None),
+        ("길이 약 20mm", spec("길이", "20mm"), None),
+        ("길이 20mm 정도", spec("길이", "20", "mm"), None),
+        ("길이 20 mm쯤", spec("길이", "20", "mm"), None),
+        ("재질 대충 SUS304", spec("재질", "SUS304"), None),
+        ("온도 약 20~80℃", spec("온도", unit="℃", low="20", high="80"), None),
+        # 다른 규격의 단위나 잘린 단위를 붙이면 값이 달라진다.
+        ("두께 2cm 폭 30mm", spec("두께", "2", "mm"), None),
+        ("길이 20mm", spec("길이", "20", "m"), None),
+        ("길이 20mm", spec("길이", "20"), None),
+        ("길이 8인치", spec("길이", "8", "mm"), None),
+        # 이상과 이하를 뒤집거나 빼면 조건이 달라진다.
+        ("내압 10bar 이하", spec("내압", unit="bar", low="10"), None),
+        ("내압 10bar 이상", spec("내압", unit="bar", high="10"), None),
+        ("내압 10bar 이상", spec("내압", "10", "bar"), None),
+        ("내압 10bar 초과", spec("내압", unit="bar", low="10"), None),
+        ("내압 10bar를 넘지 않게", spec("내압", "10", "bar"), None),
+        ("내압 10bar보다 크게", spec("내압", "10", "bar"), None),
+        ("온도 20~80℃", spec("온도", "20", "℃"), None),
         # 말하지 않은 값, 뒤집힌 범위, 두 가지로 적은 값은 보내지 않고 묻는다.
         ("길이 20", spec("재질", "SUS304"), None),
         ("온도 80~20", spec("온도", low="80", high="20"), None),
@@ -305,6 +362,12 @@ def test_only_specs_found_in_the_message_are_saved(save, text, told, sent):
     [line] = backend.saves[0]["lines"]
     assert line["specs"] == (sent and {"specList": [{"specName": told["specName"]} | sent]})
     assert ("specs" in line["missingFields"]) is (sent is None)
+
+
+def test_unit_is_not_shown_without_an_amount(save):
+    bolt = item("볼트", "볼트 약 10개", requestedQty="10", requestedUom="개")
+    result, _ = save("볼트 약 10개", [bolt])
+    assert "1. 볼트\n" in result.answer
 
 
 def test_two_values_for_the_same_spec_are_asked(save):
