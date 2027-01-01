@@ -899,7 +899,7 @@ def _is_per_pack(unit: str, before: str) -> bool:
     "2박스는 20개"와 "공구 세트는 10개로"는 전체 수량을 말한 것이고, "현장에"의 "장에"는 단위가 아니다.
     """
     count = rf"(?:([0-9]+(?:[.,][0-9]+)*)|(?<![가-힣])({'|'.join(NUMERALS)})|(?<![가-힣]))"
-    told = r"(?:(당|마다|별로)|(에는?)|[은는이가]|=)"
+    told = r"(?:(당|마다|별로)|(에는?|엔)|[은는이가]|이?면|=)"
     found = re.search(rf"{count}\s?{re.escape(unit)}\s?{told}\s?$", before)
     if found is None:
         return False
