@@ -1,15 +1,17 @@
-"""요청 접수. 모델은 말에서 품목을 뽑기만 하고, 원문 대조와 초안 저장(T-03)은 코드가 한다."""
+"""요청 접수. 모델은 말에서 품목을 뽑기만 하고, 원문 대조와 초안 저장(T-03), ERP 품목 조회(T-02)는 코드가 한다."""
 
+import asyncio
 import json
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Literal
 
 from langchain_core.language_models import BaseChatModel
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
 from .clients.backend import ToolClient
 from .consent import NUMERALS, Line, _amount, _is_said, _plain, _raw
@@ -23,6 +25,11 @@ logger = logging.getLogger(__name__)
 
 DRAFT_EVENT = "draft.updated"
 ASK_EVENT = "clarification"
+ITEM_EVENT = "item.choice"
+# 한 품목에 보여 줄 ERP 후보 수
+SHOWN_ITEMS = 20
+# 어댑터는 조회할 때마다 ERP 품목 전체를 받으므로 한꺼번에 몰리지 않게 한다.
+SEARCHES_AT_ONCE = 5
 # "0402"처럼 0으로 시작하는 값은 수가 아니라 이름이다.
 NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?")
 # 값에 바로 붙어 뜻을 바꾸는 말.
@@ -106,6 +113,7 @@ class Change(Item):
 class Changes(BaseModel, extra="forbid"):
     lines: list[Change]
     needsButton: bool
+    findItems: list[int]
 
 
 COPY_RULES = """\
@@ -156,6 +164,9 @@ lines에는 고칠 초안 품목과 더 사 달라는 부품, 자재, 소모품�
   "10개로"처럼 바꿀 수량을 그대로 말했거나 늘리거나 줄이는 말이 없으면 false.
 - needsButton: 초안에서 품목을 빼거나, 초안을 취소하거나, 등록해 달라는 말이 있으면 true.
   뺄 품목은 lines에 넣지 않는다.
+- findItems: "ERP 품목 찾아 줘", "품목 다시 찾아 줘"처럼 초안 품목을 ERP에서 찾아 달라는 말이면 찾을 품목의 번호.
+  어느 품목인지 말하지 않았으면 품목코드가 없는 품목의 번호를 모두 적는다. 찾아 달라는 말이 없으면 빈 목록으로 둔다.
+  찾아 달라고만 한 품목은 lines에 넣지 않는다.
 
 규격이나 희망 입고일을 초안의 값에서 늘리거나 줄이거나 미루거나 당기는 말이면 계산하지 않는다.
 "길이를 10mm 늘려 줘"는 규격 이름만 missingSpecs에 넣고, "일주일 늦춰 줘"는 dateQuote만 적고 requestedDeliveryDate는 null로 둔다.
@@ -189,6 +200,8 @@ class _DraftLine(BaseModel):
     rawText: str
     itemName: str | None = None
     specs: dict | None = None
+    erpItemCode: str | None = None
+    lineStatus: str | None = None
     requestedQty: str | None = None
     requestedUom: str | None = None
     requestedDeliveryDate: str | None = None
@@ -199,6 +212,25 @@ class _DraftLine(BaseModel):
 class _Draft(BaseModel):
     versionNo: int
     lines: list[_DraftLine]
+
+
+class _ErpItem(BaseModel):
+    itemCode: str
+    standardName: str
+    spec: str | None
+    orderUnit: str
+
+
+class _ErpItems(BaseModel):
+    result: Literal["SINGLE", "MULTIPLE", "NONE"]
+    items: list[_ErpItem]
+
+    @model_validator(mode="after")
+    def _counted(self):
+        # 어긋난 응답을 후보 없음으로 읽으면 있는 품목을 미등록으로 안내하게 된다.
+        if self.result != _result(len(self.items)):
+            raise ValueError("result and items do not match")
+        return self
 
 
 @dataclass(frozen=True)
@@ -225,17 +257,18 @@ class Intake:
         saved = await self._save(state, version, [row for row, _ in rows])
         if isinstance(saved, str):
             return _not_saved(result, state, saved)
-        artifacts = [ToolArtifact(DRAFT_EVENT, saved)]
-        # T-03 응답에 품목행 ID가 없어 T-38로 읽는다. 읽지 못해도 저장 결과는 알리고 화면용 질문만 뺀다.
-        if any(row["missingFields"] for row, _ in rows) and (draft := await self._read(state)):
-            artifacts += _questions(draft.lines)
+        artifacts, found = [ToolArtifact(DRAFT_EVENT, saved)], [NOT_SEARCHED]
+        # T-03 응답에 품목행 ID가 없어 T-38로 읽는다. 읽지 못해도 저장 결과는 알린다.
+        if draft := await self._read(state):
+            found, choices = await self._find(state, filter(_is_ready, draft.lines))
+            artifacts += _questions(draft.lines) + choices
         shown = [text for row, unclear in rows for text in _show(row, unclear)]
         answer = ["말씀하신 품목을 초안에 저장했습니다. 아직 등록되지 않았습니다.", *shown]
         if any(row["missingFields"] for row, _ in rows):
             answer.append(FILL_IN)
         return replace(
             result,
-            answer="\n".join(answer),
+            answer="\n".join(answer + found),
             reason="DRAFT_SAVED",
             calls=tuple(state.calls),
             artifacts=tuple(artifacts),
@@ -262,6 +295,17 @@ class Intake:
         told = Changes.model_validate_json(result.answer)
         button = [BUTTON] if told.needsButton else []
         if not told.lines:
+            # 모델이 없는 번호를 적으면 무시한다. 품목명이 없으면 찾을 수 없다.
+            asked = [x for x in draft.lines if x.lineNo in told.findItems and x.itemName]
+            if asked:
+                found, choices = await self._find(state, asked, again=told.findItems)
+                return replace(
+                    result,
+                    answer="\n".join(button + found),
+                    reason="ITEM_SEARCHED",
+                    calls=tuple(state.calls),
+                    artifacts=tuple(choices),
+                )
             if button:
                 return replace(result, answer=BUTTON, reason="BUTTON_REQUIRED")
             return _guide(result, "CHANGE_REQUIRED", "초안에서 바꿀 내용을 확인하지 못했습니다.")
@@ -312,17 +356,22 @@ class Intake:
         answer = ["말씀하신 내용을 초안에 반영했습니다. 아직 등록되지 않았습니다."]
         for line in changed:
             answer += _show(line.model_dump(), unclear[line.lineNo])
-        if not after:
+        found, choices = [NOT_SEARCHED], []
+        if after:
+            wanted = [x for x in changed if _is_ready(x) and x.lineNo not in told.findItems]
+            wanted += [x for x in after.lines if x.lineNo in told.findItems and x.itemName]
+            found, choices = await self._find(state, wanted, again=told.findItems)
+        else:
             answer.append("바뀐 내용은 초안에서 확인해 주세요.")
         asks = _questions(changed)
         answer += [*failed, *([FILL_IN] if asks else []), *button]
-        answer += _keep({name for line in changed for name in line.needsReconfirm})
+        answer += _keep({name for line in changed for name in line.needsReconfirm}) + found
         return replace(
             result,
             answer="\n".join(answer),
             reason="DRAFT_SAVED",
             calls=tuple(state.calls),
-            artifacts=(ToolArtifact(DRAFT_EVENT, saved), *asks),
+            artifacts=(ToolArtifact(DRAFT_EVENT, saved), *asks, *choices),
         )
 
     async def _save(self, state: RunState, version: int, lines: list[dict]) -> dict | str:
@@ -365,6 +414,61 @@ class Intake:
         record("OK", output=response["data"])
         return draft
 
+    async def _find(
+        self, state: RunState, lines: Iterable[_DraftLine], again: Collection[int] = ()
+    ) -> tuple[list[str], list[ToolArtifact]]:
+        """품목마다 안내할 글과 화면에 보여 줄 ERP 후보. 후보가 하나여도 고르는 일은 요청자가 한다.
+
+        again은 다시 찾아 달라고 한 품목의 번호다. 이때는 규격이 달라 보이는 후보도 빼지 않는다.
+        """
+        limit, lines = asyncio.Semaphore(SEARCHES_AT_ONCE), list(lines)
+
+        async def find(line: _DraftLine) -> tuple[str, ToolArtifact]:
+            async with limit:
+                items = await self._search_line(state, line, line.lineNo in again)
+            if isinstance(items, str):
+                result, items, told = items, [], NOT_FOUND[items]
+            else:
+                items, told = _narrow(line, items, line.lineNo in again)
+                result = _result(len(items))
+            data = {"purchaseRequestLineId": line.purchaseRequestLineId, "result": result}
+            return f"{line.lineNo}번 품목: {told}", ToolArtifact(
+                ITEM_EVENT, data | {"items": items}
+            )
+
+        found = await asyncio.gather(*map(find, lines))
+        return [told for told, _ in found], [choice for _, choice in found]
+
+    async def _search_line(
+        self, state: RunState, line: _DraftLine, again: bool
+    ) -> list[dict] | str:
+        name = _plain(line.itemName)
+        queries = [{"name": name}]
+        if line.erpItemCode and not again:
+            # 고른 뒤 수량이나 단위만 바뀐 품목이다. 고른 품목을 그대로 다시 보여 준다.
+            queries.insert(0, {"code": line.erpItemCode})
+        if name.isascii():
+            # 품목명 대신 품목코드를 말했을 수 있다.
+            queries.append({"code": name})
+        for query in queries:
+            items = await self._search(state, query)
+            if items:
+                break
+        return items
+
+    async def _search(self, state: RunState, query: dict) -> list[dict] | str:
+        """ERP 품목, 또는 조회하지 못한 이유. 조회 실패를 후보 없음으로 답하지 않는다."""
+        record = start_call(state, "T-02", content=query)
+        try:
+            response = await self.client.request(state.scope, "GET", "/erp/items", params=query)
+            found = _ErpItems.model_validate(response["data"]).model_dump()
+        except Exception as exc:
+            _warn(state, "ERP item search", exc, record)
+            denied = isinstance(exc, ToolError) and exc.status == 403
+            return "FORBIDDEN" if denied else "LOOKUP_FAILED"
+        record("OK", output=found)
+        return found["items"]
+
 
 def _state(scope: RunContext) -> RunState:
     """앞선 답변과 섞이지 않게 이번 실행의 기록을 따로 둔다. path에 적힌 두 역할의 권한은 하네스가 확인한다."""
@@ -384,6 +488,64 @@ def _questions(lines: list[_DraftLine]) -> list[ToolArtifact]:
         for line in lines
         if (f := [name for name in line.missingFields + line.needsReconfirm if name in FIELDS])
     ]
+
+
+def _is_ready(line: _DraftLine) -> bool:
+    """품목코드만 남은 행. 규격이 바뀌면 고른 품목코드가 지워지므로 물을 것을 다 물은 뒤에 찾는다."""
+    left = {*line.missingFields, *line.needsReconfirm}
+    return left == {"erpItemCode"} and line.lineStatus != "ITEM_UNREGISTERED"
+
+
+def _result(count: int) -> str:
+    return ("NONE", "SINGLE", "MULTIPLE")[min(count, 2)]
+
+
+def _narrow(line: _DraftLine, items: list[dict], again: bool) -> tuple[list[dict], str]:
+    """말한 규격이 적힌 후보만 남긴다. 표기가 달라 못 찾았을 수 있으므로 하나도 없으면 모두 보여 준다."""
+    if not items:
+        return [], NOT_FOUND["NONE"]
+    specs = _specs(line.specs)
+    hits = [sum(_is_written(spec, item) for spec in specs) for item in items]
+    fit = hits.count(len(specs))
+    # 규격이 많이 맞는 후보부터 보여 준다.
+    found = [items[i] for i in sorted(range(len(items)), key=lambda i: -hits[i])]
+    if fit and not again:
+        found = found[:fit]
+    told = f"ERP에서 {len(found)}건을 찾았습니다. 아래에서 맞는 품목을 골라 주세요."
+    if line.erpItemCode and not again:
+        told = f"고른 뒤에 내용이 바뀌었습니다. {told}"
+    if not fit:
+        told += " 말씀하신 규격이 적힌 품목은 찾지 못했으니 규격을 확인해 주세요."
+    elif len(found) < len(items):
+        told += (
+            f" 말씀하신 규격이 적혀 있지 않은 {len(items) - fit}건은 뺐습니다. "
+            "모두 보려면 품목을 다시 찾아 달라고 말씀해 주세요."
+        )
+    if len(found) > SHOWN_ITEMS:
+        told += f" 많아서 {SHOWN_ITEMS}건만 보여 드립니다. 품목명을 더 자세히 말씀해 주세요."
+    return found[:SHOWN_ITEMS], told
+
+
+def _is_written(spec: dict, item: dict) -> bool:
+    """규격 값이 ERP 품목의 이름이나 규격에 적혀 있는지. 범위로 말한 규격은 비교할 수 없어 거르지 않는다."""
+    value = spec.get("value") if spec.get("value") is not None else spec.get("categorical")
+    if value is None:
+        return True
+    text = value if isinstance(value, str) else _number(str(value))
+    # "SUS304"와 "SUS 304"는 같고, "20"은 "M8x20"에 있지만 "120"이나 "20A"에는 없다.
+    parts = r"\s*".join(map(re.escape, re.findall(r"[0-9]+|[^0-9\s]+", text.casefold())))
+    unit = re.escape((spec.get("unit") or "").casefold())
+    written = f"{item['standardName']} {item['spec'] or ''}"
+    if isinstance(value, str):
+        # 품목코드를 규격처럼 말할 수 있다. 길이 20이 "BT-20"의 20과 맞지는 않게 글자 값만 본다.
+        written += f" {item['itemCode']}"
+    return bool(
+        re.search(
+            rf"(?:(?<=[0-9][x×*])|(?<![0-9a-z.])){parts}"
+            rf"(?:\s*{unit})?(?:(?![0-9a-z]|\.[0-9])|(?=[x×*][0-9]))",
+            written.casefold(),
+        )
+    )
 
 
 def _not_saved(result: RunResult, state: RunState, reason: str) -> RunResult:
@@ -411,6 +573,13 @@ class _Saved(BaseModel):
 
 MORE = "수량(바꾸려면 전체 수량을, 따로 사려면 새 품목으로 추가해 달라고 말씀해 주세요)"
 FILL_IN = "확인이 필요한 내용은 이어서 말씀해 주세요."
+NOT_SEARCHED = "ERP 품목은 아직 찾지 못했습니다. 품목을 찾아 달라고 말씀해 주세요."
+NOT_FOUND = {
+    "NONE": "ERP에서 찾지 못했습니다. 품목명을 바꿔 말씀해 주시면 다시 찾겠습니다.",
+    "LOOKUP_FAILED": "ERP 품목을 조회하지 못했습니다. ERP에 없다는 뜻은 아니니 "
+    "잠시 뒤 품목을 다시 찾아 달라고 말씀해 주세요.",
+    "FORBIDDEN": "ERP 품목을 조회할 권한이 없습니다. ERP 담당자에게 확인해 주세요.",
+}
 BUTTON = "품목 삭제와 초안 취소·등록은 채팅으로 처리하지 않습니다. 초안에 있는 버튼을 눌러 주세요."
 NOT_SAVED_REASONS = {
     "VERSION_MISMATCH": "그사이 초안이 바뀌어 저장하지 않았습니다. 초안을 확인하고 다시 말씀해 주세요.",
@@ -555,6 +724,7 @@ def _brief(line: _DraftLine) -> dict:
     shown = {
         "번호": line.lineNo,
         "품목명": line.itemName,
+        "품목코드": line.erpItemCode,
         "규격": _specs(line.specs),
         "수량": line.requestedQty and _number(line.requestedQty),
         "단위": line.requestedUom,
