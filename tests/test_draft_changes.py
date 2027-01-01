@@ -439,6 +439,33 @@ def test_a_relative_word_is_told_when_another_value_is_saved(update):
     assert "바꾸지 않은 내용: 1번 수량." in result.answer
 
 
+@pytest.mark.parametrize(
+    ("text", "relative"),
+    [
+        (f"볼트 500개도 {DAY}까지 재질 SUS304로 필요해요", True),
+        (f"볼트 500개 더, {DAY}까지 재질 SUS304로", False),
+    ],
+)
+def test_values_said_for_more_of_an_item_do_not_change_it(update, text, relative):
+    """더 살 500개의 날짜와 규격을 이미 담긴 1000개에 적으면 안 된다."""
+    said = change([1], text, isRelative=relative, specs=[spec("재질", "SUS304")], **qty("500"))
+    said |= {"dateQuote": DAY, "requestedDeliveryDate": DAY, "missingSpecs": ["강도 등급"]}
+    result, backend = update(text, [said])
+    assert backend.saves == [] and result.reason == "CHANGE_UNCLEAR"
+    assert "1번 재질, 강도 등급, 수량(늘리려면" in result.answer and "희망 입고일." in result.answer
+
+    gloves = change([2], "장갑 20켤레", **qty("20", "켤레"))
+    _, backend = update(f"{text}, 장갑 20켤레", [said, gloves])
+    assert [row["lineNo"] for row in backend.saves[0]["lines"]] == [2]
+
+
+def test_a_new_name_said_with_a_relative_amount_is_told(update):
+    text = "볼트 말고 너트로, 10개 더"
+    said = change([1], text, name="너트", isRelative=True, **qty("10"))
+    result, backend = update(text, [said])
+    assert backend.saves == [] and "1번 품목명, 수량(늘리려면" in result.answer
+
+
 @pytest.mark.parametrize("targets", [[1, 2], [9]])
 def test_the_button_is_guided_even_when_the_target_is_unclear(update, targets):
     said = change(targets, "20개로", **qty("20"))

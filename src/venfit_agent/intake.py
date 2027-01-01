@@ -409,6 +409,7 @@ class _Saved(BaseModel):
     versionNo: int
 
 
+MORE = "수량(늘리려면 바꿀 전체 수량을, 따로 사려면 새 품목으로 추가해 달라고 말씀해 주세요)"
 FILL_IN = "확인이 필요한 내용은 이어서 말씀해 주세요."
 BUTTON = "품목 삭제와 초안 취소·등록은 채팅으로 처리하지 않습니다. 초안에 있는 버튼을 눌러 주세요."
 NOT_SAVED_REASONS = {
@@ -572,6 +573,16 @@ def _edit(
     row, unclear = _row(line.lineNo, change, text, today)
     raw, kept = _raw(change), []
     said = _Said(text, [_plain(quote) for quote in change.quotes])
+    replaced = _is_replaced(row["itemName"], line.itemName or "", text)
+    more = change.isRelative or row["requestedQty"] and _is_relative(row, said)
+    if change.requestedQty and line.requestedQty and more:
+        # "볼트 500개도 15일까지"의 날짜는 더 살 500개의 것이라 초안의 1000개에 적으면 안 된다.
+        told = ["품목명"] if replaced is not False else []
+        told += [_plain(spec.specName) for spec in change.specs] + change.missingSpecs
+        told += [MORE] + (["희망 입고일"] if change.dateQuote else [])
+        empty = dict.fromkeys(FIELDS) | {"missingFields": []}
+        ids = {"purchaseRequestLineId": line.purchaseRequestLineId, "rawText": line.rawText}
+        return row | empty | ids, [], [name for name in dict.fromkeys(told) if name]
     stored = {_plain(spec["specName"]) for spec in _specs(line.specs)}
     # 초안에 없던 규격의 "길이 10mm 추가해 줘"는 빠진 값을 채우는 말이다.
     names = [_plain(spec.specName) for spec in change.specs if _is_moved(spec, said)]
@@ -581,16 +592,13 @@ def _edit(
         unclear = list(dict.fromkeys(unclear + moved))
     if row["requestedDeliveryDate"] and _is_postponed(change, said):
         row["requestedDeliveryDate"] = None
-    replaced = _is_replaced(row["itemName"], line.itemName or "", text)
     if not replaced:
         row["itemName"] = None
     if replaced is None:
         kept.append("품목명")
     if change.requestedQty:
         row["requestedQty"] = row["requestedQty"] or _bare_amount(change.requestedQty, raw)
-        if row["requestedQty"] is None or (
-            line.requestedQty and (change.isRelative or _is_relative(row, said))
-        ):
+        if row["requestedQty"] is None:
             # 수를 모르는 채 단위만 바꾸면 "1000개"가 "1000박스"가 된다.
             row |= {"requestedQty": None, "requestedUom": None}
             kept.append("수량")
