@@ -1,6 +1,5 @@
 """Ask a vendor again about quotation values. The model writes the tone, code writes every value."""
 
-import asyncio
 from decimal import Decimal
 from typing import Annotated
 
@@ -10,10 +9,6 @@ from pydantic import Field, ValidationError
 from ..clients.backend import ToolClient
 from ..harness import ExecutionHarness, RunContext
 from .rfq_mail import DraftFailed, Input, Mail, Text, compose, flat, missing_values
-
-# Seconds for writing one mail, rewrite included. The backend never resends an accepted run, so a
-# model that does not answer must not leave it running.
-TIMEOUT = 110
 
 # The field names of U-074, in the order the mail asks about them.
 QUESTIONS = {
@@ -105,11 +100,7 @@ async def draft_reinquiry(
     item, vendor = rfq.snapshot, rfq.vendors[0]
     if vendor.rfq_vendor_id != rfq_vendor_id:
         raise DraftFailed("VENDOR_MISMATCH")
-    try:
-        async with asyncio.timeout(TIMEOUT):
-            mail = await compose(harness, scope, item.item_name, vendor.vendor_name, ())
-    except TimeoutError:
-        raise DraftFailed("TIME_LIMIT", "STOPPED") from None
+    mail = await compose(harness, scope, item.item_name, vendor.vendor_name, ())
     # Never sent again: each T-14 call adds a version and expires the buyer's approval.
     await tools.request(
         scope,

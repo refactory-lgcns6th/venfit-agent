@@ -15,8 +15,10 @@ from .harness.model import local_anthropic_model
 from .harness.state import ToolError
 from .log import current_trace
 from .service import ApiError, ErrorResponse, verify_caller
+from .tools import rfq_mail
+from .tools.item_search import ItemSearch
 from .tools.recommendation import RecommendationFailed, recommend
-from .tools.reinquiry_mail import QUESTIONS, TIMEOUT, draft_reinquiry, writer
+from .tools.reinquiry_mail import QUESTIONS, draft_reinquiry, writer
 from .tools.rfq_mail import DraftFailed
 
 logger = logging.getLogger(__name__)
@@ -32,8 +34,7 @@ class Body(BaseModel, extra="forbid", str_strip_whitespace=True, str_min_length=
 
 Ids = Annotated[list[UUID], Field(min_length=1)]
 FIELDS = {
-    # Optional until the backend sends it (refactory-lgcns6th/venfit-backend#379).
-    "VENDOR_RECOMMEND": {"evalRunId": UUID, "itemName": (str, None)},
+    "VENDOR_RECOMMEND": {"evalRunId": UUID, "itemName": str},
     "RECOMMEND_MORE": {"evalRunId": UUID, "shownRound": int},
     "RECOMMEND_RERUN": {"evalRunId": UUID},
     "EVIDENCE_COLLECT": {
@@ -58,7 +59,7 @@ INPUTS = {
     task: create_model(
         task,
         __base__=Body,
-        **{name: k if isinstance(k, tuple) else (k, ...) for name, k in fields.items()},
+        **{name: (kind, ...) for name, kind in fields.items()},
     )
     for task, fields in FIELDS.items()
 }
@@ -88,13 +89,8 @@ async def compare_quotes(run: RunRequest, tools: ToolClient, caller: dict[str, s
     await tools.call("POST", path, **caller, payload={})
 
 
-@lru_cache
-def reinquiry_writer() -> ExecutionHarness:
-    return writer(local_anthropic_model(timeout=TIMEOUT))
-
-
-async def write_reinquiry(run: RunRequest, tools: ToolClient, caller: dict[str, str]) -> None:
-    scope = RunContext(
+def scope_of(caller: dict[str, str]) -> RunContext:
+    return RunContext(
         task_run_id=caller["run_id"],
         trace_id=current_trace.get(),
         agent_id=caller["agent_id"],
@@ -102,22 +98,47 @@ async def write_reinquiry(run: RunRequest, tools: ToolClient, caller: dict[str, 
         purchase_request_id=caller["pr_id"],
         purchase_request_line_id=caller["line_id"],
     )
+
+
+@lru_cache
+def rfq_writer() -> ExecutionHarness:
+    return rfq_mail.writer(local_anthropic_model(timeout=rfq_mail.TIMEOUT))
+
+
+async def write_rfqs(run: RunRequest, tools: ToolClient, caller: dict[str, str]) -> None:
+    vendor_ids = [str(v) for v in INPUTS[run.task].model_validate(run.input).rfqVendorIds]
+    await rfq_mail.draft_rfqs(rfq_writer(), tools, scope_of(caller), vendor_ids)
+
+
+@lru_cache
+def reinquiry_writer() -> ExecutionHarness:
+    return writer(local_anthropic_model(timeout=rfq_mail.TIMEOUT))
+
+
+async def write_reinquiry(run: RunRequest, tools: ToolClient, caller: dict[str, str]) -> None:
     asked = INPUTS[run.task].model_validate(run.input)
     vendor_id = str(asked.rfqVendorId)
-    await draft_reinquiry(reinquiry_writer(), tools, scope, vendor_id, asked.missingFields)
+    await draft_reinquiry(
+        reinquiry_writer(), tools, scope_of(caller), vendor_id, asked.missingFields
+    )
+
+
+def item_search() -> ItemSearch | None:
+    # shortcut: the search needs Titan embeddings, which a laptop cannot call. Build it here once
+    # the Bedrock clients exist; until then every recommendation ends as EMBEDDING_MODEL_MISSING.
+    return None
 
 
 async def recommend_vendors(run: RunRequest, tools: ToolClient, caller: dict[str, str]) -> None:
     asked = INPUTS[run.task].model_validate(run.input)
-    if not asked.itemName:
-        raise RecommendationFailed("ITEM_NAME_MISSING")
-    await recommend(tools, caller, asked.evalRunId, asked.itemName)
+    await recommend(item_search(), tools, scope_of(caller), asked.evalRunId, asked.itemName)
 
 
 # Task name -> the X-Agent-Id and X-Stage the API spec sets for it, and the work.
 # Others are refused with 422.
 WORK = {
     "VENDOR_RECOMMEND": ("recommendation", "RECOMMEND", recommend_vendors),
+    "RFQ_DRAFT": ("quotation", "RFQ", write_rfqs),
     "QUOTE_COMPARE": ("quotation", "COMPARE", compare_quotes),
     "REINQUIRY_DRAFT": ("quotation", "REPLY", write_reinquiry),
 }
