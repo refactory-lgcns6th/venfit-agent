@@ -80,9 +80,9 @@ def test_aws_asks_titan_in_seoul_for_each_text(titan):
 
 
 def test_busy_titan_is_asked_again(titan):
-    fake = titan(429, 200)
+    fake = titan(429, 429, 200)
     assert embed(["볼 밸브"])[0][0] == 4.0
-    assert len(fake.sent) == 2
+    assert len(fake.sent) == 3
 
 
 def test_failing_titan_stops_the_other_calls(titan):
