@@ -91,7 +91,7 @@ class SpecLinker:
         self._retry = ExecutionHarness(model, system_prompt=RETRY_PROMPT, response_format=Verdicts)
 
     async def define(self, scope: RunContext, item: str, asked: Spec) -> str:
-        answer = await ask(self._define, scope, {"item": item, **_question(asked)})
+        answer = await ask(self._define, scope, {"item": item, **question_of(asked)})
         # An empty text has no embedding.
         return flat(Definition.model_validate_json(answer).definition) or asked.spec_name
 
@@ -99,7 +99,7 @@ class SpecLinker:
         self, scope: RunContext, asked: Spec, definition: str, candidates: list[CatalogSpec]
     ) -> Links:
         question = {
-            "request": _question(asked) | {"definition": definition},
+            "request": question_of(asked) | {"definition": definition},
             "candidates": [
                 shown | {"definition": spec.definition}
                 for shown, spec in zip(_numbered(candidates), candidates, strict=True)
@@ -110,11 +110,15 @@ class SpecLinker:
     async def retry(
         self, scope: RunContext, item: str, asked: Spec, candidates: list[CatalogSpec]
     ) -> Links:
-        question = {"item": item, "request": _question(asked), "candidates": _numbered(candidates)}
+        question = {
+            "item": item,
+            "request": question_of(asked),
+            "candidates": _numbered(candidates),
+        }
         return _links(await ask(self._retry, scope, question), candidates)
 
 
-def _question(asked: Spec) -> dict[str, str]:
+def question_of(asked: Spec) -> dict[str, str]:
     value = str(asked).removeprefix(asked.spec_name).strip()
     return {"spec_name": asked.spec_name, "value": value}
 
