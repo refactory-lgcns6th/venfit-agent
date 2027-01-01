@@ -163,6 +163,7 @@ lines에는 고칠 초안 품목과 더 사 달라는 부품, 자재, 소모품�
   여러 품목을 똑같이 고쳐 달라는 말이면 품목마다 따로 넣고 번호를 하나씩 적는다.
 - isRelative: "10개 더", "10개 줄여 줘", "두 배로"처럼 초안에 있는 수량에서 늘리거나 줄이는 말이면 true.
   "볼트 500개도 필요해요", "볼트도 더 필요해요"처럼 수량이 있는 초안 품목을 바꾸라는 말 없이 또 사 달라고 해도 true.
+  "박스당 10개", "한 박스에 10개 들어 있어요"처럼 전체 수량이 아니라 포장 하나에 든 수량을 말해도 true.
   "10개로"처럼 바꿀 수량을 그대로 말했거나 늘리거나 줄이는 말이 없으면 false.
 - needsButton: 초안에서 품목을 빼거나, 초안을 취소하거나, 등록해 달라는 말이 있으면 true.
   뺄 품목은 lines에 넣지 않는다.
@@ -878,8 +879,12 @@ def _is_relative(row: dict, said: _Said, line: _DraftLine) -> bool:
     if qty.isdigit() and int(qty) <= len(NUMERALS):
         number = rf"(?:{number}|{NUMERALS[int(qty) - 1]})"
     found = said.find(rf"{number}\s?{re.escape(row['requestedUom'])}")
-    pack = rf"{re.escape(line.requestedUom or '')}\s?(?:당|에)\s?$"
-    if line.requestedUom and any(re.search(pack, before) for before, _ in found):
+    # "현장에 20장으로"의 "장에"는 포장이 아니고, 단위가 그대로면 전체 수량을 바꾸는 말이다.
+    told = r"\s?(?:당|마다|별로|에는?|[은는이가]|=)\s?$"
+    pack = rf"(?<![가-힣])(?:한\s?)?{re.escape(line.requestedUom or '')}{told}"
+    if line.requestedUom not in (None, row["requestedUom"]) and any(
+        re.search(pack, before) for before, _ in found
+    ):
         return True
     return any(
         # "10개로 줄여 줘"는 바꿀 수량을 그대로 말한 것이다.

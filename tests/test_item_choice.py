@@ -206,7 +206,20 @@ def test_a_failed_conversion_does_not_hide_the_item(run, reply):
     assert result.answer.endswith(NOT_CONVERTED) and "EA 단위까지" not in result.answer
 
 
-@pytest.mark.parametrize("text", ["박스당 10개예요", "한 박스에 10개예요", "1박스 당 10개"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "박스당 10개예요",
+        "1박스 당 10개",
+        "한 박스에 10개예요",
+        "한박스에는 10개 들어 있어요",
+        "박스마다 10개",
+        "박스별로 10개예요",
+        "한 박스가 10개예요",
+        "1박스는 10개입니다",
+        "1박스 = 10개",
+    ],
+)
 def test_the_quantity_in_a_pack_is_not_saved_as_the_total(run, text):
     backend = draft(gasket(), erp=[GASKET])
     result, _ = run(backend, [change([1], text, **qty("10"))], text=text)
@@ -214,10 +227,18 @@ def test_the_quantity_in_a_pack_is_not_saved_as_the_total(run, text):
 
 
 @pytest.mark.parametrize(
-    ("text", "unit"), [("가스켓은 2공장에 10개로", "개"), ("가스켓 2박스에서 10박스로", "박스")]
+    ("text", "old", "unit"),
+    [
+        ("가스켓은 2공장에 10개로", "박스", "개"),
+        ("가스켓 2박스에서 10박스로", "박스", "박스"),
+        ("가스켓은 현장에 10개로", "장", "개"),
+        ("가스켓은 박스에 담아서 10개로", "박스", "개"),
+        ("가스켓 수량 = 10개로", None, "개"),
+        ("가스켓 2박스는 10박스로", "박스", "박스"),
+    ],
 )
-def test_a_total_after_a_similar_word_is_still_saved(run, text, unit):
-    backend = draft(gasket(), erp=[GASKET])
+def test_a_total_after_a_similar_word_is_still_saved(run, text, old, unit):
+    backend = draft(gasket(unit=old), erp=[GASKET])
     run(backend, [change([1], text, **qty("10", unit))], text=text)
     assert backend.saves[0]["lines"][0]["requestedQty"] == "10"
 
@@ -358,17 +379,21 @@ def test_the_requester_is_told_when_items_could_not_be_searched(run):
 
 
 def test_searches_do_not_hit_the_erp_all_at_once(run):
-    backend, now, most = draft(*(line(n, f"품목 {n}") for n in range(1, 13))), 0, 0
+    rows = (line(n, f"품목 {n}", requestedQty="2", requestedUom="박스") for n in range(1, 13))
+    backend, now, most = draft(*rows), 0, 0
 
     async def slow(request):
         nonlocal now, most
-        if request.url.path != "/tools/v1/erp/items":
+        if request.url.path.endswith("/draft"):
             return backend(request)
         now += 1
         most = max(most, now)
         await asyncio.sleep(0.01)
         now -= 1
-        return httpx.Response(200, json={"data": {"result": "NONE", "items": []}})
+        # 주문 수량 환산(T-27)도 백엔드가 ERP를 조회하므로 같은 제한 안에서 부른다.
+        if request.url.path.endswith("/uom-conversion"):
+            return refuse(503)(request)
+        return answer("SINGLE", SHORT)(request)
 
     slow.version = 3
     _, choices = run(slow, find=list(range(1, 13)), text="다시 찾아 줘")
