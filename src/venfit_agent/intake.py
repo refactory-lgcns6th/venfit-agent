@@ -63,6 +63,12 @@ FIELDS = {
     "requestedDeliveryDate": "희망 입고일",
 }
 
+# 수량이나 규격 값 바로 뒤에서, 그 값만큼 늘리거나 줄인다는 뜻이 되는 말.
+CHANGED_BY = (
+    r"(?:를|을|가|이|만큼|만|씩)?\s?(?:더|또|추가|늘|줄[이여]|빼|덜|제외|증가|감소|증량|감량"
+    r"|길게|짧게|크게|작게|굵게|가늘게|두껍게|얇게|넓게|좁게|높게|높여|낮게|낮춰)"
+)
+
 
 class Spec(BaseModel, extra="forbid"):
     specName: str
@@ -140,6 +146,10 @@ lines에는 고칠 초안 품목과 더 사 달라는 부품, 자재, 소모품�
   "10개로"처럼 바꿀 수량을 그대로 말했거나 수량을 말하지 않았으면 false.
 - needsButton: 초안에서 품목을 빼거나, 초안을 취소하거나, 등록해 달라는 말이 있으면 true.
   뺄 품목은 lines에 넣지 않는다.
+
+규격이나 희망 입고일을 초안의 값에서 늘리거나 줄이거나 미루거나 당기는 말이면 계산하지 않는다.
+"길이를 10mm 늘려 줘"는 규격 이름만 missingSpecs에 넣고, "일주일 늦춰 줘"는 dateQuote만 적고 requestedDeliveryDate는 null로 둔다.
+"30mm로 늘려 줘"나 "15일로 미뤄 줘"는 바꿀 값을 그대로 말한 것이므로 값을 적는다.
 
 초안 품목을 고칠 때는 이번에 말한 값만 적는다. 초안에 이미 있는 값은 옮기지 않고 null이나 빈 목록으로 둔다.
 itemName은 다른 품목으로 바꿀 때만 적는다. 초안에 있는 규격을 고치면 specName은 초안에 있는 이름을 그대로 쓴다.
@@ -551,6 +561,13 @@ def _edit(
     """T-03에 보낼 고칠 값, 물어볼 규격, 말했지만 확인하지 못해 그대로 둔 항목. null로 보낸 값은 백엔드가 지킨다."""
     row, unclear = _row(line.lineNo, change, text, today)
     raw, kept = _raw(change), []
+    said = _Said(text, [_plain(quote) for quote in change.quotes])
+    if moved := [_plain(spec.specName) for spec in change.specs if _is_moved(spec, said)]:
+        left = [spec for spec in _specs(row["specs"]) if spec["specName"] not in moved]
+        row["specs"] = {"specList": left} if left else None
+        unclear = list(dict.fromkeys(unclear + moved))
+    if row["requestedDeliveryDate"] and _is_postponed(change, said):
+        row["requestedDeliveryDate"] = None
     replaced = _is_replaced(row["itemName"], line.itemName or "", text)
     if not replaced:
         row["itemName"] = None
@@ -559,7 +576,7 @@ def _edit(
     if change.requestedQty:
         row["requestedQty"] = row["requestedQty"] or _bare_amount(change.requestedQty, raw)
         if row["requestedQty"] is None or (
-            line.requestedQty and (change.isRelative or _is_relative(row, text, change))
+            line.requestedQty and (change.isRelative or _is_relative(row, said))
         ):
             # 수를 모르는 채 단위만 바꾸면 "1000개"가 "1000박스"가 된다.
             row |= {"requestedQty": None, "requestedUom": None}
@@ -600,7 +617,7 @@ def _bare_amount(qty: str, raw: str) -> str | None:
     return qty if re.search(rf"수량[은을이도]?\s?{re.escape(qty)}{end}", raw) else None
 
 
-def _is_relative(row: dict, text: str, change: Change) -> bool:
+def _is_relative(row: dict, said: _Said) -> bool:
     """ "10개 더", "추가로 볼트 10개"처럼 지금 수량에서 늘리거나 줄이는 말인지. 계산하지 않고 다시 묻는다.
 
     shortcut: "10개 모자라"처럼 여기 없는 말은 모델의 isRelative를 따른다. 실제 모델 평가에서 자주 틀리면 늘린다.
@@ -611,21 +628,42 @@ def _is_relative(row: dict, text: str, change: Change) -> bool:
     number = rf"(?<![0-9.,]){',?'.join(map(re.escape, qty))}"
     if qty.isdigit() and int(qty) <= len(NUMERALS):
         number = rf"(?:{number}|{NUMERALS[int(qty) - 1]})"
-    said = _Said(text, [_plain(quote) for quote in change.quotes])
     found = said.find(rf"{number}\s?{re.escape(row['requestedUom'])}")
     return any(
         # "10개로 줄여 줘"는 바꿀 수량을 그대로 말한 것이다.
         not re.match(r"\s?(?:으?로|까지)(?![가-힣])", after)
         and (
             re.search(r"(?<![가-힣])(?:(?:더|또)(?![가-힣])|추가)", re.split("[,.]", before)[-1])
-            or re.match(
-                r"(?:를|을|가|이|만큼|만|씩)?\s?"
-                r"(?:더|또|추가|늘|줄[이여]|빼|덜|제외|증가|감소|증량|감량)",
-                after,
-            )
+            or re.match(CHANGED_BY, after)
         )
         for before, after in found
     )
+
+
+def _is_moved(spec: Spec, said: _Said) -> bool:
+    """ "길이 10mm 늘려 줘"처럼 지금 규격에서 늘리거나 줄이는 말인지. "30mm로 늘려 줘"는 바꿀 값이다."""
+    unit = _plain(spec.unit or "")
+    told = [_plain(text) for text in (spec.value, spec.minValue, spec.maxValue) if text]
+    return any(
+        re.match(CHANGED_BY, after)
+        for text in told
+        for _, after in said.find(
+            rf"(?<![0-9.,]){re.escape(text.removesuffix(unit).strip())}\s?{re.escape(unit)}"
+        )
+    )
+
+
+def _is_postponed(change: Change, said: _Said) -> bool:
+    """ "일주일 늦춰 줘"처럼 지금 희망 입고일에서 옮기는 말인지. "15일로 미뤄 줘"는 바꿀 날짜다."""
+    quote = _plain(change.dateQuote or "")
+    for _, after in said.find(re.escape(quote)):
+        words = "".join((quote + after).split())
+        if moved := re.search(r"늦[추춰게]|미[루뤄]|연기|앞당|당[기겨]|빨리|일찍", words):
+            before = words[: moved.start()]
+            # "일주일 뒤로 미뤄 줘"는 오늘이 아니라 지금 희망 입고일부터 셀 수 있다.
+            if re.search("[뒤후]로", before) or not re.search("로|까지|,", before):
+                return True
+    return False
 
 
 def _is_replaced(name: str, old: str, text: str) -> bool | None:

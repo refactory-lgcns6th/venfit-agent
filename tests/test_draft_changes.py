@@ -411,6 +411,53 @@ def test_the_button_is_guided_even_when_the_target_is_unclear(update, targets):
     assert backend.saves == [] and BUTTON in result.answer
 
 
+@pytest.mark.parametrize(
+    ("text", "value", "saved"),
+    [
+        ("볼트 길이 10mm 늘려 줘", "10", False),
+        ("볼트 길이 10mm 더 길게", "10", False),
+        ("볼트 길이 10mm만큼 길게", "10", False),
+        ("볼트 길이를 5mm 줄여 줘", "5", False),
+        ("볼트 길이 30mm로 늘려 줘", "30", True),
+        ("볼트 길이 30mm, 더 빨리", "30", True),
+    ],
+)
+def test_a_spec_moved_from_the_current_value_is_not_saved(update, text, value, saved):
+    said = change([1], text, specs=[spec("길이", value, "mm")])
+    result, backend = update(text, [said])
+    assert bool(backend.saves) is saved
+    assert ("1번 길이." in result.answer) is not saved
+
+
+def test_a_moved_spec_does_not_drop_the_other_spec(update):
+    text = "볼트 길이 10mm 늘리고 재질 SUS304로"
+    said = change([1], text, specs=[spec("길이", "10", "mm"), spec("재질", "SUS304")])
+    result, backend = update(text, [said])
+    [row] = backend.saves[0]["lines"]
+    assert [one["specName"] for one in row["specs"]["specList"]] == ["재질"]
+    assert "바꾸지 않은 내용: 1번 길이." in result.answer
+
+
+@pytest.mark.parametrize(
+    ("text", "quote", "saved"),
+    [
+        ("볼트 희망 입고일 일주일 늦춰 줘", "일주일", False),
+        ("볼트 일주일 앞당겨 줘", "일주일", False),
+        ("볼트 일주일 더 미뤄 줘", "일주일 더 미뤄", False),
+        ("볼트 일주일 뒤로 미뤄 줘", "일주일 뒤", False),
+        (f"볼트 {DAY}로 미뤄 줘", DAY, True),
+        (f"볼트 {DAY}로 입고일 앞당겨 줘", DAY, True),
+        (f"볼트 {DAY}까지 빨리", DAY, True),
+        (f"볼트 {DAY}, 미루지 말고", DAY, True),
+    ],
+)
+def test_a_date_moved_from_the_current_one_is_not_saved(update, text, quote, saved):
+    said = change([1], text, dateQuote=quote, requestedDeliveryDate=DAY)
+    result, backend = update(text, [said])
+    assert bool(backend.saves) is saved
+    assert ("1번 희망 입고일." in result.answer) is not saved
+
+
 def test_an_item_name_that_was_not_said_is_not_reported(update):
     result, _ = update("볼트 20개로 바꿔 줘", [change([1], "볼트 20개로 바꿔 줘", **qty("20"))])
     assert "바꾸지 않은" not in result.answer
