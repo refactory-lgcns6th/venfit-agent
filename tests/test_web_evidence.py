@@ -34,7 +34,7 @@ SCOPE = RunContext(
 GAON = Listing("101", "(주)가온정밀", "볼 밸브 VV-100", "listing_item:1", ("재질", "압력"))
 NARAE = Listing("102", "나래기공", "볼 밸브 NV-20", "listing_item:2", ("재질",))
 URL = "https://gaon.example/vv-100"
-PAGE = "가온정밀 볼 밸브 VV-100\n재질: SUS304L\n호칭: DN25\n최고 압력: 10 MPa\n문의 환영"
+PAGE = "가온정밀 볼 밸브 VV-100\n재질: SUS304L\n호칭: DN25\n압력: 10 MPa\n문의 환영"
 NARAE_URL = "https://narae.example/nv-20"
 MATERIAL = {"specName": "재질", "value": "SUS304L", "url": URL, "snippet": "재질: SUS304L"}
 PRESSURE = {"specName": "압력", "value": "10 MPa", "url": URL, "snippet": "압력: 10 MPa"}
@@ -158,7 +158,7 @@ def test_reserves_reads_and_saves_what_the_page_says(run):
         "sourceUrl": URL,
         "storageRef": "web-" + URL,
         # Whole lines from the first proof to the last, as the page spells them.
-        "snippet": "재질: SUS304L\n호칭: DN25\n최고 압력: 10 MPa",
+        "snippet": "재질: SUS304L\n호칭: DN25\n압력: 10 MPa",
     }
     names = [call.name for call in found.calls]
     assert names == ["T-10", "T-09", "model", "T-11", "model", "T-12", "model", "T-30"]
@@ -543,8 +543,9 @@ def test_research_goes_on_without_the_homepage(run):
 def test_saved_snippet_is_short_enough(run):
     words = "설명 " * 400
     # A claim cannot quote that much, and a long line is not added around a short quote.
-    page = f"가온정밀 {words}재질: SUS304L\n"
-    quoted = MATERIAL | {"snippet": f"{words}재질: SUS304L"}
+    row = MATERIAL | {"snippet": "재질\tSUS304L"}
+    page = f"가온정밀 {words}\t재질\tSUS304L\n"
+    quoted = row | {"snippet": f"{words}\t재질\tSUS304L"}
     steps, asked = by_url(quoted), []
 
     def reply(messages):
@@ -553,10 +554,10 @@ def test_saved_snippet_is_short_enough(run):
 
     assert run(Backend({URL: page}), reply).results[0].evidence is None
     assert "snippet이 1000자를 넘는다" in asked[-1]
-    evidence = run(Backend({URL: page}), by_url(MATERIAL)).results[0].evidence
-    assert evidence.snippet == MATERIAL["snippet"]
+    evidence = run(Backend({URL: page}), by_url(row)).results[0].evidence
+    assert evidence.snippet == row["snippet"]
     # Specs too far apart are not put into one snippet.
-    page = f"가온정밀\n재질: SUS304L\n{words}\n최고 압력: 10 MPa"
+    page = f"가온정밀\n재질: SUS304L\n{words}\n압력: 10 MPa"
     evidence = run(Backend({URL: page}), by_url(MATERIAL, PRESSURE)).results[0].evidence
     assert evidence.values == {"재질": "SUS304L"}
 
@@ -585,7 +586,7 @@ def test_value_with_another_spec_to_find_is_not_taken(run):
     ("names", "line"),
     [
         (("D(mm)",), "D(mm): 20"),
-        (("압력（MPa）",), "최고 압력 (MPa) : 10"),
+        (("압력（MPa）",), "압력 (MPa) : 10"),
         (("재질(본체)",), "재질(본체)\tSUS304L"),
         (("압력",), "압력(MPa): 10"),
         # Short names in Latin letters are also part of values.
@@ -607,7 +608,7 @@ FULL_WIDTH = {code: code + 0xFEE0 for code in range(0x21, 0x7F)}
 
 @pytest.mark.parametrize("layout", ["{}: 30", "{} : 30", "{}\t30", "{}\n30"])
 @pytest.mark.parametrize("unit", ["", "(mm)", " (mm)"])
-@pytest.mark.parametrize("before", ["", "본체 ", "본체", "Body ", "Max. ", "Body\u3000 "])
+@pytest.mark.parametrize("before", ["", "- ", "■", "1. ", "(2) ", "1-2.\u3000 "])
 @pytest.mark.parametrize("name", ["재질", "사용 압력", "D", "DN", "Material", "Working Pressure"])
 def test_name_is_found_however_the_page_writes_it(name, before, unit, layout):
     for written in {name, name.replace(" ", ""), name.upper(), name.translate(FULL_WIDTH)}:
@@ -617,23 +618,40 @@ def test_name_is_found_however_the_page_writes_it(name, before, unit, layout):
 
 @pytest.mark.parametrize("layout", ["{}: 30", "{}\t30", "{}\n30"])
 @pytest.mark.parametrize(
-    ("other", "name"), [("OD", "D"), ("Body OD", "D"), ("PID", "ID"), ("Model", "L"), ("2D", "D")]
+    ("other", "name"),
+    [
+        ("OD", "D"),
+        ("PID", "ID"),
+        ("2D", "D"),
+        ("외경 D", "D"),
+        ("Test Pressure", "Pressure"),
+        ("코팅 두께", "두께"),
+        ("최소 사용 온도", "사용 온도"),
+        ("비사용 압력", "사용 압력"),
+        ("재질 등급", "재질"),
+        # Only a unit in parentheses leaves the name as it is.
+        ("재질(옵션)", "재질"),
+        ("재질 (Seat)", "재질"),
+        ("압력(MPa)(시험)", "압력"),
+        ("압력", "압력(MPa)"),
+    ],
 )
-def test_end_of_another_latin_name_is_not_the_name(other, name, layout):
+def test_another_name_is_not_the_name(other, name, layout):
     for page in (layout.format(other), layout.format(other.translate(FULL_WIDTH))):
         assert not taken("30", page, name)
         assert not taken("30", page, name.translate(FULL_WIDTH))
 
 
-def test_words_before_the_name_do_not_hide_it():
-    assert taken("30", "외경 D: 30", "D")
-    assert taken("SUS304L", "Body 재질: SUS304L", "재질")
+def test_value_of_a_longer_name_is_not_saved(run):
+    claim = MATERIAL | {"snippet": "시트 재질: SUS304L"}
+    result = run(Backend({URL: f"가온정밀\n{claim['snippet']}\n"}), by_url(claim)).results[0]
+    assert (result.evidence, result.reason) == (None, "NO_RESULT")
 
 
 def test_long_blanks_do_not_stop_the_server():
     blanks = "\u3000" * 3_000
     started = time.perf_counter()
-    assert taken("SUS304L", f"가온정밀{blanks}볼 밸브 재질{blanks}: SUS304L{blanks}", "재질")
+    assert taken("SUS304L", f"가온정밀{blanks}\n{blanks}재질{blanks}: SUS304L{blanks}", "재질")
     assert not taken("SUS304L", f"재질: SUS304L{blanks}끝", "재질")
     assert time.perf_counter() - started < 1
 
@@ -648,16 +666,16 @@ def taken(value, page, name):
     [
         ("재질: SUS304L", "SUS304L"),
         ("재질 : SUS304L", "SUS304L"),
-        ("본체 재질\nSUS304L\n압력", "SUS304L"),
+        ("재질\nSUS304L\n압력", "SUS304L"),
         ("재질\tSUS304L\t비고", "SUS304L"),
-        ("재질\t호칭\n본체 재질:\tSUS304L", "SUS304L"),
+        ("재질\t호칭\n재질:\tSUS304L", "SUS304L"),
         ("재질：SUS304L", "SUS304L"),
         ("재질: SUS304L.", "SUS304L"),
         ("전압: 220 V (단상)", "220 V (단상)"),
         ("두께: 10\u00a0 mm", "10 mm"),
         ("압력(MPa): 10", "10"),
         ("압력 (MPa)\t10", "10"),
-        ("최고 사용압력: 1.0 MPa", "1.0 MPa"),
+        ("사용압력: 1.0 MPa", "1.0 MPa"),
         ("압력: <= 10 MPa", "<= 10 MPa"),
         ("온도: -20℃ ~ +80℃", "-20℃ ~ +80℃"),
         ("압력: 0.5∼1.0 MPa", "0.5~1.0 MPa"),
@@ -732,7 +750,7 @@ def test_part_of_a_value_is_not_taken(page, cuts):
 
 
 @pytest.mark.parametrize(
-    "line", ["압력: {}", "압력:{}", "압력\t{}\t비고", "압력\n{}\n비고", "비고\t압력(최대) : {}"]
+    "line", ["압력: {}", "압력:{}", "압력\t{}\t비고", "압력\n{}\n비고", "비고\t압력(MPa) : {}"]
 )
 def test_no_part_of_a_value_is_ever_taken(line):
     values = """-20℃ ~ +80℃|-29 ~ +180℃|10 kgf/㎠|10㎛×20㎛|10인치×20인치|1-1/2"|0.5～1.0 MPa

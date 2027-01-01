@@ -24,6 +24,7 @@ from ..harness.progress import start_call
 from ..harness.state import CallRecord, RunState, ToolArtifact, ToolError
 from .item_search import run_all
 from .rfq_mail import Input, flat
+from .spec_values import find_unit
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +55,8 @@ MIN_SNIPPET_LETTERS = 5
 WRAPPED = re.compile(r"(?:[^\n]*\n\[외부 자료 시작[^\n]*|<data>)\n(.*)\n[^\n]*", re.DOTALL)
 # The name of another item inside a value. Digits are left out, as in "KS B 2308:2019".
 NEXT_ITEM = re.compile(r"(?:^|\s)[^\W\d][^\d\n:,;/|]{0,30}:")
+# What may stand before the name of a spec, as in "1. 재질" or "- 재질".
+NUMBERING = re.compile(r"(?:[\W_]|\d+[.)-])*")
 # Pages write one sign in several ways. Each is one character, so positions stay the same.
 SAME_SIGN = {code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)} | str.maketrans(
     "∼〜˜−–—―‐‑‒⁄∕✕✖╳≦≧∙⋅ㆍ・", "~~~-------//×××≤≥····"
@@ -169,6 +172,7 @@ specs에는 읽은 페이지에서 확인한 규격만 넣는다.
   일부만 옮기거나 환산하거나 고치지 않는다.
 - url: 그 값을 읽은 페이지의 주소
 - snippet: 규격 이름과 값이 함께 나온 부분을 페이지에서 글자 그대로 옮긴다.
+이름이 찾을 규격과 같은 항목의 값만 쓴다. "두께"를 찾을 때 "코팅 두께"의 값은 넣지 않는다.
 같은 업체의 같은 상품에 적힌 값만 쓴다. 다른 모델, 옵션, 예정이거나 문의가 필요한 값은 넣지 않는다.
 페이지마다 값이 다르면 고르지 않고 모두 넣는다. 찾지 못한 규격은 짐작하지 않고 뺀다.
 ambiguous는 같은 이름의 업체나 상품이 여럿이라 어느 것인지 정할 수 없을 때만 true로 둔다.
@@ -321,13 +325,14 @@ def is_whole(text: str, start: int, end: int, name: str) -> bool:
         label = text[:line].removesuffix("\n").rpartition("\n")[2]
         if "\t" in label or rest[1] == "\t":
             return False
-    # Runs of blanks go first. A pattern that skips them takes minutes on a long one.
-    label = re.sub(r" ?[:=]\Z", "", " ".join(label.split()).casefold())
-    # "D" is not the name in "OD". A unit in parentheses may follow the name.
-    name = squash(name)
-    alone = r"(?<![0-9a-z])" if name[:1].isascii() else ""
-    name = " ?".join(map(re.escape, name))
-    return bool(re.search(rf"{alone}{name}( ?\([^()]*\))?\Z", label))
+    # Any other word makes it another spec, as in "코팅 두께", "OD" or "재질(옵션)".
+    label = label.strip().rstrip(":=").rstrip()
+    written = {label, label[NUMBERING.match(label).end() :]}
+    for words in tuple(written):
+        bare, _, unit = words.removesuffix(")").rpartition("(")
+        if words.endswith(")") and find_unit(unit):
+            written.add(bare)
+    return squash(name) in map(squash, written)
 
 
 def is_vendors(page: dict, listing: Listing, homepage: str | None) -> bool:
@@ -367,7 +372,8 @@ def check(claim: Claim, listing: Listing, read: dict[str, dict], homepage: str |
     ]
     if not inside:
         return (
-            "value가 snippet 안에 없거나 적힌 값의 일부다. 규격 이름 뒤부터 줄이나 칸의 끝까지 옮긴다. "
+            "value가 snippet 안에 없거나, 적힌 값의 일부이거나, 이름이 다른 규격의 값이다. "
+            "찾을 규격과 이름이 같은 항목에서 이름 뒤부터 줄이나 칸의 끝까지 옮긴다. "
             "그 안에 다른 항목이 있으면 그 규격은 뺀다."
         )
     start, end, value = inside[0]
