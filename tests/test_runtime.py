@@ -84,6 +84,7 @@ def test_model_call_gives_up_when_the_connection_stalls(monkeypatch):
         (runs, runs.reinquiry_writer, "runs.writer", rfq_mail.TIMEOUT),
         (runs, runs.rfq_writer, "tools.rfq_mail.writer", rfq_mail.TIMEOUT),
         (runs, runs.target_writer, "tools.negotiation_target.writer", rfq_mail.TIMEOUT),
+        (runs, runs.negotiation_writer, "tools.negotiation_mail.writer", rfq_mail.TIMEOUT),
         (runs, runs.legal_questioner, "tools.legal_review.questioner", rfq_mail.TIMEOUT),
         (runs, runs.legal_reviewer, "tools.legal_review.reviewer", rfq_mail.TIMEOUT),
     ],

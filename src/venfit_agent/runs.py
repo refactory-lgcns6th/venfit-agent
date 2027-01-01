@@ -16,7 +16,7 @@ from .harness.model import chat_model
 from .harness.state import ToolError
 from .log import current_trace
 from .service import ApiError, ErrorResponse, verify_caller
-from .tools import item_search, legal_review, negotiation_target, rfq_mail
+from .tools import item_search, legal_review, negotiation_mail, negotiation_target, rfq_mail
 from .tools.embedding import embedder
 from .tools.recommendation import RecommendationFailed, Steps, recommend
 from .tools.reinquiry_mail import QUESTIONS, draft_reinquiry, writer
@@ -138,6 +138,22 @@ async def propose_targets(run: RunRequest, tools: ToolClient, caller: dict[str, 
 
 
 @lru_cache
+def negotiation_writer() -> ExecutionHarness:
+    return negotiation_mail.writer(chat_model(timeout=rfq_mail.TIMEOUT))
+
+
+async def write_negotiation(run: RunRequest, tools: ToolClient, caller: dict[str, str]) -> None:
+    asked = INPUTS[run.task].model_validate(run.input)
+    await negotiation_mail.draft_negotiation(
+        negotiation_writer(),
+        tools,
+        scope_of(caller),
+        draft_id=str(asked.draftId),
+        target_id=str(asked.draftVersionId),
+    )
+
+
+@lru_cache
 def legal_questioner() -> ExecutionHarness:
     return legal_review.questioner(chat_model(timeout=rfq_mail.TIMEOUT))
 
@@ -187,6 +203,7 @@ WORK = {
     "QUOTE_COMPARE": ("quotation", "COMPARE", compare_quotes),
     "REINQUIRY_DRAFT": ("quotation", "REPLY", write_reinquiry),
     "NEGO_TARGET": ("negotiation", "COMPARE", propose_targets),
+    "NEGOTIATION_DRAFT": ("negotiation", "COMPARE", write_negotiation),
     "LEGAL_REVIEW": ("negotiation", "COMPARE", review_legal),
 }
 

@@ -155,9 +155,9 @@ export function Conversation({ id, role, lab, sidebar, stampFromList, takePendin
   }
   const act = (cardId: string, action: string, payload?: unknown) => {
     if (!session || abort.current) return
-    // 새로 고른 업체의 견적요청 메일을 작성할 때만 모델을 사용한다.
+    // 새로 고른 업체의 견적요청 메일이나 협상 메일을 작성할 때만 모델을 사용한다.
     const card = session.messages.flatMap(m => m.cards).find(c => c.id === cardId)
-    const writes = card?.type === 'vendors' && card.rows.some(r => (payload as { selected: string[] }).selected.includes(r.code) && !(card.done && r.selected))
+    const writes = /^(negotiate|delivery)-/.test(action) || card?.type === 'vendors' && card.rows.some(r => (payload as { selected: string[] }).selected.includes(r.code) && !(card.done && r.selected))
     const model = writes ? confirmModel(lab.mode, '품목명과 업체 이름이') : {}
     if (model) void run((signal, on) => api.act(id, session.revision, { cardId, action, payload, ...model }, on, signal))
   }
