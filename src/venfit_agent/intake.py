@@ -898,10 +898,11 @@ def _is_per_pack(unit: str, before: str) -> bool:
     """수량 바로 앞이 "박스당", "한 박스에", "1박스는"처럼 포장 하나를 가리키는 말인지.
     "2박스는 20개"와 "공구 세트는 10개로"는 전체 수량을 말한 것이고, "현장에"의 "장에"는 단위가 아니다.
     """
-    count = rf"(?:([0-9.,]+)|(?<![가-힣])({'|'.join(NUMERALS)})|(?<![가-힣]))"
-    told = re.search(
-        rf"{count}\s?{re.escape(unit)}\s?(?:(당|마다|별로|에는?)|[은는이가]|=)\s?$", before
-    )
+    unit = re.escape(unit)
+    if re.search(rf"(?<![가-힣]){unit}\s?(?:당|마다|별로)\s?$", before):
+        return True
+    count = rf"(?:([0-9]+(?:[.,][0-9]+)*)|(?<![가-힣])({'|'.join(NUMERALS)})|(?<![가-힣]))"
+    told = re.search(rf"{count}\s?{unit}\s?(?:(에는?)|[은는이가]|=)\s?$", before)
     if told is None:
         return False
     number = told[1] or told[2]
