@@ -143,7 +143,8 @@ lines에는 고칠 초안 품목과 더 사 달라는 부품, 자재, 소모품�
 
 초안 품목을 고칠 때는 이번에 말한 값만 적는다. 초안에 이미 있는 값은 옮기지 않고 null이나 빈 목록으로 둔다.
 itemName은 다른 품목으로 바꿀 때만 적는다. 초안에 있는 규격을 고치면 specName은 초안에 있는 이름을 그대로 쓴다.
-missingSpecs에는 이번에 어림잡아 말한 규격과, 품목이나 규격을 바꿔서 새로 필요해진 규격만 넣는다.
+missingSpecs에는 이번에 어림잡아 말한 규격과, 품목이나 규격을 바꿔서 새로 필요해진 규격을 넣는다.
+확인할 항목에 규격이 있는 품목의 규격을 말하면, 이번에 말한 규격을 더해도 여전히 빠진 필수 규격의 이름도 missingSpecs에 넣는다.
 
 """
     + COPY_RULES
@@ -547,7 +548,11 @@ def _edit(
     """T-03에 보낼 고칠 값, 물어볼 규격, 말했지만 확인하지 못해 그대로 둔 항목. null로 보낸 값은 백엔드가 지킨다."""
     row, unclear = _row(line.lineNo, change, text, today)
     raw, kept = _raw(change), []
-    if not _is_replaced(row["itemName"], line.itemName or "", raw):
+    if not _is_replaced(row["itemName"], line.itemName or "", text):
+        # "너트 말고 볼트로 바꿔 줘"처럼 어느 품목의 이름을 바꾸는지 모르면 그대로 두고 알린다.
+        name = re.escape(row["itemName"])
+        if name and re.search(rf"{name}으?로\s?(?:바꾸|바꿔|변경|교체)", raw):
+            kept.append("품목명")
         row["itemName"] = None
     if change.requestedQty:
         row["requestedQty"] = row["requestedQty"] or _bare_amount(change.requestedQty, raw)
@@ -618,15 +623,15 @@ def _is_relative(row: dict, text: str, change: Change) -> bool:
     )
 
 
-def _is_replaced(name: str, old: str, raw: str) -> bool:
+def _is_replaced(name: str, old: str, text: str) -> bool:
     """다른 품목으로 바꾸는 말인지. "볼트 20개로"의 "볼트"는 초안의 "육각 볼트"를 가리킬 뿐이다."""
-    new, old = ("".join(text.split()).casefold() for text in (name, old))
+    new, old, said = ("".join(words.split()).casefold() for words in (name, old, text))
     if new not in old:
         return True
-    # "밸브 커버 말고 밸브로"는 이름이 겹쳐도 바꾸는 말이다.
-    said = re.escape(name)
-    swapped = rf"(?:말고|대신|아니라|아니고)\s?{said}|{said}으?로(?![가-힣])"
-    return new != old and bool(name) and bool(re.search(swapped, raw))
+    # 이름이 겹치면 "밸브 커버 말고 밸브로"처럼 바꾸는 말 바로 앞에 초안의 품목명이 있을 때만 바꾼다.
+    old, new = re.escape(old), re.escape(new)
+    swap = r"(?:(?:이|가)?(?:말고|대신|아니라|아니고)|을|를|에서)"
+    return bool(new) and bool(re.search(rf"{old}{swap}(?!{old}){new}", said))
 
 
 def _keep(fields: set[str]) -> list[str]:

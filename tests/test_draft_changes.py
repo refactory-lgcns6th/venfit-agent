@@ -264,7 +264,7 @@ def test_nothing_is_saved_when_the_change_is_unclear(update, text, lines, reason
         ("볼트 10개 모자라", qty("10") | {"isRelative": True}, None),
         ("장갑 빼고 볼트 10개", qty("10"), ("10", "개")),
         ("추가 요청: 볼트 10개로", qty("10"), ("10", "개")),
-        ("더블 너트 말고 볼트 10개", qty("10"), ("10", "개")),
+        ("더블 볼트 10개", qty("10"), ("10", "개")),
         ("볼트 10개, 더 빨리", qty("10"), ("10", "개")),
         ("볼트 10개 빼 줘", qty("10"), None),
         ("볼트 10개로 줄여 줘", qty("10"), ("10", "개")),
@@ -350,6 +350,12 @@ def test_item_code_to_choose_again_is_not_guided_as_an_old_value(update):
         ("밸브", "밸브 30개 말고 20개로", "밸브", None),
         ("밸브 커버", "밸브 커버 말고 밸브로 바꾸고 20개로", "밸브", "밸브"),
         ("밸브 커버", "밸브 커버 대신 밸브 20개로", "밸브", "밸브"),
+        ("밸브 커버", "밸브커버가 아니라 밸브 20개로", "밸브", "밸브"),
+        ("밸브 커버", "밸브 커버를 밸브로 바꾸고 20개로", "밸브", "밸브"),
+        ("밸브 커버", "밸브 커버를 밸브 커버 20개로", "밸브", None),
+        ("육각 볼트", "너트 말고 볼트 20개로", "볼트", None),
+        ("육각 볼트", "장갑이 아니라 볼트 20개로 바꿔 줘", "볼트", None),
+        ("육각 볼트", "볼트로 20개", "볼트", None),
         ("볼트", "육각 볼트로 바꾸고 20개로", "육각 볼트", "육각 볼트"),
     ],
 )
@@ -358,6 +364,25 @@ def test_a_name_that_only_points_at_the_item_does_not_replace_it(update, old, te
     _, backend = update(text, [change([1], text, name=name, **qty("20"))], backend)
     [row] = backend.saves[0]["lines"]
     assert (row["itemName"], row["requestedQty"]) == (sent, "20")
+
+
+def test_an_overlapping_new_name_that_was_not_applied_is_told(update):
+    text = "밸브로 바꾸고 20개로"
+    backend = draft(BOLT | {"itemName": "밸브 커버"})
+    result, backend = update(text, [change([1], text, name="밸브", **qty("20"))], backend)
+    assert backend.saves[0]["lines"][0]["itemName"] is None
+    assert "바꾸지 않은 내용: 1번 품목명." in result.answer
+
+
+def test_an_item_name_that_was_not_said_is_not_reported(update):
+    result, _ = update("볼트 20개로 바꿔 줘", [change([1], "볼트 20개로 바꿔 줘", **qty("20"))])
+    assert "바꾸지 않은" not in result.answer
+
+
+def test_required_specs_still_missing_after_an_answer_are_asked(update):
+    said = change([2], "L 사이즈요", specs=[spec("크기", "L")], missingSpecs=["재질"])
+    result, _ = update("L 사이즈요", [said])
+    assert "규격(재질)" in result.answer
 
 
 def test_an_unclear_new_spec_is_told_even_when_only_another_item_is_saved(update):
