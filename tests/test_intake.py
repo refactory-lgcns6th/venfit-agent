@@ -133,7 +133,9 @@ class Backend:
         fields = ("itemName", "requestedQty", "requestedUom", "requestedDeliveryDate")
         new = {name: sent[name] for name in fields if sent[name] is not None}
         if "itemName" in new:
-            left = [name for name in ("requestedQty", "requestedUom") if name not in new]
+            # 같은 값을 다시 보내도 요청자가 확인한 것으로 보지 않는다.
+            amount = [name for name in ("requestedQty", "requestedUom") if line[name]]
+            left = [name for name in amount if new.get(name, line[name]) == line[name]]
             line["needsReconfirm"] = (["specs"] if line["specs"] else []) + left
         specs = {s["specName"]: s for s in (line["specs"] or {}).get("specList", [])}
         known = set(specs)

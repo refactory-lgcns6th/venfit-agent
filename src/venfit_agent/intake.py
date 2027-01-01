@@ -86,6 +86,7 @@ class Items(BaseModel, extra="forbid"):
 class Change(Item):
     targets: list[int]
     itemName: str | None
+    isRelative: bool
 
 
 class Changes(BaseModel, extra="forbid"):
@@ -135,6 +136,8 @@ lines에는 고칠 초안 품목과 더 사 달라는 부품, 자재, 소모품�
 - targets: 고칠 초안 품목의 번호. 초안에 없는 품목을 더 사 달라는 말이면 빈 목록으로 둔다.
   어느 품목인지 하나로 정할 수 없으면 해당할 수 있는 번호를 모두 적는다.
   여러 품목을 똑같이 고쳐 달라는 말이면 품목마다 따로 넣고 번호를 하나씩 적는다.
+- isRelative: "10개 더", "10개 줄여 줘"처럼 초안에 있는 수량에서 늘리거나 줄이는 말이면 true.
+  "10개로"처럼 바꿀 수량을 그대로 말했거나 수량을 말하지 않았으면 false.
 - needsButton: 초안에서 품목을 빼거나, 초안을 취소하거나, 등록해 달라는 말이 있으면 true.
   뺄 품목은 lines에 넣지 않는다.
 
@@ -289,9 +292,7 @@ class Intake:
             answer.append("바뀐 내용은 초안에서 확인해 주세요.")
         asks = _questions(changed)
         answer += [*failed, *([FILL_IN] if asks else []), *button]
-        if any(line.needsReconfirm for line in changed):
-            # T-03으로는 같은 값을 다시 보내도 재확인이 풀리지 않는다.
-            answer.append(KEEP)
+        answer += _keep({name for line in changed for name in line.needsReconfirm})
         return replace(
             result,
             answer="\n".join(answer),
@@ -384,7 +385,6 @@ class _Saved(BaseModel):
     versionNo: int
 
 
-KEEP = "그대로 쓸 수량, 단위, 희망 입고일은 초안에서 고치기를 눌러 저장해 주세요."
 FILL_IN = "확인이 필요한 내용은 이어서 말씀해 주세요."
 BUTTON = "품목 삭제와 초안 취소·등록은 채팅으로 처리하지 않습니다. 초안에 있는 버튼을 눌러 주세요."
 NOT_SAVED_REASONS = {
@@ -547,12 +547,13 @@ def _edit(
     """T-03에 보낼 고칠 값, 물어볼 규격, 말했지만 확인하지 못해 그대로 둔 항목. null로 보낸 값은 백엔드가 지킨다."""
     row, unclear = _row(line.lineNo, change, text, today)
     raw, kept = _raw(change), []
-    # "볼트 20개로"의 "볼트"는 "육각 볼트"를 가리키는 말이지 새 품목명이 아니다.
-    if row["itemName"] in (line.itemName or ""):
+    if not _is_replaced(row["itemName"], line.itemName or "", raw):
         row["itemName"] = None
     if change.requestedQty:
         row["requestedQty"] = row["requestedQty"] or _bare_amount(change.requestedQty, raw)
-        if row["requestedQty"] is None or (line.requestedQty and _is_relative(row, text, change)):
+        if row["requestedQty"] is None or (
+            line.requestedQty and (change.isRelative or _is_relative(row, text, change))
+        ):
             # 수를 모르는 채 단위만 바꾸면 "1000개"가 "1000박스"가 된다.
             row |= {"requestedQty": None, "requestedUom": None}
             kept.append("수량")
@@ -567,7 +568,9 @@ def _edit(
     stored = {_plain(spec["specName"]) for spec in _specs(line.specs)}
     # 이미 담긴 규격을 누락으로 적으면 값을 다시 말해도 누락이 풀리지 않는다.
     lacking = [name for name in unclear if name not in stored]
-    asks = bool(lacking) and bool(change.specs or row["itemName"])
+    # 보낼 값이 없는 행은 저장하지 않으므로, 확인하지 못한 규격을 바꾸지 않은 항목으로 알린다.
+    sent = any(row[field] is not None for field in FIELDS)
+    asks = sent and bool(lacking) and bool(change.specs or row["itemName"])
     row |= {
         "purchaseRequestLineId": line.purchaseRequestLineId,
         "rawText": line.rawText,
@@ -588,16 +591,56 @@ def _bare_amount(qty: str, raw: str) -> str | None:
 
 
 def _is_relative(row: dict, text: str, change: Change) -> bool:
-    """ "10개 더"처럼 지금 수량에서 늘리거나 줄이는 말인지. 계산하지 않고 정확한 수량을 묻는다."""
+    """ "10개 더", "추가로 볼트 10개"처럼 지금 수량에서 늘리거나 줄이는 말인지. 계산하지 않고 다시 묻는다.
+
+    shortcut: "10개 모자라"처럼 여기 없는 말은 모델의 isRelative를 따른다. 실제 모델 평가에서 자주 틀리면 늘린다.
+    """
     if not row["requestedUom"]:
         return False
+    qty = row["requestedQty"]
+    number = rf"(?<![0-9.,]){',?'.join(map(re.escape, qty))}"
+    if qty.isdigit() and int(qty) <= len(NUMERALS):
+        number = rf"(?:{number}|{NUMERALS[int(qty) - 1]})"
     said = _Said(text, [_plain(quote) for quote in change.quotes])
-    found = said.find(rf"(?:[0-9]|{'|'.join(NUMERALS)})\s?{re.escape(row['requestedUom'])}")
+    found = said.find(rf"{number}\s?{re.escape(row['requestedUom'])}")
     return any(
-        re.search(r"(?<![가-힣])(?:더|추가로)\s[0-9.,]*$", before)
-        or re.match(r"(?:를|을|가|이|만큼|만|씩)?\s?(?:더|추가|늘|줄[이여]|빼|덜)", after)
+        # "10개로 줄여 줘"는 바꿀 수량을 그대로 말한 것이다.
+        not re.match(r"\s?(?:으?로|까지)(?![가-힣])", after)
+        and (
+            re.search(r"(?<![가-힣])(?:(?:더|또)(?![가-힣])|추가)", re.split("[,.]", before)[-1])
+            or re.match(
+                r"(?:를|을|가|이|만큼|만|씩)?\s?"
+                r"(?:더|또|추가|늘|줄[이여]|빼|덜|제외|증가|감소|증량|감량)",
+                after,
+            )
+        )
         for before, after in found
     )
+
+
+def _is_replaced(name: str, old: str, raw: str) -> bool:
+    """다른 품목으로 바꾸는 말인지. "볼트 20개로"의 "볼트"는 초안의 "육각 볼트"를 가리킬 뿐이다."""
+    new, old = ("".join(text.split()).casefold() for text in (name, old))
+    if new not in old:
+        return True
+    # "밸브 커버 말고 밸브로"는 이름이 겹쳐도 바꾸는 말이다.
+    said = re.escape(name)
+    swapped = rf"(?:말고|대신|아니라|아니고)\s?{said}|{said}으?로(?![가-힣])"
+    return new != old and bool(name) and bool(re.search(swapped, raw))
+
+
+def _keep(fields: set[str]) -> list[str]:
+    """이전 값을 그대로 쓸 때의 안내. T-03은 같은 값을 다시 보내도 재확인을 풀지 않는다."""
+    shown = []
+    if "specs" in fields:
+        shown.append(
+            "규격은 바뀐 품목에 맞는 값을 말씀해 주세요. "
+            "이전 규격을 그대로 쓰겠다는 확인은 아직 저장하지 못합니다."
+        )
+    editable = ("requestedQty", "requestedUom", "requestedDeliveryDate")
+    if names := [FIELDS[name] for name in editable if name in fields]:
+        shown.append(f"그대로 쓸 값({', '.join(names)})은 초안에서 고치기를 눌러 저장해 주세요.")
+    return shown
 
 
 def _specs(specs: dict | None) -> list[dict]:

@@ -13,7 +13,7 @@ from venfit_agent.clients.backend import ToolClient
 from venfit_agent.consent import splitter
 from venfit_agent.harness import ExecutionHarness
 from venfit_agent.harness.permissions import role_permissions
-from venfit_agent.intake import BUTTON, KEEP, Intake, change_extractor, extractor
+from venfit_agent.intake import BUTTON, Intake, change_extractor, extractor
 from venfit_agent.intent import classifier
 from venfit_agent.main import app
 from venfit_agent.orchestration import AgentGraph
@@ -60,7 +60,7 @@ def draft(*lines, **options):
 
 
 def change(targets, *quotes, name=None, **values):
-    return item(name, *quotes, **values) | {"targets": targets}
+    return item(name, *quotes) | {"targets": targets, "isRelative": False} | values
 
 
 def qty(number, unit="개"):
@@ -253,6 +253,19 @@ def test_nothing_is_saved_when_the_change_is_unclear(update, text, lines, reason
         ("볼트 두 개 더", qty("2"), None),
         ("볼트 10개가 더 있어야 해", qty("10"), None),
         ("볼트 10개 줄여 줘", qty("10"), None),
+        ("추가로 볼트 10개 사 줘", qty("10"), None),
+        ("볼트 추가 10개", qty("10"), None),
+        ("볼트 10개 증가", qty("10"), None),
+        ("볼트 10개 감소", qty("10"), None),
+        ("볼트 10개 제외해 줘", qty("10"), None),
+        ("볼트 10개 또 사 줘", qty("10"), None),
+        ("볼트 1,000개 더", qty("1,000"), None),
+        # 코드가 모르는 말은 모델의 표시를 따른다.
+        ("볼트 10개 모자라", qty("10") | {"isRelative": True}, None),
+        ("장갑 빼고 볼트 10개", qty("10"), ("10", "개")),
+        ("추가 요청: 볼트 10개로", qty("10"), ("10", "개")),
+        ("더블 너트 말고 볼트 10개", qty("10"), ("10", "개")),
+        ("볼트 10개, 더 빨리", qty("10"), ("10", "개")),
         ("볼트 10개 빼 줘", qty("10"), None),
         ("볼트 10개로 줄여 줘", qty("10"), ("10", "개")),
         ("볼트 1000개에서 10개로 늘려 줘", qty("10"), ("10", "개")),
@@ -310,10 +323,59 @@ def test_replacing_the_item_asks_to_check_the_old_values(update):
     [row] = backend.saves[0]["lines"]
     assert (row["itemName"], row["missingFields"]) == ("너트", ["specs"])
     assert "확인 필요: 규격(재질)" in result.answer and "바꾸지 않은" not in result.answer
-    assert "바뀐 품목에 맞는지 확인 필요:" in result.answer and KEEP in result.answer
+    assert "바뀐 품목에 맞는지 확인 필요: 규격, 수량, 단위" in result.answer
+    assert "이전 규격을 그대로" in result.answer and "값(수량, 단위)은" in result.answer
     # 누락과 재확인을 모두 화면에 되묻고, 같은 항목은 한 번만 적는다.
     fields = ["specs", "requestedQty", "requestedUom"]
     assert result.artifacts[1].data["fields"] == fields
+
+
+def test_only_the_values_left_to_check_are_guided(update):
+    said = change([1], "볼트 말고 면장갑 20켤레로", name="면장갑", **qty("20", "켤레"))
+    result, _ = update("볼트 말고 면장갑 20켤레로 바꿔 줘", [said])
+    assert "이전 규격을 그대로" in result.answer and "고치기" not in result.answer
+
+
+def test_item_code_to_choose_again_is_not_guided_as_an_old_value(update):
+    bolt = BOLT | {"needsReconfirm": ["erpItemCode"]}
+    result, _ = update("볼트 20개로", [change([1], "볼트 20개로", **qty("20"))], draft(bolt))
+    assert "확인" not in result.answer
+
+
+@pytest.mark.parametrize(
+    ("old", "text", "name", "sent"),
+    [
+        ("육각 볼트", "볼트 20개로", "볼트", None),
+        ("육각 볼트", "육각볼트 20개로", "육각볼트", None),
+        ("밸브", "밸브 30개 말고 20개로", "밸브", None),
+        ("밸브 커버", "밸브 커버 말고 밸브로 바꾸고 20개로", "밸브", "밸브"),
+        ("밸브 커버", "밸브 커버 대신 밸브 20개로", "밸브", "밸브"),
+        ("볼트", "육각 볼트로 바꾸고 20개로", "육각 볼트", "육각 볼트"),
+    ],
+)
+def test_a_name_that_only_points_at_the_item_does_not_replace_it(update, old, text, name, sent):
+    backend = draft(BOLT | {"itemName": old})
+    _, backend = update(text, [change([1], text, name=name, **qty("20"))], backend)
+    [row] = backend.saves[0]["lines"]
+    assert (row["itemName"], row["requestedQty"]) == (sent, "20")
+
+
+def test_an_unclear_new_spec_is_told_even_when_only_another_item_is_saved(update):
+    lines = [
+        change([1], "볼트 강도는 약 8.8로", specs=[spec("강도", "8.8")]),
+        change([2], "장갑 20켤레", **qty("20", "켤레")),
+    ]
+    result, backend = update("볼트 강도는 약 8.8로, 장갑 20켤레", lines)
+    assert [row["lineNo"] for row in backend.saves[0]["lines"]] == [2]
+    assert "바꾸지 않은 내용: 1번 강도." in result.answer
+
+
+def test_an_unclear_new_spec_on_a_saved_item_is_asked_once(update):
+    text = "볼트 20개로, 강도는 약 8.8로"
+    said = change([1], "볼트 20개로", "강도는 약 8.8로", specs=[spec("강도", "8.8")], **qty("20"))
+    result, backend = update(text, [said])
+    assert backend.saves[0]["lines"][0]["missingFields"] == ["specs"]
+    assert "확인 필요: 규격(강도)" in result.answer and "바꾸지 않은" not in result.answer
 
 
 @pytest.mark.parametrize("also", [True, False])
