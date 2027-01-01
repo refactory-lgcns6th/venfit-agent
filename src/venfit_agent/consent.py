@@ -89,6 +89,9 @@ def _registered(changes: list[str]) -> list[str]:
 
 
 def _plain(text: str) -> str:
+    # 줄바꿈과 쉼표가 지워지면 끝맺는 말 "50개⏎이상입니다"가 "50개 이상"으로 읽힌다.
+    closing = r"(?<![.!?\s])[^\S\n]*[\n,]\s*(?=이상(?:입니다|임|이에요|이요|[^가-힣]|$))"
+    text = re.sub(closing, ". ", text)
     return " ".join(text.split())
 
 
@@ -110,12 +113,16 @@ def _is_quoted(split: ScopeSplit, text: str) -> bool:
         if not _has(said, other):
             return False
         rest = rest.replace(other, "\n")
-    return bool(others) and all(
-        all(_has(rest, _plain(quote)) for quote in line.quotes)
+    return bool(others) and all(_is_said(line, rest) for line in split.lines)
+
+
+def _is_said(line: Line, text: str) -> bool:
+    """품목 하나를 요청자가 한 말에서만 옮겼는지."""
+    return (
+        all(_has(text, _plain(quote)) for quote in line.quotes)
         and _has(_raw(line), _plain(line.itemName))
         # "열두 개"를 "두 개"로 잘라 옮기면 틀린 수량이 원문처럼 보인다.
-        and _quantities(_raw(line), _unit(line)) <= _quantities(rest, _unit(line))
-        for line in split.lines
+        and _quantities(_raw(line), _unit(line)) <= _quantities(text, _unit(line))
     )
 
 
@@ -124,7 +131,7 @@ def _raw(line: Line) -> str:
 
 
 def _quantities(text: str, unit: str) -> set[str]:
-    """단위와 붙어 나온 수. "5~10개"와 "10개쯤"은 하나로 정할 수 없어 세지 않는다."""
+    """단위와 붙어 나온 수. "5~10개", "10개쯤", "10개 이하"는 하나로 정할 수 없어 세지 않는다."""
     if not unit:
         return set()
     # "2,3개"는 "2~3개"로 읽는다. "M8×20, 30개"의 20은 규격이라 수량과 잇지 않는다.
@@ -140,12 +147,11 @@ def _quantities(text: str, unit: str) -> set[str]:
     number_word = "|".join(NUMERALS)
     after = (
         rf"\s?{re.escape(unit)}(?![A-Za-z]|월|입(?!니)|들이|~(?:[0-9]|{number_word})"
-        r"|\s?(?:쯤|정도|가량|내외|안팎|남짓|전후))"
+        r"|\s?(?:쯤|정도|가량|내외|안팎|남짓|전후|이상|이하|이내|미만|초과|보다))"
     )
     # "(약 10개)", "대충10개". 앞말은 붙여 쓰거나 띄어 쓴다. "시약 10개"의 약은 어림말이 아니다.
-    about = "".join(
-        rf"(?<!{w})(?<!{w}\s)" for w in (r"[^가-힣]약", r"[^가-힣]한", "대략", "대충", "얼추")
-    )
+    about = r"[^가-힣]약 [^가-힣]한 대략 대충 얼추 최소 최소한 최대 최대한 적어도".split()
+    about = "".join(rf"(?<!{word})(?<!{word}\s)" for word in about)
     # "두 세 개", "열 두 개"
     joined = "".join(rf"(?<![^가-힣]{word}\s)" for word in NUMERALS) + r"(?<![열물른흔]\s)"
     said = set(

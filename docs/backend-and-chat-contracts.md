@@ -17,7 +17,7 @@
 | R-03 `POST /agent/v1/runs/{taskRunId}/stop` | `reason` | 서비스 계정 토큰. 담당자 보류 시 중단 사유는 `BUYER_HOLD`. 202와 `taskRunId` 반환 |
 | R-04 `POST /agent/v1/quotes/extract` | `taskRunId`, `purchaseRequestId`, `purchaseRequestLineId`, `mailBody`, `markdown`, `itemName`, `itemCode`, `specs` | 서비스 계정 토큰. 메일과 PDF별 값, 원문 문구, 위치와 품목 일치 여부 반환 |
 
-현재 [채팅 경로](../src/venfit_agent/chat.py)는 잘못된 입력을 422로, 확인된 실행 범위와 다른 요청을 403으로 거부한다. 제품 서버는 [호출자 검증](../src/venfit_agent/service.py)에서 클러스터 공개 키로 서비스 토큰의 서명·발급자·대상·만료·`sub`를 확인한다. 기준값은 `CALLER_TOKEN_ISSUER`, `CALLER_TOKEN_AUDIENCE`, `CALLER_ALLOWED_SUBJECT`로 받는다. 토큰이 없거나 틀리면 401, 공개 키를 받지 못하거나 설정이 없으면 503을 반환한다. 서버 간 시계 차이는 30초까지 허용한다. 토큰이 맞으면 R-01의 값을 그대로 실행 범위로 쓴다. 고객사와 직원 번호는 받지 않으며 도구 호출의 `X-Stage`는 `CHAT`이다. 요청자 채팅만 실행하고, 조회 도구는 T-05와 T-23을 연결했다. 구매 담당자 채팅과 모델 설정이 없는 서버는 503을 반환한다. 모의 실행은 [로컬 앱](../tests/local_chat.py)에서만 제공한다. 로컬 의도명과 추적 ID는 테스트용이다. `turn.completed`는 응답 종료를 뜻하며 업무 성공을 보장하지 않는다.
+현재 [채팅 경로](../src/venfit_agent/chat.py)는 잘못된 입력을 422로, 확인된 실행 범위와 다른 요청을 403으로 거부한다. 제품 서버는 [호출자 검증](../src/venfit_agent/service.py)에서 클러스터 공개 키로 서비스 토큰의 서명·발급자·대상·만료·`sub`를 확인한다. 기준값은 `CALLER_TOKEN_ISSUER`, `CALLER_TOKEN_AUDIENCE`, `CALLER_ALLOWED_SUBJECT`로 받는다. 토큰이 없거나 틀리면 401, 공개 키를 받지 못하거나 설정이 없으면 503을 반환한다. 서버 간 시계 차이는 30초까지 허용한다. 토큰이 맞으면 R-01의 값을 그대로 실행 범위로 쓴다. 고객사와 직원 번호는 받지 않으며 도구 호출의 `X-Stage`는 `CHAT`이다. 요청자 채팅만 실행하고, 조회 도구는 T-05와 T-23을, 초안 저장은 T-03과 T-38을 연결했다. 구매 담당자 채팅과 모델 설정이 없는 서버는 503을 반환한다. 모의 실행은 [로컬 앱](../tests/local_chat.py)에서만 제공한다. 로컬 의도명과 추적 ID는 테스트용이다. `turn.completed`는 응답 종료를 뜻하며 업무 성공을 보장하지 않는다.
 
 R-01은 SSE를 열기 전에 [현재 도구 권한](agent-roles-and-boundaries.md#도구-호출-권한-검사)을 확인한다. 허용된 조회 후보가 모두 거부되면 403, 정책을 확인할 수 없으면 503을 반환한다. 오류 응답의 `error.traceId`는 `X-Trace-Id`와 같다. `intent.toolInvocationAllowed`는 시작 역할의 모델에 노출할 수 있는 도구가 있는지 나타낸다. 스트림을 연 뒤 권한이 철회되면 도구 결과를 숨기고 중단 안내와 `turn.completed`를 보낸다.
 
@@ -26,7 +26,9 @@ R-01은 SSE를 열기 전에 [현재 도구 권한](agent-roles-and-boundaries.m
 - 의도를 분류하는 모델도 부르기 전에 권한을 확인한다. 일반 질문도 같다.
 - `intent`는 의도마다 하나씩 보낸다. 분류하지 못하면 보내지 않고 실패를 안내한다.
 - 답변은 경로가 끝나는 대로 `message.delta`로 보내고, 두 번째부터 앞에 빈 줄을 넣는다. 한 경로가 실패하면 그 부분만 실패로 안내하고 나머지 답변은 보낸다.
-- 요청 접수의 답변 끝에는 초안에 저장되지 않았다는 안내를 코드가 붙인다. T-03을 연결하면 지운다.
+- 품목이 없는 초안에서 새로 요청하면 [요청 접수](../src/venfit_agent/intake.py)가 T-03으로 저장한다. 모델은 품목만 뽑고, 원문 대조와 저장은 코드가 한다. 원문에서 확인하지 못한 값과 "약", "쯤"이 바로 붙은 값은 비우고 `missingFields`에 넣는다. 저장 결과를 알리는 글 뒤에 `draft.updated`를 보내고, 물을 항목이 있는 행마다 `clarification`을 보낸다. 품목행 ID는 T-38로 읽는다.
+- T-03은 한 번만 부른다. 5xx나 연결 오류면 저장했을 수도 있으므로 저장됐는지 확인하지 못했다고 안내한다.
+- 이미 품목이 있는 초안은 아직 고치지 않는다. 이때는 답변 끝에 이번 말을 저장하지 않았다는 안내를 코드가 붙인다.
 - 되묻는 답변 바로 뒤에 `target.choice`나 `scope.consent.required`를 보낸다. 형식은 refactory-lgcns6th/venfit-backend#296에서 정했고, 후보는 T-05에서 받은 행을 그대로 보낸다. `scope.consent.required`는 한 턴에 한 번만 보낸다.
 - 상태 질문은 [T-05](../src/venfit_agent/tools/lookup.py)로 조회한다. 경로와 `X-Pr-Id`는 연결된 초안 ID, `X-Stage`는 `CHAT`이다. `TOOL_API_URL`이나 `TOOL_API_TOKEN_FILE`을 쓸 수 없으면 채팅을 받지 않고 503을 반환한다.
 - 지난 대화는 T-23으로 찾아 답변 글에 목록으로 보여 준다. 대화를 여는 버튼에 쓸 이벤트는 명세에 없어 보내지 않는다.

@@ -4,7 +4,7 @@ import json
 import logging
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
-from functools import lru_cache
+from functools import lru_cache, partial
 from typing import Annotated, Literal, Self
 
 from fastapi import Depends, FastAPI
@@ -17,6 +17,7 @@ from .consent import splitter
 from .harness import ExecutionHarness, RunContext, RunResult
 from .harness.model import local_anthropic_model
 from .harness.permissions import PermissionDeniedError, role_permissions
+from .intake import ASK_EVENT, DRAFT_EVENT, Intake, extractor
 from .intent import classifier, classify
 from .log import current_trace
 from .orchestration import AgentGraph
@@ -78,13 +79,17 @@ class RequesterExecution:
     graph: AgentGraph
     classifier: ExecutionHarness
     splitter: ExecutionHarness
+    intake: Intake | None = None
 
 
 @lru_cache
-def _requester(client: ToolClient) -> tuple[AgentGraph, ExecutionHarness, ExecutionHarness]:
+def _requester(
+    client: ToolClient,
+) -> tuple[AgentGraph, ExecutionHarness, ExecutionHarness, Intake]:
     model = local_anthropic_model()
     harness = ExecutionHarness(model, requester_tools(client), lookup_permissions=role_permissions)
-    return AgentGraph(harness), classifier(model), splitter(model)
+    intake = Intake(extractor(model, role_permissions), client)
+    return AgentGraph(harness), classifier(model), splitter(model), intake
 
 
 def resolve_chat(
@@ -99,7 +104,7 @@ def resolve_chat(
         logger.error("도구 API 설정 확인 실패: %s", type(exc).__name__)
         raise ApiError(503, "POLICY_UNAVAILABLE", "도구 API 설정을 확인할 수 없습니다.") from None
     try:
-        graph, intents, split = _requester(client)
+        graph, intents, split, intake = _requester(client)
     except ValueError as exc:
         logger.error("모델 설정 확인 실패: %s", type(exc).__name__)
         raise ApiError(503, "POLICY_UNAVAILABLE", "모델 설정을 확인할 수 없습니다.") from None
@@ -113,7 +118,7 @@ def resolve_chat(
         turn_id=turn.turn_id,
         purchase_request_id=turn.purchase_request_id,
     )
-    return RequesterExecution(scope, graph, intents, split)
+    return RequesterExecution(scope, graph, intents, split, intake)
 
 
 def _event(name: str, **data: object) -> str:
@@ -148,14 +153,23 @@ async def _requester_events(
         if intent in intents:
             allowed = bool(graph.harness.policy.candidates(scope, tools) & granted)
             yield _event("intent", intentKind=intent, toolInvocationAllowed=allowed)
+    save_new = None
+    if execution.intake and turn.draft_version_no:
+        save_new = partial(execution.intake.save_new, scope, turn.draft_version_no)
     gap = ""
     async for result in run_turn(
-        graph, scope, turn.text, intents, has_draft=has_draft, splitter=execution.splitter
+        graph,
+        scope,
+        turn.text,
+        intents,
+        has_draft=has_draft,
+        splitter=execution.splitter,
+        save_new=save_new,
     ):
         yield _event("message.delta", text=gap + _answer(result))
         gap = "\n\n"
         for artifact in result.artifacts:
-            if artifact.tool_id in {CHOICE_EVENT, CONSENT_EVENT}:
+            if artifact.tool_id in {CHOICE_EVENT, CONSENT_EVENT, DRAFT_EVENT, ASK_EVENT}:
                 yield _event(artifact.tool_id, **artifact.data)
 
 
