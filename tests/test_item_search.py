@@ -36,6 +36,7 @@ def vendor(number, *listings, status="계속사업자"):
         "vendorId": number,
         "businessRegNo": f"사업자번호-{number}",
         "bizStatus": status,
+        "bizStatusAsOf": "2026-12-30T00:00:00Z",
         "matchedItems": [
             {"itemId": number * 100 + n, "rawName": text} for n, text in enumerate(listings)
         ],
@@ -123,7 +124,8 @@ def test_only_the_same_item_is_kept_for_each_vendor(tmp_path):
 
 
 def test_ids_are_numbers_even_when_they_arrive_as_text(tmp_path):
-    listed = {"vendorId": "1", "matchedItems": [{"itemId": "100", "rawName": "볼 밸브"}]}
+    item = {"itemId": "100", "rawName": "볼 밸브"}
+    listed = vendor(1) | {"vendorId": "1", "matchedItems": [item]}
     assert Search(tmp_path, [listed], {"볼 밸브": "SAME"}).run()[1] == {1: [100]}
 
 
