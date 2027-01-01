@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 
 import pytest
 from botocore.exceptions import ConnectionClosedError, ConnectTimeoutError, NoCredentialsError
@@ -65,12 +66,13 @@ def failing(*errors):
     return FixedChatModel(reply=reply)
 
 
-def test_busy_model_is_asked_again_and_every_attempt_is_recorded(waits):
+def test_busy_model_is_asked_again_and_every_attempt_is_recorded(waits, monkeypatch):
+    spread = []
+    monkeypatch.setattr(middleware, "uniform", lambda *ends: spread.append(ends) or 1.25)
     result = run(ExecutionHarness(failing(Busy("비공개"), Busy("비공개"))))
     assert (result.status, result.answer) == ("DONE", "답변")
     assert statuses(result) == ["ERROR", "ERROR", "OK"]
-    first, second = waits
-    assert 1 <= first <= 1.5 and 4 <= second <= 6
+    assert waits == [1.25, 5] and spread == [(1, 1.5)] * 2
 
 
 def test_model_that_stays_busy_fails_after_three_attempts():
@@ -88,6 +90,7 @@ def test_other_errors_are_not_tried_again(waits, error):
 @pytest.mark.parametrize(
     ("reply", "attempts"),
     [
+        (408, 3),
         (429, 3),
         (500, 3),
         (503, 3),
@@ -95,6 +98,7 @@ def test_other_errors_are_not_tried_again(waits, error):
         (ConnectTimeoutError(endpoint_url="x"), 3),
         (400, 1),
         (403, 1),
+        (424, 1),
         (NoCredentialsError(), 1),
     ],
 )
@@ -157,21 +161,26 @@ def test_no_attempt_starts_without_time_left(waits):
     assert len(waits) == 1
 
 
-def test_slow_retry_ends_at_the_limit_of_the_first_call(monkeypatch):
+def test_slow_attempts_together_stay_within_one_limit(monkeypatch):
     monkeypatch.setattr(middleware, "RETRY_DELAYS", (0, 0))
-    attempts = []
+    times = []
 
     class Slow(FixedChatModel):
         async def _agenerate(self, *args, **kwargs):
-            attempts.append(1)
-            if len(attempts) == 1:
-                raise Busy
-            await asyncio.Event().wait()
+            times.append(time.monotonic())
+            try:
+                # The first attempt is cut off after 0.6 of 1 second. The second never answers.
+                await asyncio.wait_for(asyncio.Event().wait(), 0.6 if len(times) == 1 else None)
+            except TimeoutError:
+                raise Busy from None
+            finally:
+                times.append(time.monotonic())
 
-    model = Slow(reply=lambda _: None, metadata={"time_limit": 0.3})
+    model = Slow(reply=lambda _: None, metadata={"time_limit": 1})
     answer = ExecutionHarness(model).run(SCOPE, "합성 질문")
     result = asyncio.run(asyncio.wait_for(answer, 5))
     assert (result.reason, statuses(result)) == ("MODEL_ERROR", ["ERROR"] * 2)
+    assert times[-1] - times[0] < 1.4
 
 
 @pytest.mark.parametrize("provider", ["anthropic", "bedrock"])
