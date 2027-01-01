@@ -17,7 +17,7 @@ from .consent import splitter
 from .harness import ExecutionHarness, RunContext, RunResult
 from .harness.model import local_anthropic_model
 from .harness.permissions import PermissionDeniedError, role_permissions
-from .intake import ASK_EVENT, DRAFT_EVENT, Intake, extractor
+from .intake import ASK_EVENT, DRAFT_EVENT, Intake, change_extractor, extractor
 from .intent import classifier, classify
 from .log import current_trace
 from .orchestration import AgentGraph
@@ -88,7 +88,9 @@ def _requester(
 ) -> tuple[AgentGraph, ExecutionHarness, ExecutionHarness, Intake]:
     model = local_anthropic_model()
     harness = ExecutionHarness(model, requester_tools(client), lookup_permissions=role_permissions)
-    intake = Intake(extractor(model, role_permissions), client)
+    intake = Intake(
+        extractor(model, role_permissions), change_extractor(model, role_permissions), client
+    )
     return AgentGraph(harness), classifier(model), splitter(model), intake
 
 
@@ -153,9 +155,10 @@ async def _requester_events(
         if intent in intents:
             allowed = bool(graph.harness.policy.candidates(scope, tools) & granted)
             yield _event("intent", intentKind=intent, toolInvocationAllowed=allowed)
-    save_new = None
+    save_draft = None
     if execution.intake and turn.draft_version_no:
-        save_new = partial(execution.intake.save_new, scope, turn.draft_version_no)
+        save = execution.intake.update if has_draft else execution.intake.save_new
+        save_draft = partial(save, scope, turn.draft_version_no)
     gap = ""
     async for result in run_turn(
         graph,
@@ -164,7 +167,7 @@ async def _requester_events(
         intents,
         has_draft=has_draft,
         splitter=execution.splitter,
-        save_new=save_new,
+        save_draft=save_draft,
     ):
         yield _event("message.delta", text=gap + _answer(result))
         gap = "\n\n"

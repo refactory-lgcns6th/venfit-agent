@@ -15,11 +15,10 @@ from venfit_agent.clients.backend import ToolClient
 from venfit_agent.consent import splitter
 from venfit_agent.harness import ExecutionHarness, RunContext
 from venfit_agent.harness.permissions import role_permissions
-from venfit_agent.intake import Intake, extractor
+from venfit_agent.intake import Intake, change_extractor, extractor
 from venfit_agent.intent import classifier
 from venfit_agent.main import app
 from venfit_agent.orchestration import AgentGraph
-from venfit_agent.requester import NOT_SAVED
 from venfit_agent.tools.rfq_mail import KST
 
 from .fakes.chat import FixedChatModel
@@ -64,9 +63,9 @@ GLOVES = item("장갑", "장갑도 필요해", missingSpecs=["크기"])
 class Backend:
     """한 초안만 가진 백엔드. 저장 요청이 명세와 다르면 거절한다."""
 
-    def __init__(self, version=1, save_error=None, read_status=200):
+    def __init__(self, version=1, save_error=None, read_status=200, lines=(), deleted=()):
         self.version, self.save_error, self.read_status = version, save_error, read_status
-        self.saves, self.lines = [], []
+        self.saves, self.lines, self.deleted = [], [dict(line) for line in lines], deleted
 
     def __call__(self, request):
         assert request.url.path == "/tools/v1/purchase-requests/draft-1/draft"
@@ -76,23 +75,41 @@ class Backend:
             "draft-1",
             "CHAT",
         )
-        # 새 품목행만 저장할 때는 품목행 헤더를 보내지 않는다.
-        assert "X-Pr-Line-Id" not in sent
         if request.method == "GET":
-            if self.read_status != 200:
-                return httpx.Response(self.read_status, json={})
-            return httpx.Response(200, json={"data": {"lines": self.lines}})
+            assert "X-Pr-Line-Id" not in sent
+            # 읽기 실패를 저장 뒤에만 시험할 때는 함수로 받는다.
+            status = self.read_status(self) if callable(self.read_status) else self.read_status
+            if status != 200:
+                return httpx.Response(status, json={})
+            data = {"versionNo": self.version, "lines": self.lines}
+            return httpx.Response(200, json={"data": data})
         body = json.loads(request.content)
         self.saves.append(body)
         if isinstance(self.save_error, Exception):
             raise self.save_error
         if self.save_error:
-            status, code = self.save_error
-            return httpx.Response(status, json={"error": {"code": code}})
+            status, code, *details = self.save_error
+            return httpx.Response(status, json={"error": {"code": code, "details": details}})
         if sent["If-Match"] != str(self.version) or body["versionNo"] != self.version:
             return httpx.Response(409, json={"error": {"code": "VERSION_MISMATCH"}})
+        stored = {line["lineNo"]: line for line in self.lines}
+        targets = []
+        for line in body["lines"]:
+            if line["lineNo"] in self.deleted:
+                error = {"code": "VALIDATION_FAILED", "details": [{"field": "lineNo"}]}
+                return httpx.Response(422, json={"error": error})
+            if line["lineNo"] in stored:
+                assert line["purchaseRequestLineId"] == f"line-{line['lineNo']}"
+                targets.append(line["purchaseRequestLineId"])
+            else:
+                assert "purchaseRequestLineId" not in line
+        # 기존 품목행을 고칠 때만 그중 하나를 헤더에 적는다.
+        assert sent.get("X-Pr-Line-Id") in (targets or [None])
         self.version += 1
         for line in body["lines"]:
+            if line["lineNo"] in stored:
+                self.edit(stored[line["lineNo"]], line)
+                continue
             asked = {name for name in line["missingFields"] if name != "specs"}
             assert asked == {
                 name
@@ -101,9 +118,35 @@ class Backend:
             }
             missing = [*line["missingFields"], "erpItemCode"]
             key = f"line-{line['lineNo']}"
-            self.lines.append({"purchaseRequestLineId": key, "missingFields": missing})
+            line = line | {
+                "purchaseRequestLineId": key,
+                "missingFields": missing,
+                "needsReconfirm": [],
+            }
+            self.lines.append(line)
         data = {"purchaseRequestId": "draft-1", "versionNo": self.version}
         return httpx.Response(200, json={"data": data})
+
+    @staticmethod
+    def edit(line, sent):
+        """null은 저장된 값을 지키고, 규격은 이름별로 합치고, 품목이 바뀌면 이전 값을 재확인한다."""
+        fields = ("itemName", "requestedQty", "requestedUom", "requestedDeliveryDate")
+        new = {name: sent[name] for name in fields if sent[name] is not None}
+        if "itemName" in new:
+            left = [name for name in ("requestedQty", "requestedUom") if name not in new]
+            line["needsReconfirm"] = (["specs"] if line["specs"] else []) + left
+        specs = {s["specName"]: s for s in (line["specs"] or {}).get("specList", [])}
+        known = set(specs)
+        specs |= {s["specName"]: s for s in (sent["specs"] or {}).get("specList", [])}
+        missing = [name for name in line["missingFields"] if name not in new and name != "specs"]
+        if "specs" in sent["missingFields"] or (
+            "specs" in line["missingFields"] and set(specs) == known
+        ):
+            missing.insert(0, "specs")
+        # 두 목록은 겹치지 않고, 재확인 중인 항목은 누락에서 빠진다.
+        missing = [name for name in missing if name not in line["needsReconfirm"]]
+        line |= new | {"missingFields": missing}
+        line["specs"] = {"category": [], "specList": list(specs.values())} if specs else None
 
 
 @pytest.fixture
@@ -117,7 +160,8 @@ def intake(tmp_path):
 
         transport = httpx.MockTransport(backend)
         client = ToolClient("http://backend/tools/v1", token, transport)
-        return Intake(extractor(FixedChatModel(reply=reply), lookup), client)
+        model = FixedChatModel(reply=reply)
+        return Intake(extractor(model, lookup), change_extractor(model, lookup), client)
 
     return build
 
@@ -211,19 +255,13 @@ def test_new_request_is_saved_and_only_missing_values_are_asked(ask):
         f"1. 볼트 1000개, 나사 규격 M8, 길이 20mm, 희망 입고일 {DAY}\n"
         "2. 장갑\n"
         "   확인 필요: 규격(크기), 수량, 단위, 희망 입고일\n"
-        "확인이 필요한 내용은 초안에서 채워 주세요."
+        "확인이 필요한 내용은 이어서 말씀해 주세요."
     )
     assert events[3][1] == {"purchaseRequestId": "draft-1", "versionNo": 2}
     assert events[4][1] == {
         "purchaseRequestLineId": "line-2",
         "fields": ["specs", "requestedQty", "requestedUom", "requestedDeliveryDate"],
     }
-
-
-def test_existing_draft_is_not_touched_yet(ask):
-    backend = Backend(version=2)
-    events = ask(backend, version=2)
-    assert backend.saves == [] and NOT_SAVED in events[2][1]["text"]
 
 
 def test_nothing_is_saved_before_the_requester_agrees_to_leave_services_out(ask):

@@ -52,11 +52,13 @@ class RunContext(
 class ToolError(Exception):
     """Backend failure. Callers branch on code because one HTTP status covers several cases."""
 
-    def __init__(self, status, code=None, trace_id=None):
+    def __init__(self, status, code=None, trace_id=None, details=None):
         super().__init__(f"{status} {code}")
         self.status = status
         self.code = code
         self.trace_id = trace_id
+        # 거절된 항목 이름. 업무 내용이 섞일 수 있어 로그에는 남기지 않는다.
+        self.details = details
 
 
 @dataclass(frozen=True)
