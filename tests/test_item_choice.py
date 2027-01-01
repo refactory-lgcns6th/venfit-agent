@@ -11,6 +11,7 @@ from venfit_agent.clients.backend import ToolClient
 from venfit_agent.harness.permissions import role_permissions
 from venfit_agent.intake import (
     BUTTON,
+    DRAFT_EVENT,
     ITEM_EVENT,
     NOT_SEARCHED,
     Intake,
@@ -21,7 +22,7 @@ from venfit_agent.intake import (
 
 from .fakes.chat import FixedChatModel
 from .test_draft_changes import BOLT, GLOVES, LENGTH, change, draft, line, qty
-from .test_intake import SCOPE, Backend, item, spec
+from .test_intake import DAY, SCOPE, Backend, item, spec
 
 
 def erp(code, name="육각 볼트", spec="M8 x 20"):
@@ -39,7 +40,12 @@ def run(tmp_path):
 
     def send(backend, lines=(), find=(), text="볼트 20개로", button=False, new=False):
         told = {"lines": lines} | ({} if new else {"needsButton": button, "findItems": find})
-        model = FixedChatModel(reply=lambda _: AIMessage(json.dumps(told, ensure_ascii=False)))
+
+        def reply(messages):
+            send.asked = messages[-1].content
+            return AIMessage(json.dumps(told, ensure_ascii=False))
+
+        model = FixedChatModel(reply=reply)
         client = ToolClient("http://backend/tools/v1", token, httpx.MockTransport(backend))
         built = Intake(
             extractor(model, role_permissions), change_extractor(model, role_permissions), client
@@ -132,6 +138,13 @@ def test_a_failed_first_search_stops_the_next_one(run):
     assert choice["result"] == "LOOKUP_FAILED" and len(backend.searches) == 1
 
 
+def test_a_failed_second_search_is_not_reported_as_no_item(run):
+    replies = {"name": answer("NONE"), "code": refuse(503)}
+    backend = draft(line(1, "BT-20", requestedQty="1"), erp=lambda q: replies[min(q)](q))
+    _, [choice] = run(backend, TO_20)
+    assert choice["result"] == "LOOKUP_FAILED" and len(backend.searches) == 2
+
+
 def test_a_picked_item_is_shown_again_when_only_the_quantity_changes(run):
     backend = draft(PICKED, erp=[SHORT, LONG])
     result, [choice] = run(backend, TO_20)
@@ -144,11 +157,25 @@ def test_a_picked_item_is_shown_again_when_only_the_quantity_changes(run):
     assert codes(choice) == ["BT-20"]
 
 
-def test_an_item_is_not_searched_while_something_is_left_to_ask(run):
+def test_an_item_is_not_searched_while_its_spec_is_left_to_ask(run):
     said = [change([2], "장갑 20개로", **qty("20"))]
     backend = draft(erp=[SHORT])
     _, choices = run(backend, said, text="장갑 20개로")
     assert backend.searches == [] and choices == []
+
+
+def test_an_item_is_searched_before_its_quantity_and_date_are_told(run):
+    """INT-01: 규격이 부족한 행만 품목 조회를 기다린다."""
+    new = [item("볼트", "볼트 20mm", specs=[spec("길이", "20", "mm")])]
+    backend = Backend(erp=[SHORT, LONG])
+    result, [choice] = run(backend, new, text="볼트 20mm", new=True)
+    assert codes(choice) == ["BT-20"] and "확인 필요: 수량, 단위, 희망 입고일" in result.answer
+    # 고른 품목은 날짜를 채워도 다시 찾지 않는다.
+    picked = PICKED | {"requestedDeliveryDate": None, "missingFields": ["requestedDeliveryDate"]}
+    backend = draft(picked, erp=[LONG])
+    dated = [change([1], f"볼트는 {DAY}", dateQuote=DAY, requestedDeliveryDate=DAY)]
+    _, choices = run(backend, dated, text=f"볼트는 {DAY}까지")
+    assert choices == [] and backend.searches == [] and len(backend.saves) == 1
 
 
 def test_an_unregistered_item_is_searched_only_when_asked(run):
@@ -162,10 +189,18 @@ def test_an_unregistered_item_is_searched_only_when_asked(run):
 def test_asking_again_shows_every_item_without_saving(run):
     backend = draft(PICKED, GLOVES, erp=[LONG, SHORT, erp("GLV", "니트릴 장갑", None)])
     result, choices = run(backend, find=[1, 2, 9], text="품목 다시 찾아 줘")
+    # 모델이 "BT-30 다시 찾아 줘"의 품목을 알 수 있어야 한다.
+    assert '"품목코드": "BT-30"' in run.asked
     # 고른 품목도, 물어볼 것이 남은 품목도 요청하면 찾는다. 초안에 없는 번호는 무시한다.
     assert [codes(choice) for choice in choices] == [["BT-20", "BT-30"], ["GLV"]]
     assert "뺐습니다" not in result.answer and "고른 뒤에" not in result.answer
     assert (result.status, result.reason) == ("DONE", "ITEM_SEARCHED") and backend.saves == []
+    # 화면을 새로 고친 뒤에도 어느 초안의 후보인지 알 수 있어야 한다.
+    first = result.artifacts[0]
+    assert (first.tool_id, first.data) == (
+        DRAFT_EVENT,
+        {"purchaseRequestId": "draft-1", "versionNo": backend.version},
+    )
     result, [choice] = run(backend, find=[2], text="장갑 다시 찾고 등록해 줘", button=True)
     assert result.answer.startswith(BUTTON) and codes(choice) == ["GLV"]
 
@@ -245,6 +280,14 @@ def test_searches_do_not_hit_the_erp_all_at_once(run):
         (spec("재질") | {"categorical": "SUS304"}, "50A, SUS304L", False),
         (spec("호칭") | {"categorical": "50", "unit": "A"}, "50A, SUS304", True),
         (spec("크기") | {"categorical": "M"}, "L, 100매", False),
+        # ERP는 천 단위에 쉼표를 적기도 한다.
+        (spec("길이", 1500, "m"), "폭 450mm x 1,500m", True),
+        (spec("길이", 1500, "m"), "450x1,500m", True),
+        (spec("길이", 500, "m"), "폭 450mm x 1,500m", False),
+        (spec("길이") | {"categorical": "1,500시리즈"}, "1,500시리즈", True),
+        (spec("매수", 100, "매"), "M8,100매", True),
+        (spec("호칭", 30, "DN"), "DN30, SUS304", True),
+        (spec("호칭", 30, "DN"), "DN300", False),
         # 품목코드를 규격처럼 말해도 찾는다.
         (spec("품목코드") | {"categorical": "BT-20"}, "M8", True),
         # 범위는 글자로 비교할 수 없어 거르지 않는다.

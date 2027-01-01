@@ -28,6 +28,8 @@ ASK_EVENT = "clarification"
 ITEM_EVENT = "item.choice"
 # 한 품목에 보여 줄 ERP 후보 수
 SHOWN_ITEMS = 20
+# 규격 값이 시작하는 자리. 앞 값의 일부가 아니어야 한다.
+START = r"(?:(?<=[0-9][x×*])|(?<![0-9a-z.]))"
 # 어댑터는 조회할 때마다 ERP 품목 전체를 받으므로 한꺼번에 몰리지 않게 한다.
 SEARCHES_AT_ONCE = 5
 # "0402"처럼 0으로 시작하는 값은 수가 아니라 이름이다.
@@ -299,12 +301,14 @@ class Intake:
             asked = [x for x in draft.lines if x.lineNo in told.findItems and x.itemName]
             if asked:
                 found, choices = await self._find(state, asked, again=told.findItems)
+                # item.choice에는 초안 ID가 없어 화면이 앞선 draft.updated로 초안을 안다.
+                shown = {"purchaseRequestId": scope.purchase_request_id, "versionNo": version}
                 return replace(
                     result,
                     answer="\n".join(button + found),
                     reason="ITEM_SEARCHED",
                     calls=tuple(state.calls),
-                    artifacts=tuple(choices),
+                    artifacts=(ToolArtifact(DRAFT_EVENT, shown), *choices),
                 )
             if button:
                 return replace(result, answer=BUTTON, reason="BUTTON_REQUIRED")
@@ -491,9 +495,10 @@ def _questions(lines: list[_DraftLine]) -> list[ToolArtifact]:
 
 
 def _is_ready(line: _DraftLine) -> bool:
-    """품목코드만 남은 행. 규격이 바뀌면 고른 품목코드가 지워지므로 물을 것을 다 물은 뒤에 찾는다."""
+    """품목을 골라야 하고 품목명과 규격은 다 물은 행. 규격이 바뀌면 고른 품목코드가 지워진다."""
     left = {*line.missingFields, *line.needsReconfirm}
-    return left == {"erpItemCode"} and line.lineStatus != "ITEM_UNREGISTERED"
+    waits = left & {"itemName", "specs"} or line.lineStatus == "ITEM_UNREGISTERED"
+    return "erpItemCode" in left and not waits
 
 
 def _result(count: int) -> str:
@@ -533,7 +538,9 @@ def _is_written(spec: dict, item: dict) -> bool:
         return True
     text = value if isinstance(value, str) else _number(str(value))
     # "SUS304"와 "SUS 304"는 같고, "20"은 "M8x20"에 있지만 "120"이나 "20A"에는 없다.
-    parts = r"\s*".join(map(re.escape, re.findall(r"[0-9]+|[^0-9\s]+", text.casefold())))
+    parts = r"\s*".join(
+        map(re.escape, re.findall(r"[0-9]+|[^0-9\s]+", _no_commas(text.casefold())))
+    )
     unit = re.escape((spec.get("unit") or "").casefold())
     written = f"{item['standardName']} {item['spec'] or ''}"
     if isinstance(value, str):
@@ -541,10 +548,18 @@ def _is_written(spec: dict, item: dict) -> bool:
         written += f" {item['itemCode']}"
     return bool(
         re.search(
-            rf"(?:(?<=[0-9][x×*])|(?<![0-9a-z.])){parts}"
+            # "DN30"처럼 단위를 앞에 적기도 한다.
+            rf"{START}(?:{unit}\s*)?{parts}"
             rf"(?:\s*{unit})?(?:(?![0-9a-z]|\.[0-9])|(?=[x×*][0-9]))",
-            written.casefold(),
+            _no_commas(written.casefold()),
         )
+    )
+
+
+def _no_commas(text: str) -> str:
+    """ "1,500"을 "1500"으로 적는다. "M8,100매"의 쉼표는 나열이므로 둔다."""
+    return re.sub(
+        rf"{START}[0-9]{{1,3}}(?:,[0-9]{{3}})+(?![0-9])", lambda m: m[0].replace(",", ""), text
     )
 
 

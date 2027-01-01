@@ -170,7 +170,8 @@ def test_an_answer_fills_the_missing_values_and_asks_for_the_rest(update):
     assert backend.lines[1]["specs"]["specList"] == [{"specName": "크기", "categorical": "L"}]
     assert "2. 장갑 20켤레, 크기 L\n   확인 필요: 희망 입고일" in result.answer
     assert [a.data for a in result.artifacts][1:] == [
-        {"purchaseRequestLineId": "line-2", "fields": ["requestedDeliveryDate"]}
+        {"purchaseRequestLineId": "line-2", "fields": ["requestedDeliveryDate"]},
+        {"purchaseRequestLineId": "line-2", "result": "NONE", "items": []},
     ]
 
 
