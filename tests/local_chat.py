@@ -36,13 +36,15 @@ from venfit_agent.orchestration import AgentGraph
 from venfit_agent.requester import ROUTES, SHARES, run_turn
 from venfit_agent.roles import AGENTS
 from venfit_agent.service import ApiError, Bearer, install_errors
-from venfit_agent.tools.rfq_mail import draft_mails, writer
+from venfit_agent.tools import negotiation_mail
+from venfit_agent.tools.rfq_mail import draft_mails, no_draft, writer
 
 from .fakes.backend import FakeBackend, FakePermissions, FakeReservations
 from .fakes.chat import FixedChatModel
 from .fakes.http_tools import LOOKUPS, HttpTools, summary
 from .fakes.lab import install_lab, same_origin
 from .fakes.lab_turn import CATALOG, asks_definition, requester_lookup, requests_write
+from .fakes.lab_workflow import unwritten
 from .fakes.metered import metered
 from .fakes.phoenix import local_phoenix, span_name
 
@@ -528,27 +530,49 @@ def mock_mail(messages):
     return AIMessage(content=json.dumps(mail, ensure_ascii=False))
 
 
-class SavedMails(dict):
-    """Stands in for T-14 and keeps the text for the lab's own cards."""
+def mock_negotiation(messages):
+    asked = json.loads(messages[-1].text)
+    mail = {
+        "subject": f"{asked['품목명']} 거래 조건 협의 요청드립니다",
+        "greeting": f"{asked['업체 이름']} 담당자님, 안녕하세요. 견적을 보내 주셔서 감사합니다. "
+        "아래 조건의 협의를 요청드립니다.",
+        "closing": "검토 부탁드립니다. 감사합니다.",
+    }
+    return AIMessage(content=json.dumps(mail, ensure_ascii=False))
 
-    async def request(self, scope, method, path, *, payload):
+
+class SavedMails(dict):
+    """Stands in for T-14 and keeps the text for the lab's own cards. reads answers each GET."""
+
+    def __init__(self, reads=()):
+        self.reads = dict(reads)
+
+    async def request(self, scope, method, path, *, payload=None):
+        if method == "GET":
+            return {"data": self.reads[path]}
         self[payload["rfqVendorId"]] = {k: payload[k] for k in ("subject", "body")}
         return {"data": {"draftId": payload["rfqVendorId"]}}
 
 
-async def draft_rfq(session, vendors, mode):
-    """The mail, or the reason there is none, per vendor code."""
-    model = paid_model()[1] if mode == "anthropic" else FixedChatModel(reply=mock_mail)
-    scope = RunContext(
+def mail_model(mode, reply):
+    return paid_model()[1] if mode == "anthropic" else FixedChatModel(reply=reply)
+
+
+def mail_scope(agent_id, stage):
+    return RunContext(
         tenant_id="demo",
         actor_id="local-buyer",
-        agent_id="quotation",
-        stage="RFQ",
+        agent_id=agent_id,
+        stage=stage,
         task_run_id=uuid4().hex,
         trace_id=uuid4().hex,
         purchase_request_id="pr-demo",
         purchase_request_line_id="line-10",
     )
+
+
+def sample_rfqs(session, vendors):
+    """T-35 per vendor code."""
     p = session["purchase"]
     snapshot = {
         "itemName": p["item"],
@@ -558,7 +582,7 @@ async def draft_rfq(session, vendors, mode):
         "uom": "EA",
         "requestedDeliveryDate": p["due"],
     }
-    rfqs = {
+    return {
         code: {
             "snapshot": snapshot,
             "vendors": [
@@ -567,10 +591,63 @@ async def draft_rfq(session, vendors, mode):
         }
         for code, name in vendors.items()
     }
+
+
+async def draft_rfq(session, vendors, mode):
+    """The mail, or the reason there is none, per vendor code."""
+    harness = writer(mail_model(mode, mock_mail))
     saved = SavedMails()
-    drafts = await draft_mails(writer(model), saved, scope, rfqs)
+    rfqs = sample_rfqs(session, vendors)
+    drafts = await draft_mails(harness, saved, mail_scope("quotation", "RFQ"), rfqs)
     return {d.rfq_vendor_id: saved[d.rfq_vendor_id] if d.draft_id else d.reason for d in drafts}
 
 
-# The lambda looks draft_rfq up per call, so tests can replace it.
-install_lab(app, run_session, lambda: local_tools() is not None, lambda *a: draft_rfq(*a))
+async def draft_negotiation(session, vendors, mode):
+    """Like draft_rfq, for the one vendor whose card holds the synthetic target."""
+    harness = negotiation_mail.writer(mail_model(mode, mock_negotiation))
+    (card,) = unwritten(session)
+    code, target = card["code"], card["target"]
+    version = {
+        "draftVersionId": "target",
+        "approvedAt": "2027-01-01T01:00:00Z",
+        "targetAmount": target["amount"],
+        "targetDeliveryDate": target["due"],
+    }
+    # The lab never reads an amount from a reply, so the current quote is otherwise unknown.
+    current = target["amount"] if target["amountMet"] else None
+    row = {"rfqVendorId": code, "finalAmount": current, "inclusion": "INCLUDED"}
+    saved = SavedMails(
+        {
+            "/mail-drafts/draft": {
+                "kind": "NEGOTIATION_MAIL",
+                "rfqVendorId": code,
+                "basisDraftVersionId": "target",
+            },
+            f"/rfq-vendors/{code}/negotiation-targets": {"versions": [version]},
+            f"/rfq-vendors/{code}/rfq": sample_rfqs(session, vendors)[code],
+            "/purchase-request-lines/line-10/comparisons": {
+                "quoteComparisonId": "comparison",
+                "basisQty": session["purchase"]["qty"],
+                "rows": [row],
+            },
+        }
+    )
+    try:
+        await negotiation_mail.draft_negotiation(
+            harness,
+            saved,
+            mail_scope("negotiation", "COMPARE"),
+            draft_id="draft",
+            target_id="target",
+        )
+    except Exception as exc:
+        return {code: no_draft(code, exc).reason}
+    return {code: saved[code]}
+
+
+async def draft_mail(session, vendors, mode):
+    negotiation = unwritten(session)[0]["kind"] == "negotiation"
+    return await (draft_negotiation if negotiation else draft_rfq)(session, vendors, mode)
+
+
+install_lab(app, run_session, lambda: local_tools() is not None, draft_mail)

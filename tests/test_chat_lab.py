@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from functools import partial
 
 import httpx
 import pytest
@@ -604,6 +605,56 @@ def test_confirmed_paid_draft_sends_only_the_item_and_the_vendor(api, monkeypatc
     assert sorted(seen, key=str) == [
         {"품목명": "밸브", "업체 이름": name} for name in ("가온정밀", "나래기공")
     ]
+
+
+def negotiation_sample(api):
+    """A sample where vendor-1 has replied. Returns the card that offers the negotiation."""
+    url, card = rfq_sample(api)
+    assert select(api, url, card, "vendor-1").is_success
+    mail = last_mails(api, url)[0]["vendor-1"]
+    act = partial(post, api, url + "/act")
+    assert act(cardId=mail["id"], action="approve", payload={"version": 1}).is_success
+    target = api.get(url).json()["targets"][0]["id"]
+    assert post(api, url + "/reply", targetId=target, subject="회신", body="합성").is_success
+    ready = api.get(url).json()["messages"][-1]["cards"][0]
+    assert act(cardId=ready["id"], action="compare").is_success
+    return url, api.get(url).json()["messages"][-1]["cards"][-1]["id"]
+
+
+@pytest.mark.parametrize(("action", "asks_amount"), [("negotiate", True), ("delivery", False)])
+def test_negotiation_button_writes_the_synthetic_target(
+    api, monkeypatch, tmp_path, action, asks_amount
+):
+    url, card = negotiation_sample(api)
+    seen = []
+
+    def respond(messages):
+        seen.append(json.loads(messages[-1].text))
+        return local_chat.mock_negotiation(messages)
+
+    paid(monkeypatch, tmp_path, respond, calls=1)
+    click = partial(post, api, url + "/act", cardId=card, action=f"{action}-vendor-1")
+    assert click(mode="anthropic").status_code == 400
+    assert click(mode="anthropic", confirmed=True).is_success
+    mail = last_mails(api, url)[0]["vendor-1"]
+    assert mail["kind"] == "negotiation" and mail["status"] == "draft"
+    assert "- 희망 납기: 2027-01-25" in mail["body"]
+    assert ("- 희망 금액: 85,000원" in mail["body"]) is asks_amount
+    assert ("원" in mail["body"]) is asks_amount
+    assert seen == [{"품목명": "밸브", "업체 이름": "가온정밀"}]
+
+
+def test_failed_negotiation_mail_can_be_written_again(api, monkeypatch):
+    url, card = negotiation_sample(api)
+    click = partial(post, api, url + "/act", cardId=card, action="negotiate-vendor-1")
+    good = local_chat.mock_negotiation
+    monkeypatch.setattr(local_chat, "mock_negotiation", lambda _: AIMessage(content="{}"))
+    assert click().is_success
+    mails, text = last_mails(api, url)
+    assert not mails and "가온정밀" in text
+    monkeypatch.setattr(local_chat, "mock_negotiation", good)
+    assert click().is_success
+    assert list(last_mails(api, url)[0]) == ["vendor-1"]
 
 
 def test_access_revoked_on_restoration_and_late_answer_cannot_undo_reset(api, monkeypatch):
