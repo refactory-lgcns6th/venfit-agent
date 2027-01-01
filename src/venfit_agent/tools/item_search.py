@@ -5,7 +5,7 @@ import json
 from collections.abc import Awaitable, Callable, Coroutine, Iterable
 
 from langchain_core.language_models import BaseChatModel
-from pydantic import BaseModel
+from pydantic import AwareDatetime, BaseModel
 
 from ..clients.backend import ToolClient
 from ..harness import ExecutionHarness, RunContext
@@ -36,7 +36,12 @@ class Item(Input):
 
 
 class Candidate(Input):
+    """The number and the status are null when the vendor has several registration numbers."""
+
     vendor_id: int
+    business_reg_no: str | None
+    biz_status: str | None
+    biz_status_as_of: AwareDatetime | None
     matched_items: list[Item]
 
 
