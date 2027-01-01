@@ -44,13 +44,15 @@ UNIT_END = r"(?![A-Za-z²³]|[23](?![0-9])|/[^\s0-9가-힣])"
 # 단위 없이 끝난 수. 뒤에 단위가 더 있으면 그 단위를 빠뜨린 것이다.
 BARE = (
     r"(?=$|[\s,.)]|(?:으?로|짜리|이고|인|이|의|에|와|과|는|은)(?![가-힣]))"
-    r"(?!\s?(?:[A-Za-zμ°℃℉%㎜㎝㎏]+(?![0-9A-Za-z])|인치|밀리|센티|미터|킬로|도(?![가-힣])))"
+    r"(?!\s?(?:[A-Za-zμ°℃℉%㎜㎝㎏]+(?![0-9A-Za-z])|인치|[밀미]리|센[티치]|미터|킬로|도(?![가-힣])))"
 )
 # "초경", "경첩"처럼 품목명의 첫 글자일 수 있는 한 글자는 말이 끝나거나 조사가 올 때만 센다.
 VAGUE_DATE = (
     r"(?:쯤|정도|무렵|즈음|전후|내외|안팎|가량|초순|중순|하순|초반|중반|후반"
-    r"|(?:경|께|초)(?=$|[^가-힣]|에|엔|까지|으로|로|이|면|는|은|부터|쯤|요|인데))"
+    r"|(?:경|께|초)(?=$|[^가-힣]|에|엔|까지|으로|로|이|면|는|은|부터|쯤|요|인데|입니|임))"
 )
+# 날짜에 바로 붙은 말은 뒤에 무엇이 와도 어림말이다.
+STUCK_DATE = r"[달월년]\s?초|[일주](?:경|께)"
 SOON = r"빨리|빠르|빠른|급|~"
 FIELDS = {
     "specs": "규격",
@@ -307,7 +309,7 @@ def _is_clear(said: _Said, told: dict[str, str], unit: str) -> bool:
             return True
     return all(
         text
-        and not re.match(r"(?:약|한|대략|대충|얼추)\s", text)
+        and not re.match(r"(?:약|한)(?![가-힣])|대략|대충|얼추", text)
         and not re.search(AFTER["unsure"] + "$", text)
         and _agrees(said, re.escape(text), unit, bool(re.fullmatch(r"[-0-9.,/]+", text)), {key})
         for key, text in told.items()
@@ -318,6 +320,8 @@ def _agrees(said: _Said, value: str, unit: str, number: bool, kinds: set[str]) -
     """value가 나온 곳이 있고, 나온 곳마다 바로 붙은 말이 없거나 kinds에 드는지."""
     if number:
         value = rf"(?<![0-9])(?<![0-9][.,]){value}(?![.,]?[0-9]){TIMES}"
+    elif unit:  # "20x30mm"의 "20x30"처럼 단위가 바로 붙는다. 잘린 단위는 UNIT_END가 막는다.
+        value = rf"(?<![0-9A-Za-z]){value}"
     else:  # "SUS304L"의 "SUS304"는 잘린 값이고 "M8x20"의 "M8"은 아니다.
         value = rf"(?<![0-9A-Za-z]){value}(?:(?<![0-9A-Za-z])|(?![0-9A-Za-z])|(?=[xX×*][0-9]))"
     end = rf"\s?{re.escape(unit)}{UNIT_END}" if unit else BARE if number else ""
@@ -336,13 +340,19 @@ def _date(item: Item, said: _Said, today: date) -> str | None:
         wanted = date.fromisoformat(item.requestedDeliveryDate or "")
     except ValueError:
         return None
-    vague = rf"{VAGUE_DATE}|{SOON}|(?<![가-힣])약\s|대략|대충|얼추"
+    vague = rf"{VAGUE_DATE}|{STUCK_DATE}|{SOON}|(?<![가-힣])약\s|대략|대충|얼추"
     if not quote or re.search(vague, quote):
         return None
+    # "11월 15일"에서 "1월 15일"만, "다다음 주"에서 "다음 주"만 옮기면 다른 날짜가 된다.
+    cut = r"(?<![0-9])(?<![0-9][.,~])" if quote[0].isdigit() else "(?<!다)"
+    found = said.find(cut + re.escape(quote) + ("(?![0-9])" if quote[-1].isdigit() else ""))
+    if not found or any(re.search(ROUGH, before) for before, _ in found):
+        return None
     # "15일까지 초 10개"처럼 "까지"로 끝난 날짜 뒤의 말은 날짜에 붙은 말이 아니다.
-    after = r"(?!)" if quote.endswith("까지") else rf"\s?{VAGUE_DATE}"
-    found = said.find(re.escape(quote))
-    if not found or any(re.search(ROUGH, b) or re.match(after, a) for b, a in found):
+    if not quote.endswith("까지") and any(
+        re.match(rf"\s?{VAGUE_DATE}", after) or re.search(STUCK_DATE, quote[-1] + after[:2])
+        for _, after in found
+    ):
         return None
     return wanted.isoformat() if wanted >= today else None
 
