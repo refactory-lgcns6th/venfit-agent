@@ -562,7 +562,10 @@ def _edit(
     row, unclear = _row(line.lineNo, change, text, today)
     raw, kept = _raw(change), []
     said = _Said(text, [_plain(quote) for quote in change.quotes])
-    if moved := [_plain(spec.specName) for spec in change.specs if _is_moved(spec, said)]:
+    stored = {_plain(spec["specName"]) for spec in _specs(line.specs)}
+    # 초안에 없던 규격의 "길이 10mm 추가해 줘"는 빠진 값을 채우는 말이다.
+    names = [_plain(spec.specName) for spec in change.specs if _is_moved(spec, said)]
+    if moved := [name for name in names if name in stored]:
         left = [spec for spec in _specs(row["specs"]) if spec["specName"] not in moved]
         row["specs"] = {"specList": left} if left else None
         unclear = list(dict.fromkeys(unclear + moved))
@@ -592,7 +595,6 @@ def _edit(
         kept.append("수량")
     if change.dateQuote and not row["requestedDeliveryDate"]:
         kept.append("희망 입고일")
-    stored = {_plain(spec["specName"]) for spec in _specs(line.specs)}
     # 이미 담긴 규격을 누락으로 적으면 값을 다시 말해도 누락이 풀리지 않는다.
     lacking = [name for name in unclear if name not in stored]
     # 보낼 값이 없는 행은 저장하지 않으므로, 확인하지 못한 규격을 바꾸지 않은 항목으로 알린다.
@@ -641,7 +643,10 @@ def _is_relative(row: dict, said: _Said) -> bool:
 
 
 def _is_moved(spec: Spec, said: _Said) -> bool:
-    """ "길이 10mm 늘려 줘"처럼 지금 규격에서 늘리거나 줄이는 말인지. "30mm로 늘려 줘"는 바꿀 값이다."""
+    """ "길이 10mm 늘려 줘"처럼 지금 규격에서 늘리거나 줄이는 말인지. "30mm로 늘려 줘"는 바꿀 값이다.
+
+    shortcut: "10mm 연장"처럼 여기 없는 말은 모델의 판단을 따른다. 실제 모델 평가에서 자주 틀리면 늘린다.
+    """
     unit = _plain(spec.unit or "")
     told = [_plain(text) for text in (spec.value, spec.minValue, spec.maxValue) if text]
     return any(
@@ -654,14 +659,17 @@ def _is_moved(spec: Spec, said: _Said) -> bool:
 
 
 def _is_postponed(change: Change, said: _Said) -> bool:
-    """ "일주일 늦춰 줘"처럼 지금 희망 입고일에서 옮기는 말인지. "15일로 미뤄 줘"는 바꿀 날짜다."""
+    """ "일주일 늦춰 줘"처럼 지금 희망 입고일에서 옮기는 말인지. "15일로 미뤄 줘"는 바꿀 날짜다.
+
+    shortcut: 여기 없는 말은 모델의 판단을 따른다. 실제 모델 평가에서 자주 틀리면 늘린다.
+    """
     quote = _plain(change.dateQuote or "")
     for _, after in said.find(re.escape(quote)):
         words = "".join((quote + after).split())
         if moved := re.search(r"늦[추춰게]|미[루뤄]|연기|앞당|당[기겨]|빨리|일찍", words):
             before = words[: moved.start()]
             # "일주일 뒤로 미뤄 줘"는 오늘이 아니라 지금 희망 입고일부터 셀 수 있다.
-            if re.search("[뒤후]로", before) or not re.search("로|까지|,", before):
+            if re.search("[뒤후앞]으?로|추가로", before) or not re.search("로|까지|에|,", before):
                 return True
     return False
 

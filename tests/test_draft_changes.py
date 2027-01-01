@@ -429,6 +429,19 @@ def test_a_spec_moved_from_the_current_value_is_not_saved(update, text, value, s
     assert ("1번 길이." in result.answer) is not saved
 
 
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        ("장갑 사이즈 L 추가해 줘", spec("사이즈", "L")),
+        ("장갑 두께 5mm 추가해 줘", spec("두께", "5", "mm")),
+    ],
+)
+def test_a_missing_spec_can_be_added(update, text, said):
+    _, backend = update(text, [change([2], text, specs=[said])])
+    [row] = backend.saves[0]["lines"]
+    assert [one["specName"] for one in row["specs"]["specList"]] == [said["specName"]]
+
+
 def test_a_moved_spec_does_not_drop_the_other_spec(update):
     text = "볼트 길이 10mm 늘리고 재질 SUS304로"
     said = change([1], text, specs=[spec("길이", "10", "mm"), spec("재질", "SUS304")])
@@ -445,6 +458,12 @@ def test_a_moved_spec_does_not_drop_the_other_spec(update):
         ("볼트 일주일 앞당겨 줘", "일주일", False),
         ("볼트 일주일 더 미뤄 줘", "일주일 더 미뤄", False),
         ("볼트 일주일 뒤로 미뤄 줘", "일주일 뒤", False),
+        ("볼트 일주일 앞으로 당겨 줘", "일주일", False),
+        ("볼트 일주일 추가로 늦춰 줘", "일주일", False),
+        ("볼트 일주일 연기해 줘", "일주일", False),
+        ("볼트 일주일 빨리 받고 싶어", "일주일", False),
+        ("볼트 일주일 일찍 받고 싶어", "일주일", False),
+        (f"볼트 {DAY}에 빨리 받고 싶어", DAY, True),
         (f"볼트 {DAY}로 미뤄 줘", DAY, True),
         (f"볼트 {DAY}로 입고일 앞당겨 줘", DAY, True),
         (f"볼트 {DAY}까지 빨리", DAY, True),
