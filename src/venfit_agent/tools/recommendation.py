@@ -323,6 +323,8 @@ async def recommend(
     fit = [v for v, body in bodies.items() if body["status"] == "RECOMMENDABLE"]
     for rank, v in enumerate(sorted(fit, key=unsure), 1):
         bodies[v]["rank"] = rank
-    for v, body in bodies.items():
+    # T-13 refuses a sixth vendor in the top five, and an interrupted run leaves its ranks behind.
+    # Saving the vendors without a rank first and rank 1 last moves the old ones out in time.
+    for v in sorted(bodies, key=lambda v: bodies[v]["rank"] or len(bodies) + 1, reverse=True):
         path = f"/eval-runs/{eval_run_id}/vendors/{v}"
-        await tools.request(scope, "PUT", path, payload=body)
+        await tools.request(scope, "PUT", path, payload=bodies[v])

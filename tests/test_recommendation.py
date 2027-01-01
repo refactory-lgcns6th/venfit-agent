@@ -278,7 +278,9 @@ class Backend:
             else None
         )
         assert exclusion or body["status"] != "EXCLUDED"
-        self.saved[v], self.sent[v] = exclusion or body["rank"], body
+        saved = self.saved | {v: exclusion or body["rank"]}
+        assert sum(rank in range(1, 6) for rank in saved.values()) <= 5, "VALIDATION_FAILED"
+        self.saved[v], self.sent[v] = saved[v], body
         return {"evalCandidateId": str(uuid4())}
 
     def run(self):
@@ -456,6 +458,32 @@ def test_rank_puts_certain_spec_names_first_then_the_search_order(backend):
     unsure, sure = {"정격 압력": True}, {"압력": True}
     vendors = {v: vendor(ball(v * 10 + 1, **(unsure if v < 3 else sure))) for v in range(1, 8)}
     assert backend(vendors).run() == {3: 1, 4: 2, 5: 3, 6: 4, 7: 5, 1: 6, 2: 7}
+
+
+def test_run_again_replaces_the_ranks_an_interrupted_run_left(backend):
+    """Vendors 1 to 5 were on top. Now 1 is out, and 6 to 8 come before the rest."""
+    unsure, sure = {"정격 압력": True}, {"압력": True}
+    vendors = {v: vendor(ball(v * 10 + 1, **(unsure if v < 6 else sure))) for v in range(1, 9)}
+    vendors[1]["trading"] = ["RESTRICTED"]
+    for order in (vendors, dict(reversed(vendors.items()))):
+        run = backend(order)
+        run.saved = {v: v for v in range(1, 6)}
+        saved = run.run()
+        assert saved.pop(1) == "ERP_RESTRICTED"
+        assert {v for v, rank in saved.items() if rank <= 3} == {6, 7, 8}
+        assert sorted(saved.values()) == list(range(1, 8))
+
+
+def test_vendor_with_several_listings_is_saved_by_the_one_that_fits(backend):
+    names = {11: ("볼 밸브 50A", {"압력": False}), 12: ("볼 밸브 80A", {"압력": True})}
+    run = backend({1: vendor(names, products={12: 7})})
+    assert run.run() == {1: 1}
+    saved = run.sent[1]
+    assert saved["reason"].startswith("볼 밸브 80A: ")
+    assert saved["itemMatch"]["matches"] == [{"itemId": 12, "rawName": "볼 밸브 80A"}]
+    judged = saved["judgments"][1]
+    assert judged["appliesTo"] == {"productModelRef": "product:7"}
+    assert judged["evidenceIds"] == saved["reasonEvidenceIds"] == ["120"]
 
 
 def test_no_listing_of_the_item_saves_every_vendor_as_not_handling_it(backend):
