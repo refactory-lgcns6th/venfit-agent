@@ -17,7 +17,7 @@ from langchain.tools import tool
 from pydantic import BaseModel, Field
 
 from venfit_agent import quotes
-from venfit_agent.harness import ExecutionHarness, RunContext, model
+from venfit_agent.harness import ExecutionHarness, RunContext, middleware, model
 from venfit_agent.harness.model import LocalModelConfigError, chat_model
 from venfit_agent.harness.permissions import role_permissions
 from venfit_agent.harness.progress import observe
@@ -166,13 +166,14 @@ def test_response_format_check_finds_them_and_sees_a_refusal(aws):
     assert run(ExecutionHarness(chat_model(), response_format=Short)).reason == "MODEL_ERROR"
 
 
-@pytest.mark.parametrize("status", [400, 403, 429, 500])
-def test_failure_is_not_tried_again_or_logged_with_the_input(aws, caplog, status):
+@pytest.mark.parametrize(("status", "attempts"), [(400, 1), (403, 1), (429, 3), (500, 3)])
+def test_failure_is_not_logged_with_the_input(aws, monkeypatch, caplog, status, attempts):
+    monkeypatch.setattr(middleware, "RETRY_DELAYS", (0, 0))
     caplog.set_level(logging.INFO)
     fake = aws(lambda body: status)
     result = run(ExecutionHarness(chat_model()))
     assert (result.status, result.reason) == ("FAILED", "MODEL_ERROR")
-    assert len(fake.sent) == 1
+    assert len(fake.sent) == attempts
     assert "model call failed" in caplog.text
     assert SECRET not in caplog.text and PROFILE not in caplog.text
 

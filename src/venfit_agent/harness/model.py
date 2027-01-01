@@ -1,6 +1,7 @@
 """Which model each environment calls. The server and offline tests never load a .env."""
 
 import os
+import sys
 
 from langchain.chat_models import init_chat_model
 from langchain_core.language_models import BaseChatModel
@@ -40,6 +41,7 @@ def _bedrock_model(timeout: float) -> BaseChatModel:
         max_tokens=BEDROCK_MAX_TOKENS,
         # As with Anthropic, each attempt must pass through the harness.
         client=bedrock_client(read_timeout=timeout, attempts=1),
+        metadata={"time_limit": timeout},
     )
 
 
@@ -55,9 +57,31 @@ def local_anthropic_model(*, upper: bool = False, timeout: float = 60) -> BaseCh
         invalid.append("ANTHROPIC_API_KEY")
     if invalid:
         raise LocalModelConfigError(*invalid)
-    # Each attempt must pass through the harness, including future retries.
-    # 기본값은 제한이 없어, 네트워크가 바뀌어 연결이 끊기면 끝없이 기다린다.
-    return init_chat_model(model_id, model_provider="anthropic", max_retries=0, timeout=timeout)
+    return init_chat_model(
+        model_id,
+        model_provider="anthropic",
+        max_retries=0,  # Each attempt must pass through the harness, which does the retries.
+        # 기본값은 제한이 없어, 네트워크가 바뀌어 연결이 끊기면 끝없이 기다린다.
+        timeout=timeout,
+        metadata={"time_limit": timeout},  # The harness keeps all attempts together within this.
+    )
+
+
+def is_transient(exc: Exception) -> bool:
+    """Whether the same call may work a moment later: a busy or broken server, a lost connection."""
+    status = getattr(exc, "status_code", None)  # Anthropic
+    response = getattr(exc, "response", None)
+    if isinstance(response, dict):  # Bedrock
+        status = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+    if isinstance(status, int):
+        return status in (408, 429) or status >= 500
+    # Only a library that is already loaded can have raised it. Loading one here would take seconds.
+    lost = []
+    if anthropic := sys.modules.get("anthropic"):
+        lost += [anthropic.APIConnectionError]
+    if aws := sys.modules.get("botocore.exceptions"):
+        lost += [aws.ConnectionError, aws.HTTPClientError]
+    return isinstance(exc, tuple(lost))
 
 
 def bedrock_client(*, read_timeout: float = 5, attempts: int = 3):
