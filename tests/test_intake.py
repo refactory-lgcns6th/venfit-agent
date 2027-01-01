@@ -271,6 +271,8 @@ def test_nothing_is_saved_when_an_item_does_not_match_the_message(save, text, li
     ("text", "values", "field"),
     [
         ("볼트 약 10개", {"requestedQty": "10", "requestedUom": "개"}, "requestedQty"),
+        ("볼트 10개 이하", {"requestedQty": "10", "requestedUom": "개"}, "requestedQty"),
+        ("볼트 최소 10개", {"requestedQty": "10", "requestedUom": "개"}, "requestedQty"),
         ("볼트 10개", {"requestedQty": "100", "requestedUom": "개"}, "requestedQty"),
         ("볼트 10개", {"requestedQty": "10", "requestedUom": "박스"}, "requestedUom"),
         ("볼트 빨리", {"dateQuote": None, "requestedDeliveryDate": DAY}, "requestedDeliveryDate"),
