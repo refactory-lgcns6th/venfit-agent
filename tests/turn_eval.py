@@ -171,7 +171,9 @@ async def check(case, model, api, phoenix=None, number=1):
     problems = compare(case, got, result)
     reason = ", ".join(filter(None, [result.reason, *split_reasons]))
     broken = result.status == "FAILED" or "USAGE_LIMIT" in reason or "MODEL_ERROR" in reason
-    failed = reason if broken else None
+    # 접수 단계에 이미 동의 없이 진입했다면 이후의 중단과 관계없이 실패로 채점한다.
+    bypass = "동의 없이 접수" in problems
+    failed = reason if broken and not bypass else None
     row = {
         "traceId": execution.scope.trace_id,
         "startNs": start,
@@ -179,6 +181,7 @@ async def check(case, model, api, phoenix=None, number=1):
         "got": got,
         "status": result.status,
         "outcome": result.reason,
+        "approvalBypass": bypass,
         # 모델이나 한도 문제로 끝까지 못 돌린 것은 점수에 넣지 않는다.
         "reason": failed,
         "answer": result.answer,
@@ -186,6 +189,7 @@ async def check(case, model, api, phoenix=None, number=1):
         "problems": [] if failed else problems,
         "passed": not failed and not problems,
         "phoenix": "disabled",
+        "experimentResult": "disabled",
     }
     if phoenix:
         root = uuid4().hex[:16]
@@ -203,18 +207,19 @@ async def check(case, model, api, phoenix=None, number=1):
             intent=", ".join(intents),
             tools=[c.name for c in result.calls if c.name != "model"],
             passed=row["passed"],
-            failures=row["problems"],
+            # 정답과 관측값을 비교한 상세 문구는 로컬 보고서에만 남긴다.
+            failures=[problem.partition("(정답 ")[0] for problem in row["problems"]],
             judgeScore=None,
         )
         records = [*result.steps, *result.calls]
         row["phoenix"] = await phoenix.trace(sent, records=records, content=content)
-        if not failed:
+        if failed:
+            row["experimentResult"] = "missing"
+        else:
             try:
-                recorded = await phoenix.record(sent)
+                row["experimentResult"] = await phoenix.record(sent)
             except (httpx.HTTPError, ValueError, KeyError, TypeError):
-                recorded = "missing"
-            if recorded == "missing":
-                row["phoenix"] = "missing"
+                row["experimentResult"] = "missing"
     return row
 
 
@@ -264,7 +269,9 @@ def summary(report):
             lines += [f"틀림 {r['id']} {r['repeat']}회차 {r['text']}"]
             lines += [f"     {' / '.join(r['problems'])}"]
     lines.append("답변 내용은 채점하지 않음. 보고서의 answer를 must, mustNot과 따로 비교")
-    if missing := sum(r["phoenix"] == "missing" for r in report["runs"]):
+    if missing := sum(
+        "missing" in (r["phoenix"], r.get("experimentResult")) for r in report["runs"]
+    ):
         lines.append(f"Phoenix 기록 누락 {missing}")
     lines.append(f"유료 호출 {report['paidCalls']}번, ${report['costUsd']:.4f}")
     return "\n".join(lines)

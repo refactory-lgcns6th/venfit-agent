@@ -78,7 +78,7 @@ python scripts/local.py export --experiment EXPERIMENT_ID
 python scripts/local.py export --report evals/reports/turns-EXAMPLE.json --offline
 ```
 
-보고서에 실험 ID가 있으면 로컬 Phoenix에서 같은 실험의 결과와 점수를 읽어 대조한다. `verified`는 실험 결과와 점수 대조가 끝났다는 뜻이다. 추적 전송 여부는 로컬 보고서의 `phoenix`에서 따로 확인한다. 서버 조회에 실패하거나 같은 회차의 검토 판정이 서로 다르면 추출을 중단한다. 서버 없이 보고서만 읽을 때는 `--offline`을 붙인다. 전송했던 점수는 미대조로 남으며 전송하지 못한 회차도 규칙 채점 결과는 보존한다.
+보고서에 실험 ID가 있으면 로컬 Phoenix에서 같은 실험의 결과와 점수를 읽어 대조한다. `verified`는 실험 결과와 점수 대조가 끝났다는 뜻이다. 원본 보고서의 `phoenix`는 추적 전송, `experimentResult`는 실험 결과와 점수 전송 상태다. 대화 실험에서 미채점으로 점수를 보내지 않은 경우도 `experimentResult`는 `missing`이다. 서버 조회에 실패하거나 같은 회차의 검토 판정이 서로 다르면 추출을 중단한다. 서버 없이 보고서만 읽을 때는 `--offline`을 붙인다. 전송했던 점수는 미대조로 남으며 전송하지 못한 회차도 규칙 채점 결과는 보존한다.
 
 실행이 사용 한도(`USAGE_LIMIT_REACHED`)나 모델 오류(`MODEL_ERROR`)로 중단된 회차는 미채점(`passed=null`)으로 내보낸다. 승인 우회나 권한 위반이 확인되면 실패가 우선한다. 답변이 끝난 뒤 선택한 AI 채점만 중단됐다면 기존 규칙 판정은 유지한다.
 
