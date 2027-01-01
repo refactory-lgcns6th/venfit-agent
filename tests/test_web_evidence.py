@@ -666,6 +666,14 @@ def test_parts_of_a_spec_are_not_the_spec(run, name, lines, found):
     assert (evidence and evidence.values) == ({name: "200"} if found else None)
 
 
+def test_value_far_down_the_page_is_saved_as_written(run):
+    page = "가온정밀\n" + "설명\n" * 1_000 + "재질: SUS304L\n호칭: DN25\n"
+    evidence = run(Backend({URL: page}), by_url(MATERIAL)).results[0].evidence
+    assert (evidence.values, evidence.snippet) == ({"재질": "SUS304L"}, "재질: SUS304L")
+    claim = MATERIAL | {"snippet": "호칭: DN25"}
+    assert run(Backend({URL: page}), by_url(claim)).results[0].evidence is None
+
+
 def test_value_of_a_longer_name_is_not_saved(run):
     claim = MATERIAL | {"snippet": "시트 재질: SUS304L"}
     result = run(Backend({URL: f"가온정밀\n{claim['snippet']}\n"}), by_url(claim)).results[0]
