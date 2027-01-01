@@ -28,3 +28,13 @@ def local_anthropic_model(*, upper: bool = False, timeout: float = 60) -> BaseCh
     # Each attempt must pass through the harness, including future retries.
     # 기본값은 제한이 없어, 네트워크가 바뀌어 연결이 끊기면 끝없이 기다린다.
     return init_chat_model(model_id, model_provider="anthropic", max_retries=0, timeout=timeout)
+
+
+def bedrock_client():
+    """The pod's role signs the calls. Titan embeddings are only allowed in the Seoul region."""
+    import boto3  # Here, so that a laptop runs without it.
+    from botocore.config import Config
+
+    retries = {"mode": "standard", "total_max_attempts": 3}
+    config = Config(connect_timeout=3, read_timeout=5, retries=retries)
+    return boto3.client("bedrock-runtime", region_name="ap-northeast-2", config=config)
