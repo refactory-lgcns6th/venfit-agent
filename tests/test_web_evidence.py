@@ -372,13 +372,64 @@ def test_lookups_stop_before_the_harness_ends_the_run(run):
     assert len(backend.sent("/web/search")) == web_evidence.MAX_LOOKUPS
 
 
-def test_slow_research_keeps_what_was_proven(run, monkeypatch):
-    monkeypatch.setattr(web_evidence, "TIMEOUT", 0.3)
+def together(*calls):
+    return AIMessage("", tool_calls=calls)
+
+
+def test_lookups_asked_together_run_up_to_the_limit(run):
+    others = [f"https://gaon.example/{n}" for n in range(4)]
+    backend = Backend({URL: PAGE} | dict.fromkeys(others, "가온정밀"))
+    searches = together(*(use("T-11", query=f"검색 {n}") for n in range(4)))
+    reads = together(*(use("T-12", url=url) for url in backend.pages))
+    steps = iter([searches, reads, AIMessage(json.dumps(answer(MATERIAL)))])
+    assert run(backend, lambda _: next(steps)).results[0].evidence
+    assert len(backend.sent("/web/fetch")) == web_evidence.MAX_LOOKUPS - 4
+
+
+def test_search_result_without_a_title_is_used(run):
+    found = httpx.Response(200, json={"data": {"results": [{"url": URL, "snippet": "요약"}]}})
+    assert run(Backend(search=found), by_url(MATERIAL)).results[0].evidence
+
+
+@pytest.mark.parametrize("at_once", [False, True])
+def test_text_given_to_the_model_is_limited(run, at_once):
+    urls = [f"https://gaon.example/{n}" for n in range(6)]
+    backend, sizes = Backend(dict.fromkeys(urls, "가온정밀 " + "가" * 20_000)), []
+    reads = [use("T-12", url=url) for url in urls]
+    steps = [SEARCH, *([together(*reads)] if at_once else reads), answer()]
+
+    def reply(messages):
+        sizes.append(sum(len(m.text) for m in messages if m.type == "tool"))
+        step = steps[min(len(sizes), len(steps)) - 1]
+        return step if isinstance(step, AIMessage) else plan(step)([])
+
+    # The value may stand in the part that was left out, so this is not NO_RESULT.
+    assert run(backend, reply).results[0].reason == "LIMIT_REACHED"
+    assert 5_000 < max(sizes) <= web_evidence.TEXT_CHARS + 200
+
+
+def test_long_search_results_are_dropped_from_the_end(run):
+    hits = [{"url": URL, "title": "1", "snippet": "요약"}]
+    hits += [{"url": URL + str(n), "title": "2", "snippet": "가" * 6_000} for n in range(3)]
+    backend = Backend(search=httpx.Response(200, json={"data": {"results": hits}}))
+    assert run(backend, by_url(MATERIAL)).results[0].evidence
+    backend = Backend(search=backend.search)
+    assert run(backend, by_url(MATERIAL, url=URL + "2")).results[0].evidence is None
+    assert not backend.sent("/web/fetch")
+
+
+@pytest.mark.parametrize("limit", ["TIMEOUT", "DEADLINE"])
+def test_slow_research_keeps_what_was_proven(run, monkeypatch, limit):
+    monkeypatch.setattr(web_evidence, limit, 30)
 
     class Slow(FixedChatModel):
         async def _agenerate(self, messages, *args, **kwargs):
             if "다시 찾는 이유" in messages[1].text:
-                await asyncio.sleep(5)
+                # Past our limit but not past the model's own 60 seconds, without a real wait.
+                loop = asyncio.get_running_loop()
+                now = loop.time
+                loop.time = lambda: now() + 40
+                await asyncio.sleep(15)
             return self._generate(messages)
 
     wrong = PRESSURE | {"value": "99 MPa"}
@@ -417,6 +468,39 @@ def test_lost_permission_stops_the_collection(run):
     with pytest.raises(PermissionDeniedError):
         run(backend := Backend(search=fail(403, "FORBIDDEN")), by_url(MATERIAL))
     assert not backend.saved
+    with pytest.raises(PermissionDeniedError):
+        run(backend := Backend({URL: fail(403, "FORBIDDEN")}), by_url(MATERIAL))
+    assert not backend.saved
+
+
+@pytest.mark.parametrize("status", [401, 429])
+def test_refused_page_requests_end_the_research(run, status):
+    backend = Backend({URL: fail(status)})
+    steps = plan(SEARCH, use("T-12", url=URL), SEARCH, answer())
+    assert run(backend, steps).results[0].reason == "NOT_TRIED"
+    assert len(backend.sent("/web/search")) == 1
+
+
+def test_research_goes_on_without_the_homepage(run):
+    backend, real = Backend(), Backend.answer
+    backend.answer = lambda path, *rest: (
+        fail(503) if path.endswith("/meta") else real(backend, path, *rest)
+    )
+    assert run(backend, by_url(MATERIAL)).results[0].evidence
+
+
+def test_saved_snippet_is_short_enough(run):
+    words = "설명 " * 400
+    # A claim cannot quote that much, and a long line is not added around a short quote.
+    page = f"가온정밀 {words}재질: SUS304L"
+    quoted = MATERIAL | {"snippet": f"{words}재질: SUS304L"}
+    assert run(Backend({URL: page}), by_url(quoted)).results[0].evidence is None
+    evidence = run(Backend({URL: page}), by_url(MATERIAL)).results[0].evidence
+    assert evidence.snippet == MATERIAL["snippet"]
+    # Specs too far apart are not put into one snippet.
+    page = f"가온정밀\n재질: SUS304L\n{words}\n최고 압력: 10 MPa"
+    evidence = run(Backend({URL: page}), by_url(MATERIAL, PRESSURE)).results[0].evidence
+    assert evidence.values == {"재질": "SUS304L"}
 
 
 def test_values_are_matched_without_cutting_words_or_numbers():
@@ -424,6 +508,39 @@ def test_values_are_matched_without_cutting_words_or_numbers():
     for cut in ("SUS304", "10 ℃", "10", "000 kPa", "1", "PN1", " "):
         assert not spans(cut, page), cut
     for whole in ("SUS304L", "-10 ℃", "10 mm", "1,000 kPa", "DN25"):
+        assert len(spans(whole, page)) == 1, whole
+
+
+@pytest.mark.parametrize(
+    ("page", "whole", "cuts"),
+    [
+        ("호칭 1/2 inch", "1/2 inch", ("2 inch", "1", "1/2")),
+        ("호칭 1 1/2 inch", "1 1/2 inch", ("1/2 inch", "1")),
+        ("압력 0.5 ~ 1.0 MPa", "0.5 ~ 1.0 MPa", ("1.0 MPa", "0.5")),
+        ("압력 0.5~1.0 MPa", "0.5~1.0 MPa", ("1.0 MPa", "0.5")),
+        ("압력 0.5 MPa - 1.0 MPa", "0.5 MPa - 1.0 MPa", ("0.5 MPa", "1.0 MPa")),
+        ("호칭 DN15 ~ DN50", "DN15 ~ DN50", ("DN15", "DN50")),
+        ("크기 10×20 mm", "10×20 mm", ("10", "20 mm")),
+        ("크기 10 mm x 20 mm", "10 mm x 20 mm", ("10 mm", "20 mm")),
+        ("나사 M8 × 1.25", "M8 × 1.25", ("M8", "1.25")),
+        ("두께 10 ± 0.5 mm", "10 ± 0.5 mm", ("10", "0.5 mm")),
+        ("수명 10만 회", "10만 회", ("10", "10만")),
+        ("압력 ≤ 10 MPa", "≤ 10 MPa", ("10 MPa",)),
+        ("유속 10 m/s", "10 m/s", ("10 m",)),
+        ("토크 5 N·m", "5 N·m", ("5 N",)),
+        ("면적 10 mm²", "10 mm²", ("10 mm",)),
+        ("무게 5 (kg)", "5 (kg)", ("5",)),
+    ],
+)
+def test_part_of_a_range_size_or_unit_is_not_the_value(page, whole, cuts):
+    assert len(spans(whole, page)) == 1
+    for cut in cuts:
+        assert not spans(cut, page), cut
+
+
+def test_separators_around_a_value_do_not_cut_it():
+    page = "* 재질: SUS304L - 주물\n25 mm / 10 MPa\n수량(개): 10\n최고 압력 - 5 MPa, 두께 3\n~ 끝"
+    for whole in ("재질: SUS304L", "SUS304L", "25 mm", "10 MPa", "수량(개): 10", "5 MPa", "3"):
         assert len(spans(whole, page)) == 1, whole
 
 

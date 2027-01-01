@@ -111,6 +111,8 @@ class RunState:
     artifacts: list[ToolArtifact] = field(default_factory=list, repr=False)
     repetitions: Counter[tuple[str, str]] = field(default_factory=Counter, repr=False)
     call_ids: set[str] = field(default_factory=set, repr=False)
+    # Counted by tools with their own limit. call_ids already holds calls that have not started.
+    lookups: int = 0
     path: tuple[AgentId, ...] = ()
     steps: list[CallRecord] = field(default_factory=list)
     step_id: str | None = None

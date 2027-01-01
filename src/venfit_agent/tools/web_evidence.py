@@ -12,6 +12,7 @@ from dataclasses import dataclass, field, replace
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
+from langchain.messages import ToolMessage
 from langchain.tools import BaseTool, ToolRuntime, tool
 from langchain_core.language_models import BaseChatModel
 from pydantic import BaseModel
@@ -36,14 +37,26 @@ TIMEOUT = 180
 # Below the harness limit, which would end the run without an answer.
 MAX_LOOKUPS = 8
 MAX_QUERY = 200
+# One model call may take 16,000 tokens (FR-COM-008), and every earlier result is sent again.
+# shortcut: characters, not tokens, measure the input of real runs before raising these.
+TEXT_CHARS = 10_000
 # shortcut: the model sees only the start of a long page, send the parts that name the specs when
 # the evaluation shows values further down. The check uses the whole page.
-PAGE_CHARS = 16_000
+PAGE_CHARS = 5_000
 SNIPPET_CHARS = 1_000
 # The backend refuses shorter ones.
 MIN_SNIPPET_LETTERS = 5
 # The backend adds these lines around a page. They are not the vendor's words.
 WRAPPED = re.compile(r"(?:[^\n]*\n\[외부 자료 시작[^\n]*|<data>)\n(.*)\n[^\n]*", re.DOTALL)
+# Signs next to a match that the page's value is longer: a range, a size, a fraction or a unit.
+LONGER_ANY = re.compile(r"[^\S\n]*~[^\S\n]*[A-Za-z]*\d")
+LONGER_SIZE = re.compile(r"[^\S\n]*[xX×*][^\S\n]*\d")
+LONGER_NUMBER = re.compile(r"[^\S\n]*[±−–-][^\S\n]*\d|/[A-Za-z]|[·²³]")
+LONGER_BEFORE = re.compile(
+    r"(?:[±<>≤≥][^\S\n]*|[−-]|\d/|\d[^\S\n]*[A-Za-zμ℃°%㎜㎝]{0,3}[^\S\n]*[xX×*−–-][^\S\n]*)\Z"
+)
+BARE = re.compile(r"[\d\s.,~/×±-]+[천만억]?")
+BARE_END = re.compile(r"[^\S\n]*(?:\Z|[\n.,;|)\]])")
 COMPANY = re.compile(r"㈜|\(주\)|주식회사|\(유\)|유한회사|\s")
 
 
@@ -66,7 +79,7 @@ class Page(Input):
 
 class Hit(Input):
     url: str
-    title: str
+    title: str | None = None
     snippet: str
 
 
@@ -182,11 +195,12 @@ def web_tools(client: ToolClient) -> list[BaseTool]:
     @tool("T-11", description=SEARCH, response_format="content_and_artifact")
     async def search(query: str, runtime: ToolRuntime[RunState]) -> tuple[str, dict]:
         state = runtime.context
-        if len(state.call_ids) > MAX_LOOKUPS:
-            return LIMIT
         query = flat(query)
         if not 0 < len(query) <= MAX_QUERY:
             return f"검색어는 1~{MAX_QUERY}자로 쓴다.", {}
+        if state.lookups >= MAX_LOOKUPS or (size := room(runtime)) <= 0:
+            return LIMIT
+        state.lookups += 1
         for last in (False, True):
             try:
                 found = await client.request(
@@ -201,18 +215,25 @@ def web_tools(client: ToolClient) -> list[BaseTool]:
                 warn(state.scope, "web search", exc)
                 if last:
                     return "검색 서비스에 장애가 있다.", {"error": "SEARCH_ERROR"}
-        data = Hits.model_validate(found["data"]).model_dump()
-        return json.dumps(data, ensure_ascii=False), data
+        data = Hits.model_validate(found["data"]).model_dump(exclude_none=True)
+        hits = data["results"]
+        while len(text := json.dumps(data, ensure_ascii=False)) > size and hits:
+            hits.pop()
+            data["error"] = "LIMIT_REACHED"
+        return text, data
 
     @tool("T-12", description=READ, response_format="content_and_artifact")
     async def read(url: str, runtime: ToolRuntime[RunState]) -> tuple[str, dict]:
         state = runtime.context
-        if page := pages(state).get(url):
-            return page["text"][:PAGE_CHARS], page
-        if len(state.call_ids) > MAX_LOOKUPS:
+        if (size := min(PAGE_CHARS, room(runtime))) <= 0:
             return LIMIT
+        if page := pages(state).get(url):
+            return page["text"][:size], page
         if url not in readable(state):
             return "검색 결과나 공식 홈페이지에 나온 주소만 읽을 수 있다.", {}
+        if state.lookups >= MAX_LOOKUPS:
+            return LIMIT
+        state.lookups += 1
         try:
             answer = await client.request(state.scope, "POST", "/web/fetch", payload={"url": url})
         except Exception as exc:
@@ -230,9 +251,18 @@ def web_tools(client: ToolClient) -> list[BaseTool]:
             "text": body[1] if body else page.text,
             "storageRef": page.storage_ref,
         }
-        return data["text"][:PAGE_CHARS], data
+        if len(data["text"]) > size:
+            data["error"] = "LIMIT_REACHED"  # The value may stand in the part left out.
+        return data["text"][:size], data
 
     return [search, read]
+
+
+def room(runtime: ToolRuntime[RunState]) -> int:
+    """Characters this call may add to the conversation. Calls made together share what is left."""
+    *before, asked = runtime.state["messages"]
+    used = sum(len(message.text) for message in before if isinstance(message, ToolMessage))
+    return (TEXT_CHARS - used) // len(asked.tool_calls)
 
 
 def pages(state: RunState) -> dict[str, dict]:
@@ -251,16 +281,28 @@ def warn(scope: RunContext, action: str, exc: Exception) -> None:
 
 
 def spans(words: str, text: str) -> list[tuple[int, int]]:
-    """Where the words stand in the text, in any spacing, without cutting a word or a number."""
+    """Where the words stand in the text, in any spacing, without cutting a word or a value."""
     if not (parts := words.split()):
         return []
     before, after = r"(?<!\d[,.-])(?:(?<!\w)|(?![\w,.-]))", r"(?![,.-]?\d|[A-Za-z])"
-    if parts[0][0].isdigit():
-        before += r"(?<![-−±~<>≤≥])"
-    if re.fullmatch(r"[\d.,~-]+", words.strip()):
-        after += r"(?![^\S\n]*[A-Za-zμ°℃%㎜㎝㎏㎫Ω])"  # A number without its unit is another value.
     found = re.finditer(before + r"\s+".join(map(re.escape, parts)) + after, text)
-    return [match.span() for match in found]
+    return [match.span() for match in found if not is_cut(text, *match.span())]
+
+
+def is_cut(text: str, start: int, end: int) -> bool:
+    """A doubtful case counts as cut: an unknown value is better than a wrong one."""
+    value, before = text[start:end], text[max(0, start - 20) : start]
+    if LONGER_ANY.match(text, end) or re.search(r"~[^\S\n]*\Z", before):
+        return True
+    if (value[0].isdigit() or value[-1].isdigit()) and LONGER_SIZE.match(text, end):
+        return True
+    if not value[0].isdigit():
+        return False
+    if LONGER_NUMBER.match(text, end) or LONGER_BEFORE.search(before):
+        return True
+    if re.match(r"\d+/\d", value) and re.search(r"\d[^\S\n]*\Z", before):
+        return True  # 1 1/2
+    return bool(BARE.fullmatch(value)) and not BARE_END.match(text, end)
 
 
 def is_vendors(page: dict, listing: Listing, homepage: str | None) -> bool:
