@@ -321,11 +321,12 @@ def is_whole(text: str, start: int, end: int, name: str) -> bool:
         label = text[:line].removesuffix("\n").rpartition("\n")[2]
         if "\t" in label or rest[1] == "\t":
             return False
-    # Blanks go first. A pattern that skips them takes minutes on a long run of blanks.
-    label, name = re.sub(r"[:=]\Z", "", squash(label)), squash(name)
+    # Runs of blanks go first. A pattern that skips them takes minutes on a long one.
+    label = re.sub(r" ?[:=]\Z", "", " ".join(label.split()).casefold())
     # "D" is not the name in "OD". A unit in parentheses may follow the name.
     alone = r"(?<![0-9a-z])" if name[:1].isascii() else ""
-    return bool(re.search(rf"{alone}{re.escape(name)}(\([^()]*\))?\Z", label))
+    name = " ?".join(map(re.escape, squash(name)))
+    return bool(re.search(rf"{alone}{name}( ?\([^()]*\))?\Z", label))
 
 
 def is_vendors(page: dict, listing: Listing, homepage: str | None) -> bool:

@@ -560,7 +560,7 @@ def test_saved_snippet_is_short_enough(run):
 @pytest.mark.parametrize("title", ["", "볼 밸브 | ", "\n 볼 밸브 | 가온정밀\n "])
 @pytest.mark.parametrize("body", [PAGE, PAGE.replace(":", "")])
 def test_page_joined_into_one_line_never_gives_a_wrong_value(run, title, body):
-    """T-12 keeps line breaks only in a title for now, so nothing shows where a value ends."""
+    """A page can have no line breaks of its own, so nothing shows where a value ends."""
     page = title + body.replace("\n", " ")
     rest = page[page.index("SUS304L") :]
     page += " | 이용약관\n"
@@ -596,6 +596,15 @@ def test_names_with_units_and_letters_are_found(run, names, line):
     claim = {"specName": names[0], "value": value, "url": URL, "snippet": line}
     result = run(Backend({URL: f"가온정밀\n{line}\n"}), by_url(claim), listing).results[0]
     assert result.evidence and result.evidence.values == {names[0]: value}
+
+
+@pytest.mark.parametrize("layout", ["{}: 30", "{} : 30", "{}\t30", "{}\n30"])
+@pytest.mark.parametrize("unit", ["", "(mm)", " (mm)"])
+@pytest.mark.parametrize("before", ["", "본체 ", "본체", "Body ", "Max. ", "Body\u3000 "])
+@pytest.mark.parametrize("name", ["재질", "사용 압력", "D", "DN", "Material", "Working Pressure"])
+def test_name_is_found_however_the_page_writes_it(name, before, unit, layout):
+    for written in {name, name.replace(" ", ""), name.upper()}:
+        assert taken("30", layout.format(before + written + unit), name)
 
 
 def test_end_of_another_latin_name_is_not_the_name():
