@@ -107,6 +107,7 @@ def main():
         import httpx
 
         from tests.fakes.phoenix import Phoenix
+        from tests.result_export import MissingPlanError
         from tests.result_export import export as read_results
 
         if args.offline and args.experiment:
@@ -123,6 +124,11 @@ def main():
                     experiment=args.experiment,
                     phoenix=None if args.offline else Phoenix(),
                 )
+            )
+        except MissingPlanError:
+            parser.error(
+                "예정 사례 수와 반복 횟수를 확인할 수 없습니다. 원래 Phoenix 실험에 연결해 "
+                "--offline 없이 다시 추출하세요."
             )
         except httpx.HTTPError:
             parser.error(

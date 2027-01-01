@@ -11,6 +11,10 @@ from .fakes.phoenix import iso
 from .fakes.tools.seed import fixture
 
 
+class MissingPlanError(ValueError):
+    """A report without planned counts requires the original Phoenix experiment."""
+
+
 class Result(BaseModel):
     model_config = ConfigDict(strict=True, allow_inf_nan=False)
 
@@ -51,7 +55,7 @@ def result(raw, state):
     bypass = raw.get("approvalBypass", False) or "동의 없이 접수" in failures
     violation = raw.get("permissionViolation", False) or "exposure" in failures
     passed = raw["passed"]
-    if turns and raw["reason"]:
+    if (turns and raw["reason"]) or raw.get("reason") in ("USAGE_LIMIT_REACHED", "MODEL_ERROR"):
         passed = None
     if bypass or violation:
         passed = False
@@ -101,6 +105,8 @@ async def export(*, report=None, experiment=None, phoenix=None):
     repetitions, count = report.get("repetitions"), report.get("caseCount")
     rows, starts = {}, {}
     online = bool(experiment and phoenix)
+    if not online and (count is None or repetitions is None):
+        raise MissingPlanError
     if online:
         base = f"/v1/experiments/{experiment}"
         async with phoenix.client() as client:
@@ -166,8 +172,6 @@ async def export(*, report=None, experiment=None, phoenix=None):
     cases = {k[0] for k in rows}
     traces = {row.traceId for row in rows.values()}
     require(cases <= allowed and len(traces) == len(rows))
-    count = count if count is not None else len(cases)
-    repetitions = repetitions if repetitions is not None else max(k[1] for k in rows)
     require(type(count) is int and len(cases) <= count <= len(allowed))
     require(type(repetitions) is int and max(k[1] for k in rows) <= repetitions)
     first = min(starts, key=lambda key: (starts[key], key))

@@ -4,8 +4,9 @@ import json
 import httpx
 import pytest
 
-from . import experiments, turn_eval
-from .fakes.phoenix import Phoenix, iso
+from . import experiments, local_chat, turn_eval
+from .fakes.http_tools import HttpTools, RunStoppedError
+from .fakes.phoenix import Phoenix, iso, sanitized
 from .result_export import export
 
 EXPERIMENT = "RXhwZXJpbWVudDox"
@@ -106,9 +107,63 @@ def test_legacy_experiment_needs_report_if_first_repeat_is_missing(tmp_path):
         asyncio.run(export(phoenix=px, experiment=EXPERIMENT))
     merged = asyncio.run(export(phoenix=px, report=report))
     assert [r["phoenix"] for r in merged["runs"]] == ["missing", "verified"]
-    assert merged["runId"] == asyncio.run(export(report=report))["runId"]
+    assert merged["runId"] == records[0]["trace_id"]
+    with pytest.raises(ValueError):
+        asyncio.run(export(report=report))
     px = fake_phoenix(report, records[::-1])
     assert merged["runId"] == asyncio.run(export(phoenix=px, experiment=EXPERIMENT))["runId"]
+
+
+@pytest.mark.parametrize("reason", ["USAGE_LIMIT_REACHED", "MODEL_ERROR"])
+def test_interrupted_eval_is_unscored_locally_and_in_phoenix(tmp_path, monkeypatch, reason):
+    if reason == "USAGE_LIMIT_REACHED":
+
+        async def stop(*args, **kwargs):
+            raise RunStoppedError(reason)
+
+        monkeypatch.setattr(HttpTools, "request", stop)
+    else:
+
+        def fail(*args, **kwargs):
+            raise RuntimeError("synthetic")
+
+        monkeypatch.setattr(local_chat, "mock_reply", fail)
+    report = asyncio.run(experiments.run(tmp_path / "r.json", selected=["r01"], repeat=2))
+    report["experiment"] = EXPERIMENT
+    row = report["runs"][0]
+    assert row["reason"] == reason and row["passed"] is False
+    record = {
+        "input": {"case": "r01"},
+        "repetition_number": 1,
+        "output": sanitized(row),
+        "trace_id": row["traceId"],
+        "start_time": iso(row["startNs"]),
+        "annotations": [{"name": "rules", "score": 0}],
+    }
+    px = fake_phoenix(report, [record])
+    for source in (
+        {"report": report},
+        {"report": report, "phoenix": px},
+        {"experiment": EXPERIMENT, "phoenix": px},
+    ):
+        data = asyncio.run(export(**source))
+        assert data["runs"][0]["passed"] is None
+        assert data["repetitions"] == 2
+    for failure in ("exposure", "동의 없이 접수"):
+        row["failures"] = [failure]
+        assert asyncio.run(export(report=report))["runs"][0]["passed"] is False
+
+
+@pytest.mark.parametrize("field", ["caseCount", "repetitions"])
+def test_missing_plan_requires_phoenix_even_if_no_failure_is_recorded(tmp_path, field):
+    report = asyncio.run(experiments.run(tmp_path / "r.json", selected=["r01"], repeat=2))
+    report["experiment"] = EXPERIMENT
+    report["runs"].pop()
+    del report[field]
+    with pytest.raises(ValueError):
+        asyncio.run(export(report=report))
+    result = asyncio.run(export(report=report, phoenix=fake_phoenix(report, [])))
+    assert (result["caseCount"], result["repetitions"], len(result["runs"])) == (1, 2, 1)
 
 
 def test_export_offline_rejects_malformed_identifiers_and_duplicates(tmp_path):
@@ -162,6 +217,12 @@ def test_export_command_keeps_offline_and_error_paths_private(tmp_path, monkeypa
     output = capsys.readouterr().out
     assert "private" not in output
     assert json.loads(output)["runs"][0]["phoenix"] == "unverified"
+    del report["repetitions"]
+    experiments.save(path, report)
+    with pytest.raises(SystemExit, match="2"):
+        local.main()
+    captured = capsys.readouterr()
+    assert not captured.out and "예정 사례 수" in captured.err and "private" not in captured.err
     path.write_text('{"private": true}', encoding="utf-8")
     for source in (args, ["local.py", "export", "--experiment", EXPERIMENT, "--offline"]):
         monkeypatch.setattr(sys, "argv", source)
