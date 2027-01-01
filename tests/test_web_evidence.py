@@ -149,6 +149,7 @@ def test_reserves_reads_and_saves_what_the_page_says(run):
         "evalRunId": "11111111-1111-4111-8111-111111111111",
         "callNo": 2,
         "metaCode": "product_spec",
+        "metaVersion": 3,
         "productModelRef": "listing_item:1",
         "result": "FOUND",
         "value": [{"name": "재질", "value": "SUS304L"}, {"name": "압력", "value": "10 MPa"}],
@@ -560,14 +561,15 @@ def test_page_joined_into_one_line_never_gives_a_wrong_value(run, title, body):
     """T-12 keeps line breaks only in a title for now, so nothing shows where a value ends."""
     page = title + body.replace("\n", " ")
     rest = page[page.index("SUS304L") :]
-    for value in ("SUS304L", rest, rest.removesuffix(" 문의 환영")):
+    page += " | 이용약관\n"
+    for value in ("SUS304L", rest, rest.removesuffix(" 문의 환영"), f"{rest} | 이용약관"):
         claim = MATERIAL | {"value": value, "snippet": page}
         result = run(Backend({URL: page}), by_url(claim)).results[0]
         assert (result.evidence, result.reason) == (None, "NO_RESULT"), value
 
 
 def taken(value, page, name):
-    page += "\n"  # The end of a page is not the end of a value.
+    page = page.translate(web_evidence.SAME_SIGN) + "\n"  # The end of a page ends no value.
     return any(is_whole(page, *span, name) for span in spans(value, page))
 
 
@@ -575,19 +577,18 @@ def taken(value, page, name):
     ("page", "value"),
     [
         ("재질: SUS304L", "SUS304L"),
-        ("재질 : SUS304L, 압력: 1 MPa", "SUS304L"),
-        ("재질 SUS304L", "SUS304L"),
+        ("재질 : SUS304L", "SUS304L"),
         ("본체 재질\nSUS304L\n압력", "SUS304L"),
         ("재질\tSUS304L\t비고", "SUS304L"),
-        ("| 재질 | SUS304L |", "SUS304L"),
-        ("재질：SUS304L｜압력：1 MPa", "SUS304L"),
-        ("재질은 다음과 같음 (SUS304L)", "SUS304L"),
+        ("재질\t호칭\n본체 재질:\tSUS304L", "SUS304L"),
+        ("재질：SUS304L", "SUS304L"),
         ("재질: SUS304L.", "SUS304L"),
-        ("전압: 220 V (단상)", "220 V"),
-        ("두께: 10\u00a0 mm / 폭: 20 mm", "10 mm"),
+        ("전압: 220 V (단상)", "220 V (단상)"),
+        ("두께: 10\u00a0 mm", "10 mm"),
         ("압력(MPa): 10", "10"),
-        ("압력(MPa) 10", "10"),
-        ("최고 사용압력 1.0 MPa", "1.0 MPa"),
+        ("압력 (MPa)\t10", "10"),
+        ("최고 사용압력: 1.0 MPa", "1.0 MPa"),
+        ("압력: <= 10 MPa", "<= 10 MPa"),
         ("온도: -20℃ ~ +80℃", "-20℃ ~ +80℃"),
         ("압력: 0.5∼1.0 MPa", "0.5~1.0 MPa"),
         ("압력: 10 MPa 이하", "10 MPa 이하"),
@@ -636,23 +637,39 @@ def test_value_that_fills_its_place_is_taken(page, value):
         ("재질: SUS304, SUS316 유량: 10 L", ("SUS304",)),
         ("유량: 10 L/분 강도: 500 N", ("10 L",)),
         ("강도: 500 N/mm² 압력: 1 MPa", ("500 N",)),
+        ("압력 <= 10 MPa", ("10 MPa",)),
+        ("재질: SUS304 | SUS316", ("SUS304", "SUS316")),
+        ("전압: 220 V (단상)", ("220 V",)),
+        ("재질: SUS304,\nSUS316", ("SUS304", "SUS304,")),
+        # Right or not, nothing shows where these values start or end.
+        ("재질 SUS304L 호칭 DN25", ("SUS304L", "SUS304L 호칭 DN25")),
+        ("재질 : SUS304L, 압력: 1 MPa", ("SUS304L", "SUS304L, 압력: 1 MPa")),
+        ("재질은 다음과 같음 (SUS304L)", ("SUS304L",)),
+        ("재질: SUS304L\n호칭 DN25", ("SUS304L 호칭 DN25",)),
+        ("재질\tSUS304L\t단조", ("SUS304L 단조",)),
+        ("재질\n호칭: DN25", ("호칭: DN25",)),
+        # The name above a cell is the name of its column only by luck.
+        ("재질\t호칭\nSUS304L\tDN25", ("SUS304L",)),
+        ("호칭\t재질\nDN25\tSUS304L", ("DN25", "SUS304L")),
         ("면적: 10 mm²", ("10 mm",)),
         ("토크: 5 N·m", ("5 N",)),
     ],
 )
 def test_part_of_a_value_is_not_taken(page, cuts):
-    for cut in cuts:
-        assert not taken(cut, page, page.split(":")[0].split()[0]), cut
+    for name in re.findall("[가-힣]+", page):
+        for cut in cuts:
+            assert not taken(cut, page, name), (name, cut)
 
 
 @pytest.mark.parametrize(
-    "line", ["압력: {}", "압력 {}", "압력\t{}\t비고", "압력\n{}\n비고", "압력: {} / 폭: 3 mm"]
+    "line", ["압력: {}", "압력:{}", "압력\t{}\t비고", "압력\n{}\n비고", "비고\t압력(최대) : {}"]
 )
 def test_no_part_of_a_value_is_ever_taken(line):
     values = """-20℃ ~ +80℃|-29 ~ +180℃|10 kgf/㎠|10㎛×20㎛|10인치×20인치|1-1/2"|0.5～1.0 MPa
 5 to 10 MPa|10 MPa 이내|약 10만 회|SUS304 또는 SUS316|SUS304, SUS316L|AC 220V, 60Hz|M8×1.25
 10 ± 0.5 mm|1,000.5 kPa|≤ 10 MPa|5 N·m|12:1|0.1…0.5 mm|100–240 VAC|ISO 9001:2015"""
     for value in re.split(r"[|\n]", values):
+        value = value.translate(web_evidence.SAME_SIGN)
         text = line.format(value) + "\n"
         first, size = text.index(value), len(value)
         assert is_whole(text, first, first + size, "압력"), value

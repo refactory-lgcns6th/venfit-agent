@@ -28,6 +28,8 @@ from .rfq_mail import Input, flat
 logger = logging.getLogger(__name__)
 
 SPEC = "product_spec"
+# The definition of SPEC whose value is a list of names and values (T-30).
+SPEC_VERSION = 3
 HOMEPAGE = "official_homepage"
 TOOLS = frozenset({"T-11", "T-12"})
 # Seconds. The backend gives a reserved vendor to another run after 10 minutes.
@@ -50,17 +52,8 @@ SNIPPET_CHARS = 1_000
 MIN_SNIPPET_LETTERS = 5
 # The backend adds these lines around a page. They are not the vendor's words.
 WRAPPED = re.compile(r"(?:[^\n]*\n\[외부 자료 시작[^\n]*|<data>)\n(.*)\n[^\n]*", re.DOTALL)
-# A value must fill its place: from a label or the start of a line or table cell, to the end of it.
-# Anything else next to it may belong to the value, such as "~ 80 ℃", "/㎠" or "이하".
-# The end of the page ends no value: T-12 joins a page into one line for now.
-GAP = r"[^\S\n\t]*"
-STARTS = re.compile(rf"(?:\A|[\n\t|=(]|(?<!\d)(?<!\d\s):){GAP}\Z")
-# No spaces, or "/분 강도:" after "10 L" looks like the next item.
-LABEL = r"[^\W\d][^\s:,;/|]{0,30}:"
-ENDS = re.compile(rf"\)?{GAP}(?:\([^()\n]*\){GAP})?(?:\.?{GAP}[\n\t|]|[,;/]{GAP}{LABEL})")
-# Digits are left out, as in "KS B 2308:2019".
-NEXT_ITEM = re.compile(r"\s[^\W\d][^\d\n:,;/|]{0,30}:")
-NUMBER = re.compile(r"[\d\s.,~/×*±+-]+")
+# The name of another item inside a value. Digits are left out, as in "KS B 2308:2019".
+NEXT_ITEM = re.compile(r"(?:^|\s)[^\W\d][^\d\n:,;/|]{0,30}:")
 # Pages write one sign in several ways. Each is one character, so positions stay the same.
 SAME_SIGN = {code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)} | str.maketrans(
     "∼〜˜−–—―‐‑‒⁄∕✕✖╳≦≧∙⋅ㆍ・", "~~~-------//×××≤≥····"
@@ -299,19 +292,33 @@ def spans(words: str, text: str) -> list[tuple[int, int]]:
 
 
 def is_whole(text: str, start: int, end: int, name: str) -> bool:
-    """Whether the value of the spec is all of start:end. A doubtful case is not."""
-    value, text = text[start:end].translate(SAME_SIGN), text.translate(SAME_SIGN)
-    before = text[max(0, start - 200) : start]
-    label = re.sub(r"\([^()\n]*\)\s*\Z", "", before)
-    named = "".join(label.split()).casefold().endswith("".join(name.split()).casefold())
-    if value.count("(") != value.count(")") or NEXT_ITEM.search(value):
+    """Whether start:end is all that a line or a table cell says about the spec.
+
+    Nothing inside a line is taken for the end of a value. "/", "," and "|" also stand in values.
+    The text has one form of each sign (SAME_SIGN).
+    """
+    value = text[start:end]
+    line = text.rfind("\n", 0, start) + 1
+    *cells, label = text[line:start].split("\t")
+    rest = re.compile(r"[^\S\n\t]*\.?[^\S\n\t]*([\n\t])").match(text, end)
+    if not rest or re.search(r"[\n\t]", value) or NEXT_ITEM.search(value):
         return False
-    if not (STARTS.search(before) or named) or not ENDS.match(text, end):
+    # A range, a size or a list can go on in the next line.
+    after = text[rest.end() : rest.end() + 20].lstrip()
+    if value[-1] in "~×±/," or after.startswith(("~", "×", "±", "/")):
         return False
-    # A range or a size can go on in the next line, and a unit in parentheses.
-    if before.rstrip()[-1:] in {*"~×±/"} or re.compile(r"\s*[~×±/]\s*[+-]?\d").match(text, end):
-        return False
-    return not (NUMBER.fullmatch(value) and re.compile(rf"{GAP}[()]").match(text, end))
+    if label.strip():
+        if label.rstrip()[-1] not in ":=":
+            return False
+    elif cells:
+        label = cells[-1]
+    else:
+        # The line above names the value only when neither line is a row of a table.
+        label = text[:line].removesuffix("\n").rpartition("\n")[2]
+        if "\t" in label or rest[1] == "\t":
+            return False
+    label = re.sub(r"(\([^()]*\))?\s*[:=]?\s*\Z", "", label)
+    return "".join(label.split()).casefold().endswith("".join(name.split()).casefold())
 
 
 def is_vendors(page: dict, listing: Listing, homepage: str | None) -> bool:
@@ -337,7 +344,8 @@ def check(claim: Claim, listing: Listing, read: dict[str, dict], homepage: str |
     text = page["text"]
     if not (quoted := spans(claim.snippet, text)):
         return "snippet이 페이지에 그대로 있지 않다."
-    values = [v for v in spans(claim.value, text) if is_whole(text, *v, claim.specName)]
+    signs = text.translate(SAME_SIGN)
+    values = [v for v in spans(claim.value, text) if is_whole(signs, *v, claim.specName)]
     inside = [
         (start, end, value)
         for start, end in quoted
@@ -345,7 +353,7 @@ def check(claim: Claim, listing: Listing, read: dict[str, dict], homepage: str |
         if start <= value[0] and value[1] <= end
     ]
     if not inside:
-        return "value가 snippet 안에 없거나 적힌 값의 일부다. 규격 이름 뒤부터 끝까지 옮긴다."
+        return "value가 snippet 안에 없거나 적힌 값의 일부다. 규격 이름 뒤부터 줄이나 칸의 끝까지 옮긴다."
     start, end, value = inside[0]
     # Whole lines keep words such as "옵션" that change what the value means.
     line_end = text.find("\n", end)
@@ -476,6 +484,7 @@ async def save(client: ToolClient, state: RunState, reserved: Reservation, found
     }
     if evidence := found.evidence:
         payload |= {
+            "metaVersion": SPEC_VERSION,
             "result": "FOUND",
             # The shape of the specs the common data already has.
             "value": [{"name": name, "value": v} for name, v in evidence.values.items()],
