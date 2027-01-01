@@ -284,13 +284,12 @@ class Backend:
         return {"evalCandidateId": str(uuid4())}
 
     def run(self):
-        asyncio.run(recommend(self.steps, self.tools, SCOPE, RUN, "볼 밸브"))
+        asyncio.run(recommend(self.steps, self.tools, SCOPE, RUN, "볼 밸브", "test-embedding"))
         return self.saved
 
 
 @pytest.fixture
-def backend(tmp_path, monkeypatch):
-    monkeypatch.setenv("TERM_EMBEDDING_MODEL_ID", "test-embedding")
+def backend(tmp_path):
     return lambda *args, **kwargs: Backend(tmp_path, *args, **kwargs)
 
 
