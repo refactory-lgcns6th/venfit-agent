@@ -50,19 +50,13 @@ SNIPPET_CHARS = 1_000
 MIN_SNIPPET_LETTERS = 5
 # The backend adds these lines around a page. They are not the vendor's words.
 WRAPPED = re.compile(r"(?:[^\n]*\n\[외부 자료 시작[^\n]*|<data>)\n(.*)\n[^\n]*", re.DOTALL)
-SIGNS = "~/×*±-"
-# Signs next to a match that the page's value is longer: a range, a size, a fraction or a unit.
-LONGER_ANY = re.compile(r"[^\S\n]*~[^\S\n]*[A-Za-z]*\d|(?:…|\.{2,3})\d")
-LONGER_SIZE = re.compile(
-    r"[^\S\n]*(?:[xX×*][^\S\n]*\d|이상|이하|초과|미만|에서|부터|까지|내지|to\b)"
-)
-LONGER_NUMBER = re.compile(r"[^\S\n]*[±-][^\S\n]*\d|/[A-Za-z]|[·²³]")
-LONGER_BEFORE = re.compile(
-    r"(?:(?:[±<>≤≥]|에서|부터|내지|\bto)[^\S\n]*|-|\d(?:/|…|\.{2,3})"
-    r"|\d[^\S\n]*[A-Za-zμ℃°%㎜㎝]{0,3}[^\S\n]*[xX×*-][^\S\n]*)\Z"
-)
-BARE = re.compile(r"[\d\s.,~/×±-]+[천만억]?")
-BARE_END = re.compile(r"[^\S\n]*(?:\Z|[\n.,;|)\]])")
+# A value must fill its place: from a label or the start of a line or table cell, to the end of it.
+# Anything else next to it may belong to the value, such as "~ 80 ℃", "/㎠" or "이하".
+GAP = r"[^\S\n\t]*"
+STARTS = re.compile(rf"(?:\A|[\n\t|=(]|(?<!\d)(?<!\d\s):){GAP}\Z")
+LABEL = r"[^\W\d][^\n:,;/|]{0,30}:"
+ENDS = re.compile(rf"\)?{GAP}(?:\([^()\n]*\){GAP})?(?:\.?{GAP}(?:\Z|[\n\t|])|[,;/]{GAP}{LABEL})")
+NUMBER = re.compile(r"[\d\s.,~/×*±+-]+")
 # Pages write one sign in several ways. Each is one character, so positions stay the same.
 SAME_SIGN = {code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)} | str.maketrans(
     "∼〜˜−–—―‐‑‒⁄∕✕✖╳≦≧∙⋅ㆍ・", "~~~-------//×××≤≥····"
@@ -174,7 +168,8 @@ INSTRUCTIONS = f"""\
 
 specs에는 읽은 페이지에서 확인한 규격만 넣는다.
 - specName: 찾을 규격 이름을 입력 그대로 옮긴다.
-- value: 페이지에 적힌 값을 단위까지 글자 그대로 옮긴다. 환산하거나 고치지 않는다.
+- value: 규격 이름 뒤에 적힌 값을 단위, 범위, "이하" 같은 조건까지 글자 그대로 모두 옮긴다.
+  일부만 옮기거나 환산하거나 고치지 않는다.
 - url: 그 값을 읽은 페이지의 주소
 - snippet: 규격 이름과 값이 함께 나온 부분을 페이지에서 글자 그대로 옮긴다.
 같은 업체의 같은 상품에 적힌 값만 쓴다. 다른 모델, 옵션, 예정이거나 문의가 필요한 값은 넣지 않는다.
@@ -293,33 +288,26 @@ def warn(scope: RunContext, action: str, exc: Exception) -> None:
 
 
 def spans(words: str, text: str) -> list[tuple[int, int]]:
-    """Where the words stand in the text, in any spacing, without cutting a word or a value."""
-    words, text = words.translate(SAME_SIGN), text.translate(SAME_SIGN)
-    if not (parts := words.split()):
-        return []
-    before, after = r"(?<!\d[,.-])(?:(?<!\w)|(?![\w,.-]))", r"(?![,.-]?\d|[A-Za-z])"
-    found = re.finditer(before + r"\s+".join(map(re.escape, parts)) + after, text)
-    return [match.span() for match in found if not is_cut(text, *match.span())]
+    """Where the words stand in the text, in any spacing."""
+    pattern = r"\s+".join(map(re.escape, words.translate(SAME_SIGN).split()))
+    found = re.finditer(pattern, text.translate(SAME_SIGN)) if pattern else ()
+    return [match.span() for match in found]
 
 
-def is_cut(text: str, start: int, end: int) -> bool:
-    """A doubtful case counts as cut: an unknown value is better than a wrong one."""
-    value, before = text[start:end], text[max(0, start - 20) : start]
-    if LONGER_ANY.match(text, end) or re.search(r"~[^\S\n]*\Z", before):
-        return True
-    if value[0] in SIGNS and re.search(r"\d[^\S\n]*[A-Za-zμ℃°%㎜㎝]{0,3}[^\S\n]*\Z", before):
-        return True
-    if value[-1] in SIGNS and re.compile(r"[^\S\n]*\d").match(text, end):
-        return True
-    if (value[0].isdigit() or value[-1].isdigit()) and LONGER_SIZE.match(text, end):
-        return True
-    if not value[0].isdigit():
+def is_whole(text: str, start: int, end: int, name: str) -> bool:
+    """Whether the value of the spec is all of start:end. A doubtful case is not."""
+    value, text = text[start:end].translate(SAME_SIGN), text.translate(SAME_SIGN)
+    before = text[max(0, start - 200) : start]
+    label = re.sub(r"\([^()\n]*\)\s*\Z", "", before)
+    named = "".join(label.split()).casefold().endswith("".join(name.split()).casefold())
+    if value.count("(") != value.count(")"):
         return False
-    if LONGER_NUMBER.match(text, end) or LONGER_BEFORE.search(before):
-        return True
-    if re.match(r"\d+/\d", value) and re.search(r"\d[^\S\n]*\Z", before):
-        return True  # 1 1/2
-    return bool(BARE.fullmatch(value)) and not BARE_END.match(text, end)
+    if not (STARTS.search(before) or named) or not ENDS.match(text, end):
+        return False
+    # A range or a size can go on in the next line, and a unit in parentheses.
+    if before.rstrip()[-1:] in {*"~×±/"} or re.compile(r"\s*[~×±/]\s*[+-]?\d").match(text, end):
+        return False
+    return not (NUMBER.fullmatch(value) and re.compile(rf"{GAP}[()]").match(text, end))
 
 
 def is_vendors(page: dict, listing: Listing, homepage: str | None) -> bool:
@@ -345,7 +333,7 @@ def check(claim: Claim, listing: Listing, read: dict[str, dict], homepage: str |
     text = page["text"]
     if not (quoted := spans(claim.snippet, text)):
         return "snippet이 페이지에 그대로 있지 않다."
-    values = spans(claim.value, text)
+    values = [v for v in spans(claim.value, text) if is_whole(text, *v, claim.specName)]
     inside = [
         (start, end, value)
         for start, end in quoted
@@ -353,7 +341,7 @@ def check(claim: Claim, listing: Listing, read: dict[str, dict], homepage: str |
         if start <= value[0] and value[1] <= end
     ]
     if not inside:
-        return "value가 단위까지 그대로 snippet 안에 있지 않다."
+        return "value가 snippet 안에 없거나 적힌 값의 일부다. 규격 이름 뒤부터 끝까지 옮긴다."
     start, end, value = inside[0]
     # Whole lines keep words such as "옵션" that change what the value means.
     line_end = text.find("\n", end)

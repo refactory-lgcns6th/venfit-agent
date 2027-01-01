@@ -15,7 +15,7 @@ from venfit_agent.harness import RunContext
 from venfit_agent.harness.model import chat_model
 from venfit_agent.harness.permissions import PermissionDeniedError, ToolGrant, role_permissions
 from venfit_agent.tools import web_evidence
-from venfit_agent.tools.web_evidence import Listing, collect, researcher, spans
+from venfit_agent.tools.web_evidence import Listing, collect, is_whole, researcher, spans
 
 from .fakes.chat import FixedChatModel
 from .fakes.converse import call_tool, text
@@ -547,54 +547,96 @@ def test_saved_snippet_is_short_enough(run):
     assert evidence.values == {"재질": "SUS304L"}
 
 
-def test_values_are_matched_without_cutting_words_or_numbers():
-    page = "재질 SUS304L, 온도 -10 ℃, 두께 10\u00a0 mm, 압력 1,000 kPa, DN25 PN16"
-    for cut in ("SUS304", "10 ℃", "10", "000 kPa", "1", "PN1", " "):
-        assert not spans(cut, page), cut
-    for whole in ("SUS304L", "-10 ℃", "10 mm", "1,000 kPa", "DN25"):
-        assert len(spans(whole, page)) == 1, whole
+def taken(value, page, name):
+    return any(is_whole(page, *span, name) for span in spans(value, page))
 
 
 @pytest.mark.parametrize(
-    ("page", "whole", "cuts"),
+    ("page", "value"),
     [
-        ("호칭 1/2 inch", "1/2 inch", ("2 inch", "1", "1/2", "/2 inch")),
-        ("호칭 1 1/2 inch", "1 1/2 inch", ("1/2 inch", "1")),
-        ("압력 0.5 ~ 1.0 MPa", "0.5 ~ 1.0 MPa", ("1.0 MPa", "0.5", "0.5 ~", "~ 1.0 MPa")),
-        ("압력 0.5~1.0 MPa", "0.5~1.0 MPa", ("1.0 MPa", "0.5", "0.5~", "~1.0 MPa")),
-        ("압력 0.5 MPa - 1.0 MPa", "0.5 MPa - 1.0 MPa", ("0.5 MPa", "0.5 MPa -", "- 1.0 MPa")),
-        ("호칭 DN15 ~ DN50", "DN15 ~ DN50", ("DN15", "DN50")),
-        ("크기 10×20 mm", "10×20 mm", ("10", "20 mm")),
-        ("크기 10 mm x 20 mm", "10 mm x 20 mm", ("10 mm", "20 mm")),
-        ("나사 M8 × 1.25", "M8 × 1.25", ("M8", "1.25")),
-        ("두께 10 ± 0.5 mm", "10 ± 0.5 mm", ("10", "0.5 mm")),
-        ("수명 10만 회", "10만 회", ("10", "10만")),
-        ("압력 ≤ 10 MPa", "≤ 10 MPa", ("10 MPa",)),
-        ("압력 10 MPa 이하", "10 MPa 이하", ("10 MPa", "10")),
-        ("압력 5 MPa에서 10 MPa까지", "5 MPa에서 10 MPa까지", ("5 MPa", "10 MPa")),
-        ("압력 5 to 10 MPa", "5 to 10 MPa", ("5", "10 MPa")),
-        ("압력 0.5...1.0 MPa", "0.5...1.0 MPa", ("0.5", "1.0 MPa")),
-        *((f"압력 0.5{sign}1.0 MPa", "0.5~1.0 MPa", ("0.5", "1.0 MPa")) for sign in "～∼〜˜"),
-        *((f"압력 0.5{sign}1.0 MPa", "0.5-1.0 MPa", ("0.5", "1.0 MPa")) for sign in "−–—―‐‑‒－"),
-        *((f"호칭 1{sign}2 inch", "1/2 inch", ("1", "2 inch")) for sign in "／⁄∕"),
-        ("크기 １０✕２０ mm", "10×20 mm", ("10", "20 mm")),
-        ("압력 ≦ 10 MPa", "≤ 10 MPa", ("10 MPa",)),
-        ("유속 10 m/s", "10 m/s", ("10 m",)),
-        ("토크 5 N·m", "5 N·m", ("5 N",)),
-        ("면적 10 mm²", "10 mm²", ("10 mm",)),
-        ("무게 5 (kg)", "5 (kg)", ("5",)),
+        ("재질: SUS304L", "SUS304L"),
+        ("재질 : SUS304L, 압력: 1 MPa", "SUS304L"),
+        ("재질 SUS304L", "SUS304L"),
+        ("본체 재질\nSUS304L\n압력", "SUS304L"),
+        ("재질\tSUS304L\t비고", "SUS304L"),
+        ("| 재질 | SUS304L |", "SUS304L"),
+        ("재질：SUS304L｜압력：1 MPa", "SUS304L"),
+        ("재질은 다음과 같음 (SUS304L)", "SUS304L"),
+        ("재질: SUS304L.", "SUS304L"),
+        ("전압: 220 V (단상)", "220 V"),
+        ("두께: 10\u00a0 mm / 폭: 20 mm", "10 mm"),
+        ("압력(MPa): 10", "10"),
+        ("압력(MPa) 10", "10"),
+        ("최고 사용압력 1.0 MPa", "1.0 MPa"),
+        ("온도: -20℃ ~ +80℃", "-20℃ ~ +80℃"),
+        ("압력: 0.5∼1.0 MPa", "0.5~1.0 MPa"),
+        ("압력: 10 MPa 이하", "10 MPa 이하"),
+        ("호칭: 1 1/2 inch", "1 1/2 inch"),
+        ("압력: 1,000 kgf/㎠", "1,000 kgf/㎠"),
     ],
 )
-def test_part_of_a_range_size_or_unit_is_not_the_value(page, whole, cuts):
-    assert len(spans(whole, page)) == 1
+def test_value_that_fills_its_place_is_taken(page, value):
+    for name in ("재질", "전압", "두께", "사용 압력", "압력", "온도", "호칭"):
+        if name.replace(" ", "") in page.replace(" ", ""):
+            assert taken(value, page, name)
+            break
+    else:
+        pytest.fail("규격 이름이 없는 사례")
+
+
+@pytest.mark.parametrize(
+    ("page", "cuts"),
+    [
+        ("재질: SUS304L", ("SUS304", "304L")),
+        ("재질: SUS304 또는 SUS316", ("SUS304", "SUS316")),
+        ("재질: SUS304, 황동", ("SUS304", "황동")),
+        ("재질: SUS304 / SUS316", ("SUS304", "SUS316")),
+        ("호칭: 1 1/2 inch", ("1", "1/2", "1/2 inch", "2 inch", "/2 inch")),
+        ("호칭: DN15 ~ DN50", ("DN15", "DN50", "15")),
+        ("압력: 0.5 ~ 1.0 MPa", ("0.5", "0.5 ~", "~ 1.0 MPa", "1.0 MPa", "0.5 ~ 1.0")),
+        ("압력: 0.5～1.0 MPa", ("0.5", "1.0 MPa")),
+        ("압력: 0.5 ~\n1.0 MPa", ("0.5", "1.0 MPa")),
+        ("압력: 0.5\n~ 1.0 MPa", ("0.5", "1.0 MPa")),
+        ("압력: 10 MPa 이하", ("10", "10 MPa")),
+        ("압력: 10 MPa max", ("10 MPa",)),
+        ("압력: 최대 10 MPa", ("10 MPa",)),
+        ("압력: (10) MPa", ("10",)),
+        ("압력: 10 (MPa)", ("10",)),
+        ("압력: 1,000 kgf/㎠", ("1", "000 kgf/㎠", "1,000", "1,000 kgf")),
+        ("온도: -20℃ ~ +80℃", ("-20℃", "20℃", "80℃", "+80℃")),
+        ("온도 - 5 ℃", ("5 ℃",)),
+        ("크기: 10㎛×20㎛", ("10㎛", "20㎛")),
+        ("크기: 10인치 x 20인치", ("10인치", "20인치")),
+        ("크기: 10, 20, 30 mm", ("10", "20", "30 mm")),
+        ("두께: 10 ± 0.5 mm", ("10", "0.5 mm")),
+        ("비율: 1 : 2", ("1", "2")),
+        ("수명: 10만 회", ("10", "10만")),
+        ("유량: 10 L/분", ("10 L",)),
+        ("면적: 10 mm²", ("10 mm",)),
+        ("토크: 5 N·m", ("5 N",)),
+    ],
+)
+def test_part_of_a_value_is_not_taken(page, cuts):
     for cut in cuts:
-        assert not spans(cut, page), cut
+        assert not taken(cut, page, page.split(":")[0].split()[0]), cut
 
 
-def test_separators_around_a_value_do_not_cut_it():
-    page = "* 재질: SUS304L - 주물\n25 mm / 10 MPa\n수량(개): 10\n최고 압력 - 5 MPa, 두께 3\n~ 끝"
-    for whole in ("재질: SUS304L", "SUS304L", "25 mm", "10 MPa", "수량(개): 10", "5 MPa", "3"):
-        assert len(spans(whole, page)) == 1, whole
+@pytest.mark.parametrize(
+    "line", ["압력: {}", "압력 {}", "압력\t{}\t비고", "압력\n{}\n비고", "압력: {} / 폭: 3 mm"]
+)
+def test_no_part_of_a_value_is_ever_taken(line):
+    values = """-20℃ ~ +80℃|-29 ~ +180℃|10 kgf/㎠|10㎛×20㎛|10인치×20인치|1-1/2"|0.5～1.0 MPa
+5 to 10 MPa|10 MPa 이내|약 10만 회|SUS304 또는 SUS316|SUS304, SUS316L|AC 220V, 60Hz|M8×1.25
+10 ± 0.5 mm|1,000.5 kPa|≤ 10 MPa|5 N·m|12:1|0.1…0.5 mm|100–240 VAC|ISO 9001:2015"""
+    for value in re.split(r"[|\n]", values):
+        text = line.format(value)
+        first, size = text.index(value), len(value)
+        assert is_whole(text, first, first + size, "압력"), value
+        for start in range(size):
+            for end in range(start + 1, size + 1):
+                part = value[start:end]
+                if part not in (value, value.strip()) and part == part.strip():
+                    assert not is_whole(text, first + start, first + end, "압력"), (value, part)
 
 
 def test_failures_are_logged_without_queries_or_page_text(run, caplog):
