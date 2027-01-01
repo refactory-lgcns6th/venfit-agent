@@ -101,7 +101,7 @@ def use(name, **args):
 
 
 def answer(*claims, ambiguous=False):
-    return {"specs": claims, "ambiguous": ambiguous}
+    return {"specs": claims, "items": [], "ambiguous": ambiguous}
 
 
 def plan(*steps):
@@ -199,7 +199,11 @@ def test_targets_without_a_call_number_are_not_researched(run):
 
 
 def test_only_reserved_listings_are_researched(run):
-    target = {"vendorId": "102", "productModelRef": "listing_item:2"}
+    target = {
+        "vendorId": "102",
+        "metaCodes": ["product_spec"],
+        "productModelRef": "listing_item:2",
+    }
     found = run(Backend(targets=[target]), plan(answer()), GAON, NARAE)
     assert [result.listing for result in found.results] == [NARAE]
     with pytest.raises(ValueError, match="요청하지 않은 대상"):
@@ -207,7 +211,11 @@ def test_only_reserved_listings_are_researched(run):
 
 
 def test_reserved_vendor_id_may_be_a_number(run):
-    backend = Backend(targets=[{"vendorId": 101, "productModelRef": "listing_item:1"}])
+    backend = Backend(
+        targets=[
+            {"vendorId": 101, "metaCodes": ["product_spec"], "productModelRef": "listing_item:1"}
+        ]
+    )
     assert run(backend, by_url(MATERIAL)).results[0].saved
     assert backend.saved["101"]["result"] == "FOUND"
 

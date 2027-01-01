@@ -1,0 +1,424 @@
+"""Supply kind, material and application: what is reserved, believed and saved for each item."""
+
+import json
+import time
+from dataclasses import replace
+
+import pytest
+
+from venfit_agent.tools import web_evidence
+
+from .test_web_evidence import (
+    GAON,
+    MATERIAL,
+    PAGE,
+    PRESSURE,
+    SEARCH,
+    URL,
+    Backend,
+    answer,
+    fail,
+    plan,
+    run,  # noqa: F401
+    use,
+)
+
+ITEMS = ("product_spec", "supply_kind", "product_material", "product_application")
+ALL = replace(GAON, items=ITEMS)
+ROWS = "적용 분야: 반도체, 식품\n제조사: (주)가온정밀\n총판: 가온정밀\n"
+FULL = f"{PAGE}\n{ROWS}"
+OTHER = "https://shop.example/vv-100"
+
+
+def fact(item, value, snippet, url=URL):
+    return {"item": item, "value": value, "url": url, "snippet": snippet}
+
+
+FACTS = [
+    fact("소재", "SUS304L", "재질: SUS304L"),
+    fact("적용 분야", "반도체, 식품", "적용 분야: 반도체, 식품"),
+    fact("공급 형태", "(주)가온정밀", "제조사: (주)가온정밀"),
+    fact("공급 형태", "가온정밀", "총판: 가온정밀"),
+]
+
+
+class Items(Backend):
+    """Keeps what is saved by item. refused holds the items T-30 fails to save."""
+
+    refused = ()
+
+    def answer(self, path, headers, body):
+        if not path.endswith("/observations"):
+            return super().answer(path, headers, body)
+        item = body["metaCode"]
+        assert item not in self.saved, "한 항목은 한 번만 저장한다"
+        if item in self.refused:
+            return fail(503)
+        self.saved[item] = body
+        return {"data": {"vendorMetaId": "m", "evidenceId": "e" if "value" in body else None}}
+
+
+def told(*facts, specs=(), urls=(URL,)):
+    reads = [use("T-12", url=url) for url in urls]
+    return plan(SEARCH, *reads, answer(*specs) | {"items": facts})
+
+
+def found(run, item, page, *facts, listing=GAON):  # noqa: F811
+    """What is saved for one item: the value, or the reason there is none."""
+    pages = page if isinstance(page, dict) else {URL: page}
+    backend = Items(pages)
+    run(backend, told(*facts, urls=pages), replace(listing, items=(item,)))
+    [(code, body)] = backend.saved.items()
+    assert code == item
+    return body.get("value") or body["unresolvedReason"]
+
+
+def test_items_of_a_listing_share_one_call_and_are_saved_apart(run):  # noqa: F811
+    backend = Items({URL: FULL})
+    collected = run(backend, told(*FACTS, specs=[MATERIAL, PRESSURE]), ALL)
+    [reserved] = backend.sent("/metadata/collect")
+    assert [target["metaCodes"] for target in reserved["targets"]] == [list(ITEMS)]
+    assert [result.item for result in collected.results] == list(ITEMS)
+    assert all(result.saved for result in collected.results)
+    assert {item: (body["metaVersion"], body["value"]) for item, body in backend.saved.items()} == {
+        "product_spec": (
+            3,
+            [{"name": "재질", "value": "SUS304L"}, {"name": "압력", "value": "10 MPa"}],
+        ),
+        "supply_kind": (2, ["제조", "유통"]),
+        "product_material": (2, ["SUS304L"]),
+        "product_application": (2, ["반도체", "식품"]),
+    }
+    assert backend.saved["supply_kind"]["snippet"] == "제조사: (주)가온정밀\n총판: 가온정밀"
+    assert backend.saved["product_material"]["snippet"] == "재질: SUS304L"
+    assert len(backend.sent("/web/search")) == 1
+
+
+def test_model_is_asked_only_for_the_reserved_items(run):  # noqa: F811
+    asked, steps = [], told(*FACTS, specs=[MATERIAL])
+
+    def reply(messages):
+        asked.append(json.loads(messages[1].text))
+        return steps(messages)
+
+    target = {"vendorId": "101", "productModelRef": "listing_item:1"}
+    backend = Items({URL: FULL}, targets=[target | {"metaCodes": ["product_material"]}])
+    collected = run(backend, reply, ALL)
+    assert asked[0] == {
+        "업체": "(주)가온정밀",
+        "상품": "볼 밸브 VV-100",
+        "찾을 항목": ["소재"],
+    }
+    assert backend.saved.keys() == {"product_material"}
+    assert [result.item for result in collected.results] == ["product_material"]
+
+    with pytest.raises(ValueError, match="요청하지 않은 대상"):
+        run(Items(targets=[target | {"metaCodes": ["product_material"]}]), reply, GAON)
+
+
+def test_waiting_items_are_told(run):  # noqa: F811
+    target = {"vendorId": "101", "productModelRef": "listing_item:1"}
+    backend = Items(
+        {URL: FULL},
+        targets=[target | {"metaCodes": ["product_material"]}],
+        waitingTargets=[target | {"metaCodes": ["supply_kind"]}],
+    )
+    assert run(backend, told(*FACTS), ALL).waiting == [replace(GAON, items=("supply_kind",))]
+
+
+def test_missing_or_unsaved_item_does_not_stop_the_others(run):  # noqa: F811
+    backend = Items({URL: FULL})
+    backend.refused = ("product_application",)
+    collected = run(backend, told(*FACTS[:2], specs=[MATERIAL]), ALL)
+    assert {result.item: (result.saved, result.reason) for result in collected.results} == {
+        "product_spec": (True, None),
+        "supply_kind": (True, "NO_RESULT"),
+        "product_material": (True, None),
+        "product_application": (False, None),
+    }
+    assert backend.saved["supply_kind"]["unresolvedReason"] == "NO_RESULT"
+    assert "metaVersion" not in backend.saved["supply_kind"]
+
+
+def test_used_up_reservations_are_a_reason_for_every_item(run):  # noqa: F811
+    backend = Items()
+    backend.answer = lambda *_: fail(429, "METADATA_LIMIT_REACHED")
+    results = run(backend, told(), ALL).results
+    assert [(result.item, result.reason) for result in results] == [
+        (item, "LIMIT_REACHED") for item in ITEMS
+    ]
+
+
+def test_listing_that_stays_ambiguous_has_no_item(run):  # noqa: F811
+    backend = Items({URL: FULL})
+    run(backend, plan(SEARCH, use("T-12", url=URL), answer(ambiguous=True)), ALL)
+    assert {body["unresolvedReason"] for body in backend.saved.values()} == {"AMBIGUOUS"}
+    assert backend.saved.keys() == set(ITEMS)
+
+
+LAYOUTS = ["{}: {}", "{}\t{}", "{}\n{}", "1. {} : {}", "비고\t없음\t{}\t{}", "{}:\t{}"]
+NAMES = {
+    "product_material": ("소재", ["소재", "재질", "재료", "Material", "MATERIAL", "소 재"]),
+    "product_application": (
+        "적용 분야",
+        ["적용 분야", "적용분야", "응용 분야", "사용 분야", "용도", "Application"],
+    ),
+}
+
+
+@pytest.mark.parametrize("layout", LAYOUTS)
+@pytest.mark.parametrize(
+    ("item", "name"), [(item, name) for item, (_, names) in NAMES.items() for name in names]
+)
+def test_item_is_found_under_each_of_its_names(run, item, name, layout):  # noqa: F811
+    row = layout.format(name, "스테인리스강")
+    page = f"가온정밀 VV-100\n{row}\n"
+    assert found(run, item, page, fact(NAMES[item][0], "스테인리스강", row)) == ["스테인리스강"]
+
+
+@pytest.mark.parametrize("layout", LAYOUTS)
+@pytest.mark.parametrize(
+    ("item", "name"),
+    [
+        ("product_material", "코팅 소재"),
+        ("product_material", "소재(옵션)"),
+        ("product_material", "소재 등급"),
+        ("product_material", "적용 분야"),
+        ("product_application", "적용 분야 외"),
+        ("product_application", "금지 용도"),
+        ("product_application", "소재"),
+    ],
+)
+def test_item_is_not_taken_from_another_name(run, item, name, layout):  # noqa: F811
+    row = layout.format(name, "스테인리스강")
+    page = f"가온정밀 VV-100\n{row}\n"
+    claim = fact(NAMES[item][0], "스테인리스강", row)
+    assert found(run, item, page, claim) == "NO_RESULT"
+
+
+@pytest.mark.parametrize(
+    ("value", "saved"),
+    [
+        ("SUS304", ["SUS304"]),
+        ("SUS304, 황동,PTFE", ["SUS304", "황동", "PTFE"]),
+        ("SUS304， 황동、PTFE", ["SUS304", "황동", "PTFE"]),
+        ("SUS304, 황동, SUS304", ["SUS304", "황동"]),
+        # These stand inside the name of one material.
+        ("SUS304/SUS316", ["SUS304/SUS316"]),
+        ("스테인리스(SUS304, SUS316), 황동", ["스테인리스(SUS304, SUS316)", "황동"]),
+        ("AL6061,6063 합금", ["AL6061,6063 합금"]),
+    ],
+)
+def test_listed_values_are_saved_one_by_one(run, value, saved):  # noqa: F811
+    page = f"가온정밀 VV-100\n소재: {value}\n"
+    assert found(run, "product_material", page, fact("소재", value, f"소재: {value}")) == saved
+
+
+@pytest.mark.parametrize(
+    ("item", "value", "saved"),
+    [
+        ("소재", "SUS304 용도 배관용", "NO_RESULT"),
+        ("소재", "SUS304 압력 10 MPa", "NO_RESULT"),
+        ("소재", "본체: SUS304", "NO_RESULT"),
+        ("적용 분야", "배관 제조사 가온정밀", "NO_RESULT"),
+        # The same words are also part of a value.
+        ("적용 분야", "반도체 소재", ["반도체 소재"]),
+        ("적용 분야", "배관, 압력 용기", ["배관", "압력 용기"]),
+    ],
+)
+def test_value_with_another_item_is_not_taken(run, item, value, saved):  # noqa: F811
+    page = f"가온정밀 VV-100\n{item}: {value}\n"
+    code = {name: code for code, (name, _) in NAMES.items()}[item]
+    assert found(run, code, page, fact(item, value, f"{item}: {value}")) == saved
+
+
+def test_page_must_be_read_and_the_vendors(run):  # noqa: F811
+    page, row = "VV-100\n소재: SUS304L\n", "소재: SUS304L"
+    assert found(run, "product_material", page, fact("소재", "SUS304L", row)) == "NO_RESULT"
+    page = f"가온정밀 {page}"
+    unread = fact("소재", "SUS304L", row, OTHER)
+    assert found(run, "product_material", page, unread) == "NO_RESULT"
+
+
+def test_part_of_a_list_is_not_the_value(run):  # noqa: F811
+    claim = fact("적용 분야", "반도체", "적용 분야: 반도체, 식품")
+    assert found(run, "product_application", FULL, claim) == "NO_RESULT"
+
+
+@pytest.mark.parametrize(
+    ("title", "item_name", "saved"),
+    [
+        ("VV-100", "볼 밸브 VV-100", True),
+        ("vv-100은 배관용", "볼 밸브 VV-100", True),
+        ("ＶＶ－100", "볼 밸브 VV-100", True),
+        ("[VV-100]", "볼 밸브(VV-100)", True),
+        ("VV-1000", "볼 밸브 VV-100", False),
+        ("VV-100-A", "볼 밸브 VV-100", False),
+        ("AVV-100", "볼 밸브 VV-100", False),
+        ("X-VV-100", "볼 밸브 VV-100", False),
+        ("VV-100", "볼 밸브 VV-100 25A", False),
+        ("VV-100 25A", "볼 밸브 VV-100 25A", True),
+        ("볼 밸브", "볼밸브", True),
+        ("게이트 밸브", "볼 밸브", False),
+    ],
+)
+def test_page_must_name_the_product(run, title, item_name, saved):  # noqa: F811
+    page = f"가온정밀 {title}\n소재: SUS304L\n"
+    listing = replace(GAON, item_name=item_name)
+    claim = fact("소재", "SUS304L", "소재: SUS304L")
+    told_value = found(run, "product_material", page, claim, listing=listing)
+    assert told_value == (["SUS304L"] if saved else "NO_RESULT")
+
+
+@pytest.mark.parametrize(
+    ("rows", "saved"),
+    [
+        ("VV-200\n소재: 황동", "CONFLICT"),
+        ("재질\t황동", "CONFLICT"),
+        ("Material\n황동", "CONFLICT"),
+        ("재질: sus304l", ["SUS304L"]),
+        ("재질: SUS304L.", ["SUS304L"]),
+        ("코팅 소재: 황동", ["SUS304L"]),
+        ("소재", ["SUS304L"]),
+    ],
+)
+def test_page_with_two_values_is_a_conflict(run, rows, saved):  # noqa: F811
+    page = f"가온정밀 VV-100\n소재: SUS304L\n{rows}\n"
+    claim = fact("소재", "SUS304L", "소재: SUS304L")
+    assert found(run, "product_material", page, claim) == saved
+
+
+@pytest.mark.parametrize(("other", "saved"), [("탄소강", "CONFLICT"), ("sus304l", ["SUS304L"])])
+def test_sources_with_two_values_are_a_conflict(run, other, saved):  # noqa: F811
+    pages = {url: f"가온정밀 VV-100\n소재: {v}\n" for url, v in ((URL, "SUS304L"), (OTHER, other))}
+    facts = [fact("소재", "SUS304L", "소재: SUS304L"), fact("소재", other, f"소재: {other}", OTHER)]
+    assert found(run, "product_material", pages, *facts) == saved
+
+
+@pytest.mark.parametrize("layout", LAYOUTS)
+@pytest.mark.parametrize(
+    ("name", "value", "saved"),
+    [
+        ("제조사", "(주)가온정밀", ["제조"]),
+        ("제조원", "가온정밀", ["제조"]),
+        ("제조업체", "주식회사 가온정밀", ["제조"]),
+        ("Manufacturer", "가온정밀㈜", ["제조"]),
+        ("유통사", "가온정밀", ["유통"]),
+        ("유통원", "가온정밀", ["유통"]),
+        ("총판", "가온정밀", ["유통"]),
+        ("대리점", "가온정밀", ["유통"]),
+        ("수입원", "가온정밀", ["유통"]),
+        ("공급 형태", "제조", ["제조"]),
+        ("공급 형태", "제조/유통", ["제조", "유통"]),
+        ("공급 형태", "제조, 유통", ["제조", "유통"]),
+        # Another company, a maker's own shop, and words that name no role.
+        ("제조사", "나래기공", "NO_RESULT"),
+        ("제조사", "가온정밀화학", "NO_RESULT"),
+        ("판매원", "가온정밀", "NO_RESULT"),
+        ("공급사", "가온정밀", "NO_RESULT"),
+        ("업체명", "가온정밀", "NO_RESULT"),
+        ("공급 형태", "주문제작", "NO_RESULT"),
+        ("공급 형태", "제조, 임대", "NO_RESULT"),
+        ("업종", "제조", "NO_RESULT"),
+    ],
+)
+def test_supply_kind_needs_the_role_of_the_vendor(run, name, value, saved, layout):  # noqa: F811
+    row = layout.format(name, value)
+    # A short row is quoted with the line above, because T-30 takes no shorter snippet.
+    page = f"가온정밀 볼 밸브 VV-100\n{row}\n"
+    claim = fact("공급 형태", value, page.strip())
+    assert found(run, "supply_kind", page, claim) == saved
+
+
+@pytest.mark.parametrize(
+    "line", ["가온정밀은 밸브 제조업체입니다", "가온정밀 제조사", "VV-100 제조 및 유통"]
+)
+def test_introduction_of_the_company_is_no_supply_kind(run, line):  # noqa: F811
+    page = f"가온정밀 VV-100\n{line}\n"
+    for value in ("가온정밀", "제조", "제조업체"):
+        assert found(run, "supply_kind", page, fact("공급 형태", value, line)) == "NO_RESULT"
+
+
+def test_one_quote_can_prove_both_roles(run):  # noqa: F811
+    rows = "제조사: 가온정밀\n총판: 가온정밀"
+    page = f"VV-100\n{rows}\n"
+    assert found(run, "supply_kind", page, fact("공급 형태", "가온정밀", rows)) == ["제조", "유통"]
+
+
+@pytest.mark.parametrize(
+    ("rows", "saved"),
+    [
+        ("VV-200 제조사: 나래기공", ["제조"]),
+        ("제조사: 나래기공", "CONFLICT"),
+        ("제조원\t나래기공", "CONFLICT"),
+        ("제조원: (주)가온정밀", ["제조"]),
+        # A maker can sell through others.
+        ("총판: 나래기공", ["제조"]),
+    ],
+)
+def test_page_with_two_makers_is_a_conflict(run, rows, saved):  # noqa: F811
+    page = f"가온정밀 VV-100\n제조사: 가온정밀\n{rows}\n"
+    claim = fact("공급 형태", "가온정밀", "제조사: 가온정밀")
+    assert found(run, "supply_kind", page, claim) == saved
+
+
+def test_stated_kind_must_agree_with_the_maker(run):  # noqa: F811
+    page = "가온정밀 VV-100\n공급 형태: 제조\n제조사: 나래기공\n"
+    claim = fact("공급 형태", "제조", "공급 형태: 제조")
+    assert found(run, "supply_kind", page, claim) == "CONFLICT"
+    page = "가온정밀 VV-100\n공급 형태: 제조\nVV-200\n공급 형태: 유통\n"
+    assert found(run, "supply_kind", page, claim) == "CONFLICT"
+
+
+def test_roles_proven_on_different_pages_are_not_joined(run):  # noqa: F811
+    maker, seller = "제조사: 가온정밀", "총판: 가온정밀"
+    facts = [fact("공급 형태", "가온정밀", maker), fact("공급 형태", "가온정밀", seller, OTHER)]
+    pages = {URL: f"VV-100\n{maker}\n", OTHER: f"VV-100\n{seller}\n"}
+    assert found(run, "supply_kind", pages, *facts) == "CONFLICT"
+    # One of the pages proves both.
+    pages[OTHER] = f"VV-100\n{maker}\n{seller}\n"
+    facts.append(fact("공급 형태", "가온정밀", maker, OTHER))
+    assert sorted(found(run, "supply_kind", pages, *facts)) == ["유통", "제조"]
+
+
+def test_problem_with_an_item_is_told_once_more(run):  # noqa: F811
+    page = "가온정밀 VV-100\n소재: 황동\n"
+    short, asked = fact("소재", "황동", "소재: 황동"), []
+    first, second = told(short), plan(answer() | {"items": [short | {"snippet": page.strip()}]})
+
+    def reply(messages):
+        asked.append(json.loads(messages[1].text))
+        return (second if "다시 찾는 이유" in asked[-1] else first)(messages)
+
+    backend = Items({URL: page})
+    run(backend, reply, replace(GAON, items=("product_material",)))
+    [problem] = asked[-1]["다시 찾는 이유"]
+    assert problem["항목"] == "소재" and "앞 줄" in problem["이유"]
+    assert backend.saved["product_material"]["value"] == ["황동"]
+
+
+def test_item_not_asked_for_is_ignored(run):  # noqa: F811
+    backend = Items({URL: FULL})
+    run(backend, told(*FACTS, specs=[MATERIAL]), replace(GAON, items=("supply_kind",)))
+    assert backend.saved.keys() == {"supply_kind"}
+
+
+def test_spec_named_like_an_item_is_kept_apart(run):  # noqa: F811
+    page = "가온정밀 VV-100\n소재: SUS304L\n"
+    claim = {"specName": "소재", "value": "SUS304L", "url": URL, "snippet": "소재: SUS304L"}
+    backend = Items({URL: page})
+    listing = replace(GAON, spec_names=("소재",), items=("product_spec", "product_material"))
+    run(backend, told(specs=[claim]), listing)
+    assert backend.saved["product_spec"]["value"] == [{"name": "소재", "value": "SUS304L"}]
+    assert backend.saved["product_material"]["unresolvedReason"] == "NO_RESULT"
+
+
+@pytest.mark.parametrize("repeated", ["소재\t", "소재:", "소재\n", "VV-100\t", "1, "])
+def test_large_page_does_not_stop_the_server(repeated):
+    page = {"url": URL, "storageRef": "s", "text": "가온정밀 VV-100\n소재: SUS304L\n"}
+    page["text"] += repeated * (1_000_000 // len(repeated)) + "\n"
+    claim = web_evidence.Fact(**fact("소재", "SUS304L", "소재: SUS304L"))
+    listing = replace(GAON, items=("product_material",))
+    started = time.perf_counter()
+    web_evidence.check_item(claim, listing, {URL: page}, None)
+    assert time.perf_counter() - started < 3
