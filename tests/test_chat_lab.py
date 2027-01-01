@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 
+from venfit_agent.harness.state import ToolError
 from venfit_agent.main import app as product
 from venfit_agent.requester import NOT_SAVED
 
@@ -677,6 +678,54 @@ def test_metadata_has_one_live_reservation(api):
     url = new(api)
     events = ask(api, url, "10번 품목 업체 추천해줘")
     assert [e["state"] for e in events if e.get("name") == "T-10"] == ["start", "end"]
+
+
+COLLECT = "10번 품목 업체 근거 수집해줘"
+
+
+def test_collects_web_evidence_with_the_product_function(api):
+    url = new(api)
+    events = ask(api, url, COLLECT)
+    assert "웹 페이지 읽기 중" in {e.get("text") for e in events}
+    [_, reply] = api.get(url).json()["messages"]
+    assert reply["text"].splitlines() == [
+        "근거 수집 1회째입니다. 남은 횟수는 2회입니다.",
+        "• 가온정밀 볼 밸브 VV-100",
+        "  재질: SUS304",
+        "  최고 사용 압력: 1.0 MPa",
+        "  출처: https://vendor-1.example.invalid/products/vv-100",
+        "• 나래기공 볼 밸브 NV-20",
+        "  미확인: 찾은 값 없음",
+    ]
+    log = reply["lab"]
+    assert (log["intent"], log["status"]) == ("COLLECT", "DONE")
+    names = [call["name"] for call in log["calls"]]
+    assert names[0] == "T-10" and names.count("T-30") == 2
+    assert {call["agent_id"] for call in log["calls"] if call["name"] == "T-30"} == {"metadata"}
+
+    # What was found is not researched again, and each new call uses up a reservation.
+    ask(api, url, COLLECT)
+    again = api.get(url).json()["messages"][-1]["text"]
+    assert "2회째" in again and "가온정밀" not in again and "나래기공" in again
+    ask(api, url, COLLECT)
+    ask(api, url, COLLECT)
+    assert "미확인: 조사 한도 도달" in api.get(url).json()["messages"][-1]["text"]
+
+
+def test_failed_collection_shows_the_code(api):
+    url = new(api)
+    backend = local_chat.local_tools()
+    request = backend.request
+
+    async def refuse(method, path, *args, **kwargs):
+        if path == "/metadata/collect":
+            raise ToolError(403, "FORBIDDEN")
+        return await request(method, path, *args, **kwargs)
+
+    backend.request = refuse
+    ask(api, url, COLLECT)
+    log = last_run(api, url)
+    assert (log["status"], log["reason"]) == ("FAILED", "FORBIDDEN")
 
 
 def paid(monkeypatch, tmp_path, respond, calls):

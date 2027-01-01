@@ -30,13 +30,16 @@ from venfit_agent.chat import (
 from venfit_agent.consent import splitter
 from venfit_agent.harness import ExecutionHarness, RunContext, RunResult
 from venfit_agent.harness.model import LocalModelConfigError, local_anthropic_model
+from venfit_agent.harness.permissions import RunStoppedError, role_permissions
 from venfit_agent.harness.progress import collect_content
+from venfit_agent.harness.state import ToolError
 from venfit_agent.intent import classifier, classify
 from venfit_agent.orchestration import AgentGraph
 from venfit_agent.requester import ROUTES, SHARES, run_turn
 from venfit_agent.roles import AGENTS
 from venfit_agent.service import ApiError, Bearer, install_errors
 from venfit_agent.tools.rfq_mail import draft_mails, writer
+from venfit_agent.tools.web_evidence import Listing, collect, researcher
 
 from .fakes.backend import FakeBackend, FakePermissions, FakeReservations
 from .fakes.chat import FixedChatModel
@@ -53,6 +56,21 @@ reservations = FakeReservations()
 ITEMS = "|".join(sorted((name for name, _, _ in CATALOG["items"]), key=len, reverse=True))
 SERVICE = re.compile(r"(?:설치|수리|용역|외주)\S*(?:\s해\s?줘)?")
 LINE = re.compile(r"(?<!\d)10\s*(?:번|행)|\bline-10\b", re.IGNORECASE)
+COLLECT = re.compile(r"(?:근거|규격)\S*\s?(?:수집|찾아)")
+SPECS = ("재질", "최고 사용 압력")
+LISTINGS = [
+    Listing("vendor-1", "가온정밀", "볼 밸브 VV-100", "listing_item:1", SPECS),
+    Listing("vendor-2", "나래기공", "볼 밸브 NV-20", "listing_item:2", SPECS),
+]
+REASONS = {
+    "NOT_TRIED": "조사하지 못함",
+    "NO_RESULT": "찾은 값 없음",
+    "ACCESS_BLOCKED": "페이지를 열지 못함",
+    "AMBIGUOUS": "업체나 상품을 하나로 정하지 못함",
+    "SEARCH_ERROR": "검색 장애",
+    "CONFLICT": "출처마다 값이 다름",
+    "LIMIT_REACHED": "조사 한도 도달",
+}
 PROMPT = (
     "벤핏 로컬 테스트다. 한국어로 간단히 답한다. "
     "업무 정보는 모의 도구 결과만 근거로 삼는다. 오늘 할 일은 T-06으로 한 번 조회한다. "
@@ -124,6 +142,8 @@ def buyer_intent(question: str, http=False) -> str:
     if asks_definition(text):
         return "GENERAL"
     if http:
+        if COLLECT.search(question) and LINE.search(question):
+            return "COLLECT"
         if "지난대화" in text or "이전대화" in text:
             return "T-23"
         for keyword, name in (
@@ -231,13 +251,67 @@ def buyer_reply(question: str, http=False) -> AIMessage:
     return AIMessage(content="", tool_calls=[{"name": name, "args": {}, "id": "demo-call"}])
 
 
+def mock_research(messages) -> AIMessage:
+    """검색하고 첫 결과를 읽은 뒤, 찾을 규격 이름으로 시작하는 줄을 옮긴다."""
+    asked, last = json.loads(messages[1].text), messages[-1]
+    if not isinstance(last, ToolMessage):
+        call = {"name": "T-11", "args": {"query": f"{asked['업체']} {asked['상품']}"}}
+    elif last.name == "T-11" and (found := json.loads(last.text)["results"]):
+        call = {"name": "T-12", "args": {"url": found[0]["url"]}}
+    else:
+        url = next((c["args"].get("url") for c in messages[-2].tool_calls), None)
+        specs = [
+            {"specName": name, "value": value.strip(), "url": url, "snippet": line}
+            for line in last.text.splitlines()
+            for name, colon, value in [line.partition(":")]
+            if colon and name in asked["찾을 규격"]
+        ]
+        return AIMessage(json.dumps({"specs": specs, "ambiguous": False}, ensure_ascii=False))
+    return AIMessage(content="", tool_calls=[call | {"id": uuid4().hex}])
+
+
+async def run_collect(execution: ChatExecution, model, backend) -> RunResult:
+    """제품의 수집 함수를 합성 상품 두 개로 실행한다. 업체 추천에는 아직 연결하지 않았다."""
+    client = backend.collector_client()
+    if model:
+        model.history = []  # 수집 에이전트는 앞선 대화를 받지 않는다.
+    harness = researcher(model or FixedChatModel(reply=mock_research), client, role_permissions)
+    try:
+        found = await collect(harness, client, execution.scope, LISTINGS)
+    except (RunStoppedError, ToolError) as exc:
+        reason = exc.code if isinstance(exc, ToolError) else str(exc)
+        return RunResult(execution.scope, "FAILED", (), (), reason=reason or "TOOL_ERROR")
+    lines = [
+        f"근거 수집 {found.call_no}회째입니다. 남은 횟수는 {found.calls_remaining}회입니다."
+        if found.call_no
+        else "새로 조사한 상품이 없습니다."
+    ]
+    for result in found.results:
+        lines.append(f"• {result.listing.vendor_name} {result.listing.item_name}")
+        if evidence := result.evidence:
+            lines += [f"  {name}: {value}" for name, value in evidence.values.items()]
+            lines.append(f"  출처: {evidence.url}")
+        else:
+            lines.append(f"  미확인: {REASONS[result.reason]}")
+        if not result.saved and found.call_no:
+            lines.append("  저장되지 않음")
+    return RunResult(
+        execution.scope,
+        "DONE",
+        found.calls,
+        (),
+        answer="\n".join(lines),
+        path=("recommendation", "metadata"),
+    )
+
+
 def mock_execution(
     turn: ChatTurn, model=None, *, backend=None, prompt=PROMPT, vendor_id=None
 ) -> ChatExecution:
     # Turn permissions are rebuilt even for a restored conversation.
     buyer = turn.channel == "BUYER"
     intent = buyer_intent(turn.text, backend is not None) if buyer else "GENERAL"
-    line = intent in {"HISTORY", "LINE_TASK", "T-05", "T-08", "T-09", "T-28"} and bool(
+    line = intent in {"HISTORY", "LINE_TASK", "COLLECT", "T-05", "T-08", "T-09", "T-28"} and bool(
         LINE.search(turn.text)
     )
     scope = RunContext(
@@ -440,7 +514,9 @@ async def execute(question, session=None, vendor_id=None):
     # Only this function and turn_eval opt in. The R-01 route never collects content.
     with collect_content() if phoenix else nullcontext() as content:
         start = time_ns()
-        if buyer:
+        if buyer and intent == "COLLECT":
+            result = await run_collect(execution, model, backend)
+        elif buyer:
             result = await execution.run(turn.text)
         else:
             intents, result = await run_requester(execution, turn.text)
