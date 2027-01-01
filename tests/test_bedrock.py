@@ -7,6 +7,7 @@ import logging
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -20,7 +21,7 @@ from venfit_agent.harness import ExecutionHarness, RunContext, model
 from venfit_agent.harness.model import LocalModelConfigError, chat_model
 from venfit_agent.harness.permissions import role_permissions
 from venfit_agent.harness.progress import observe
-from venfit_agent.main import app
+from venfit_agent.main import app, lifespan
 from venfit_agent.service import verify_caller
 
 from .fakes.converse import Converse, call_tool, text
@@ -174,6 +175,33 @@ def test_failure_is_not_tried_again_or_logged_with_the_input(aws, caplog, status
     assert len(fake.sent) == 1
     assert "model call failed" in caplog.text
     assert SECRET not in caplog.text and PROFILE not in caplog.text
+
+
+def test_slow_models_leave_room_for_the_tool_api(aws, monkeypatch):
+    """A tool call looks up its address in the threads that the model calls are holding."""
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 2)  # A t3a.large node.
+    answered = threading.Event()
+
+    def reply(body):
+        answered.wait(20)
+        return text("답변")
+
+    fake = aws(reply)
+
+    async def call():
+        async with lifespan(app):
+            bedrock = chat_model()
+            waiting = [asyncio.create_task(bedrock.ainvoke("합성 질문")) for _ in range(50)]
+            try:
+                async with asyncio.timeout(10):
+                    while len(fake.sent) < len(waiting):
+                        await asyncio.sleep(0.01)
+                    await asyncio.get_running_loop().getaddrinfo("localhost", 80)
+            finally:
+                answered.set()
+            return await asyncio.gather(*waiting)
+
+    assert len(asyncio.run(call())) == 50
 
 
 def test_silent_bedrock_ends_at_the_time_limit(settings, monkeypatch):
