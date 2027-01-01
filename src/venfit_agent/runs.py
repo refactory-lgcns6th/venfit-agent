@@ -16,7 +16,7 @@ from .harness.model import local_anthropic_model
 from .harness.state import ToolError
 from .log import current_trace
 from .service import ApiError, ErrorResponse, verify_caller
-from .tools import item_search, rfq_mail
+from .tools import item_search, negotiation_target, rfq_mail
 from .tools.embedding import embedder
 from .tools.recommendation import RecommendationFailed, Steps, recommend
 from .tools.reinquiry_mail import QUESTIONS, draft_reinquiry, writer
@@ -125,6 +125,19 @@ async def write_reinquiry(run: RunRequest, tools: ToolClient, caller: dict[str, 
 
 
 @lru_cache
+def target_writer() -> ExecutionHarness:
+    return negotiation_target.writer(local_anthropic_model(timeout=negotiation_target.TIMEOUT))
+
+
+async def propose_targets(run: RunRequest, tools: ToolClient, caller: dict[str, str]) -> None:
+    asked = INPUTS[run.task].model_validate(run.input)
+    vendor_ids = [str(v) for v in asked.rfqVendorIds]
+    await negotiation_target.propose_targets(
+        target_writer(), tools, scope_of(caller), str(asked.quoteComparisonId), vendor_ids
+    )
+
+
+@lru_cache
 def recommendation_steps(embedding_model: str) -> Steps:
     embed = embedder(embedding_model)
     # shortcut: the model is only Anthropic's for now, so on AWS the recommendation stops here.
@@ -149,6 +162,7 @@ WORK = {
     "RFQ_DRAFT": ("quotation", "RFQ", write_rfqs),
     "QUOTE_COMPARE": ("quotation", "COMPARE", compare_quotes),
     "REINQUIRY_DRAFT": ("quotation", "REPLY", write_reinquiry),
+    "NEGO_TARGET": ("negotiation", "COMPARE", propose_targets),
 }
 
 

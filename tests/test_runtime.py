@@ -83,6 +83,7 @@ def test_model_call_gives_up_when_the_connection_stalls(monkeypatch):
         (quotes, quotes._extractor, "quotes.extractor", quotes.TIMEOUT),
         (runs, runs.reinquiry_writer, "runs.writer", rfq_mail.TIMEOUT),
         (runs, runs.rfq_writer, "tools.rfq_mail.writer", rfq_mail.TIMEOUT),
+        (runs, runs.target_writer, "tools.negotiation_target.writer", rfq_mail.TIMEOUT),
     ],
 )
 def test_long_tasks_keep_their_own_time_limit(monkeypatch, module, build, writer, limit):

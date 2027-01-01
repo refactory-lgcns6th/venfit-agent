@@ -21,7 +21,7 @@ from venfit_agent.harness.model import bedrock_client
 from venfit_agent.log import setup_logging
 from venfit_agent.main import app
 from venfit_agent.service import verify_caller
-from venfit_agent.tools import embedding, item_search, rfq_mail
+from venfit_agent.tools import embedding, item_search, negotiation_target, rfq_mail
 from venfit_agent.tools.recommendation import Steps
 from venfit_agent.tools.reinquiry_mail import writer
 
@@ -420,6 +420,31 @@ def test_rfq_draft_names_the_vendors_when_only_some_were_stopped(tools, rfq_draf
     assert saved_vendors(tools) == [good]
     reason = f"{missing} HTTP_404, {slow} TIME_LIMIT"
     assert tools.finishes() == [{"status": "FAILED", "reason": reason}]
+
+
+def test_nego_target_proposes_for_every_vendor_then_reports_done(tools, monkeypatch):
+    run = body(task="NEGO_TARGET", input={"rfqVendorIds": list(VENDORS), "quoteComparisonId": ID})
+    model = FixedChatModel(reply=lambda _: AIMessage(content='{"targetAmount": 87000}'))
+    monkeypatch.setattr(runs, "target_writer", lambda: negotiation_target.writer(model))
+    table = f"/purchase-request-lines/{run['purchaseRequestLineId']}/comparisons"
+    tools.reads[table] = 200, {"quoteComparisonId": ID, "basisQty": "1.000", "rows": []}
+    # The mock answers T-29 and T-18 alike.
+    target_range = {"minAmount": "85000.00", "maxAmount": "90000.00"}
+    tools.compare = 200, {"data": {"targetRange": target_range, "basis": []}}
+    with TestClient(app) as client:
+        assert post(client, run).status_code == 202
+    paths = [path for path, _, _ in tools.calls]
+    assert paths[0] == table and paths[-1].endswith("/finish")
+    for vendor_id in VENDORS:
+        estimate, save = (
+            paths.index(f"/rfq-vendors/{vendor_id}/negotiation-target{tail}")
+            for tail in ("-range", "s")
+        )
+        assert estimate < save
+    assert len(paths) == 2 + 2 * len(VENDORS)
+    for _, headers, _ in tools.calls:
+        assert (headers["X-Agent-Id"], headers["X-Stage"]) == ("negotiation", "COMPARE")
+    assert tools.finishes() == [{"status": "DONE", "reason": None}]
 
 
 SPEC = {"specName": "호칭경", "value": "50", "unit": "A"}
