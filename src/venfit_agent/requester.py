@@ -207,7 +207,7 @@ def _list_sessions(result: RunResult, lookups: list[ToolArtifact]) -> RunResult:
             rows.append(f"- {day} · {target}" + (f" ({names})" if names else ""))
         if data.more:
             rows.append(
-                f"최근 {len(data.sessions)}건만 보여 드립니다. 품목명이나 기간으로 좁힐 수 있습니다."
+                f"{len(data.sessions)}건만 보여 드립니다. 품목명이나 기간으로 좁힐 수 있습니다."
             )
         blocks.append("\n".join(rows))
     blocks.append(
