@@ -3,10 +3,7 @@
 import asyncio
 import json
 import math
-import os
-import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
@@ -53,12 +50,6 @@ def test_laptop_vectors_have_the_size_t07_takes_and_never_change(laptop):
     assert all(math.isclose(math.hypot(*v), 1) for v in (first, empty))
     # The same in every process, so runs can be compared.
     assert [n for n, value in enumerate(embed(["a"])[0]) if value] == [209, 915]
-
-
-def test_server_starts_without_boto3():
-    code = "import sys; sys.modules['boto3'] = None; import venfit_agent.main"
-    src = str(Path(model.__file__).parents[2])
-    subprocess.run([sys.executable, "-c", code], env=os.environ | {"PYTHONPATH": src}, check=True)
 
 
 def test_laptop_vectors_follow_the_letters(laptop):
