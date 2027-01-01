@@ -1,0 +1,454 @@
+"""Evidence rules and failures of the metadata research. The backend's rules are imitated here."""
+
+import asyncio
+import json
+import re
+from uuid import uuid4
+
+import httpx
+import pytest
+from langchain_core.messages import AIMessage
+
+from venfit_agent.clients import backend as client_module
+from venfit_agent.clients.backend import ToolClient, ToolError
+from venfit_agent.harness import RunContext
+from venfit_agent.harness.model import chat_model
+from venfit_agent.harness.permissions import PermissionDeniedError, ToolGrant, role_permissions
+from venfit_agent.tools import web_evidence
+from venfit_agent.tools.web_evidence import Listing, collect, researcher, spans
+
+from .fakes.chat import FixedChatModel
+from .fakes.converse import call_tool, text
+from .test_bedrock import aws, settings  # noqa: F401
+
+SCOPE = RunContext(
+    agent_id="recommendation",
+    stage="RECOMMEND",
+    task_run_id="run-1",
+    trace_id="t",
+    purchase_request_id="pr-7",
+    purchase_request_line_id="line-7",
+)
+GAON = Listing("101", "(주)가온정밀", "볼 밸브 VV-100", "listing_item:1", ("재질", "압력"))
+NARAE = Listing("102", "나래기공", "볼 밸브 NV-20", "listing_item:2", ("재질",))
+URL = "https://gaon.example/vv-100"
+PAGE = "가온정밀 볼 밸브 VV-100\n재질: SUS304L\n호칭: DN25\n최고 압력: 10 MPa\n문의 환영"
+NARAE_URL = "https://narae.example/nv-20"
+MATERIAL = {"specName": "재질", "value": "SUS304L", "url": URL, "snippet": "재질: SUS304L"}
+PRESSURE = {"specName": "압력", "value": "10 MPa", "url": URL, "snippet": "압력: 10 MPa"}
+
+
+def fail(status, code=None):
+    return httpx.Response(status, json={"error": {"code": code}} if code else {})
+
+
+class Backend:
+    """Reserves every target. pages maps a URL to its text, or to a response to fail with."""
+
+    def __init__(self, pages=None, search=None, **reservation):
+        self.pages = {URL: PAGE} if pages is None else pages
+        self.search, self.reservation = search, reservation
+        self.homepage, self.trust = None, "UNTRUSTED"
+        self.requests, self.saved, self.save_error = [], {}, {}
+
+    def sent(self, path):
+        return [body for p, _, body in self.requests if p == path]
+
+    def __call__(self, request):
+        path = request.url.path.removeprefix("/tools/v1")
+        body = json.loads(request.content) if request.content else None
+        headers = request.headers
+        self.requests.append((path, headers, body))
+        assert (headers["X-Pr-Id"], headers["X-Pr-Line-Id"]) == ("pr-7", "line-7")
+        role = "metadata" if path.startswith("/web") or "observ" in path else "recommendation"
+        assert headers["X-Agent-Id"] == role
+        answer = self.answer(path, headers, body)
+        return answer if isinstance(answer, httpx.Response) else httpx.Response(200, json=answer)
+
+    def answer(self, path, headers, body):
+        if path == "/metadata/collect":
+            assert headers["Idempotency-Key"]
+            rows = {"targets": body["targets"], "waitingTargets": [], "callNo": 2}
+            run = {"evalRunId": "11111111-1111-4111-8111-111111111111", "callsRemaining": 1}
+            return {"data": run | rows | self.reservation}
+        if path.endswith("/meta"):
+            fact = {"metaCode": "official_homepage", "value": self.homepage}
+            return {"data": {"values": [fact] if self.homepage else []}}
+        if path == "/web/search":
+            if self.search is not None:
+                return self.search
+            hits = [{"url": u, "title": "제목", "snippet": "요약"} for u in self.pages]
+            return {"data": {"results": hits}}
+        if path == "/web/fetch":
+            page = self.pages.get(body["url"], fail(404, "NOT_FOUND"))
+            if isinstance(page, httpx.Response):
+                return page
+            wrapped = f"안내\n[외부 자료 시작 x1]\n{page}\n[외부 자료 끝 x1]"
+            data = {"storageRef": "web-" + body["url"], "text": wrapped, "fetchedAt": "-"}
+            return {"data": data | {"trustLevel": self.trust}}
+        vendor = re.fullmatch(r"/vendors/(\d+)/observations", path)[1]
+        if vendor in self.save_error:
+            return self.save_error[vendor]
+        assert vendor not in self.saved, "한 대상은 한 번만 저장한다"
+        self.saved[vendor] = body
+        return {"data": {"vendorMetaId": "m", "evidenceId": "e" if "value" in body else None}}
+
+
+def use(name, **args):
+    return {"name": name, "args": args, "id": uuid4().hex}
+
+
+def answer(*claims, ambiguous=False):
+    return {"specs": claims, "ambiguous": ambiguous}
+
+
+def plan(*steps):
+    """A model that takes the steps in order, then repeats the last one."""
+
+    def reply(messages):
+        taken = sum(isinstance(m, AIMessage) for m in messages)
+        step = steps[min(taken, len(steps) - 1)]
+        if isinstance(step, dict) and "specs" not in step:
+            return AIMessage("", tool_calls=[step | {"id": uuid4().hex}])
+        return AIMessage(json.dumps(step, ensure_ascii=False))
+
+    return reply
+
+
+def by_url(*claims, url=URL):
+    return plan(use("T-11", query="가온정밀 VV-100"), use("T-12", url=url), answer(*claims))
+
+
+@pytest.fixture
+def run(tmp_path):
+    (tmp_path / "token").write_text("t")
+
+    def start(backend, reply, *listings, lookup=role_permissions, model=None):
+        client = ToolClient("http://b/tools/v1", tmp_path / "token", httpx.MockTransport(backend))
+        harness = researcher(model or FixedChatModel(reply=reply), client, lookup)
+        return asyncio.run(collect(harness, client, SCOPE, listings or [GAON]))
+
+    return start
+
+
+def test_reserves_reads_and_saves_what_the_page_says(run):
+    backend = Backend()
+    found = run(backend, by_url(MATERIAL, PRESSURE))
+    [result] = found.results
+    assert (found.call_no, found.calls_remaining, result.saved) == (2, 1, True)
+    assert result.evidence_id == "e"
+    [reserved] = backend.sent("/metadata/collect")
+    assert reserved == {
+        "purchaseRequestLineId": "line-7",
+        "targets": [
+            {"vendorId": "101", "metaCodes": ["product_spec"], "productModelRef": "listing_item:1"}
+        ],
+        "triggerKind": "AUTO",
+    }
+    assert backend.saved["101"] == {
+        "evalRunId": "11111111-1111-4111-8111-111111111111",
+        "callNo": 2,
+        "metaCode": "product_spec",
+        "productModelRef": "listing_item:1",
+        "result": "FOUND",
+        "value": [{"name": "재질", "value": "SUS304L"}, {"name": "압력", "value": "10 MPa"}],
+        "sourceUrl": URL,
+        "storageRef": "web-" + URL,
+        # Whole lines from the first proof to the last, as the page spells them.
+        "snippet": "재질: SUS304L\n호칭: DN25\n최고 압력: 10 MPa",
+    }
+    names = [call.name for call in found.calls]
+    assert names == ["T-10", "T-09", "model", "T-11", "model", "T-12", "model", "T-30"]
+
+
+def test_model_gets_no_company_data(run):
+    asked = []
+
+    def reply(messages):
+        asked.append(messages[1].text)
+        return AIMessage(json.dumps(answer()))
+
+    run(Backend(), reply)
+    assert json.loads(asked[0]) == {
+        "업체": "(주)가온정밀",
+        "상품": "볼 밸브 VV-100",
+        "찾을 규격": ["재질", "압력"],
+    }
+
+
+def test_nothing_starts_without_a_call_number(run):
+    def never(_):
+        pytest.fail("조사를 시작함")
+
+    backend = Backend(callNo=None, targets=[], waitingTargets=[])
+    backend.reservation["waitingTargets"] = [
+        {"vendorId": "101", "metaCodes": ["product_spec"], "productModelRef": "listing_item:1"}
+    ]
+    found = run(backend, never)
+    assert (found.call_no, found.results, found.waiting) == (None, [], [GAON])
+    assert [path for path, *_ in backend.requests] == ["/metadata/collect"]
+
+
+def test_only_reserved_listings_are_researched(run):
+    target = {"vendorId": "102", "productModelRef": "listing_item:2"}
+    found = run(Backend(targets=[target]), plan(answer()), GAON, NARAE)
+    assert [result.listing for result in found.results] == [NARAE]
+    with pytest.raises(ValueError, match="요청하지 않은 대상"):
+        run(Backend(targets=[target]), plan(answer()), GAON)
+
+
+def test_used_up_reservations_are_a_reason_and_other_refusals_an_error(run, monkeypatch):
+    backend = Backend()
+    backend.answer = lambda *_: fail(429, "METADATA_LIMIT_REACHED")
+    found = run(backend, plan(answer()))
+    assert (found.call_no, found.results[0].reason) == (None, "LIMIT_REACHED")
+    assert not found.results[0].saved and len(backend.requests) == 1
+
+    backend = Backend()
+    backend.answer = lambda *_: fail(409, "IDEMPOTENCY_CONFLICT")
+    with pytest.raises(ToolError):
+        run(backend, plan(answer()))
+    assert len(backend.requests) == 1
+
+
+def test_lost_reservation_answer_is_asked_again_with_the_same_key(run, monkeypatch):
+    monkeypatch.setattr(client_module, "FINISH_RETRY_DELAYS", (0,))
+    backend, real = Backend(), Backend.answer
+
+    def answer_late(path, headers, body):
+        if path == "/metadata/collect" and len(backend.sent(path)) == 1:
+            return fail(503)
+        return real(backend, path, headers, body)
+
+    backend.answer = answer_late
+    assert run(backend, by_url(MATERIAL)).results[0].saved
+    keys = [h["Idempotency-Key"] for p, h, _ in backend.requests if p == "/metadata/collect"]
+    assert len(keys) == 2 and keys[0] == keys[1]
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        MATERIAL | {"snippet": "재질: SUS316L", "value": "SUS316L"},
+        MATERIAL | {"value": "SUS304"},
+        PRESSURE | {"value": "10"},
+        PRESSURE | {"value": "0 MPa"},
+        PRESSURE | {"value": "DN25"},
+        MATERIAL | {"specName": "두께"},
+        MATERIAL | {"url": "https://gaon.example/other"},
+        MATERIAL | {"snippet": "", "value": ""},
+        # The lines around the page are the backend's, not the vendor's.
+        MATERIAL | {"snippet": "[외부 자료 시작 x1]", "value": "x1"},
+    ],
+)
+def test_claims_the_page_does_not_prove_are_never_saved(run, claim):
+    backend, asked = Backend(), []
+    steps = by_url(claim)
+
+    def reply(messages):
+        asked.append(json.loads(messages[1].text))
+        return steps(messages)
+
+    assert run(backend, reply).results[0].reason == "NO_RESULT"
+    assert backend.saved["101"]["unresolvedReason"] == "NO_RESULT"
+    assert "value" not in backend.saved["101"]
+    # Told what was wrong once, and the page is not fetched again for the second look.
+    questions = {json.dumps(q, ensure_ascii=False) for q in asked}
+    assert len(questions) == 2 and "다시 찾는 이유" in asked[-1]
+    assert len(backend.sent("/web/fetch")) == 1
+
+
+def test_second_look_can_correct_a_claim(run):
+    def reply(messages):
+        again = "다시 찾는 이유" in messages[1].text
+        return by_url(MATERIAL if again else MATERIAL | {"value": "SUS304"})(messages)
+
+    assert run(Backend(), reply).results[0].evidence.values == {"재질": "SUS304L"}
+
+
+def test_page_must_be_the_vendors(run):
+    page = PAGE.replace("가온정밀", "다른상사")
+    assert run(Backend({URL: page}), by_url(MATERIAL)).results[0].reason == "NO_RESULT"
+    backend = Backend({URL: page})
+    backend.homepage = "https://gaon.example/"
+    assert run(backend, by_url(MATERIAL)).results[0].evidence
+    # A homepage on a shared host covers only its own part of it.
+    backend = Backend({URL: page})
+    backend.homepage = "https://gaon.example/vv"
+    assert run(backend, by_url(MATERIAL)).results[0].reason == "NO_RESULT"
+
+
+def test_homepage_is_readable_without_a_search_and_other_addresses_are_not(run):
+    backend = Backend()
+    backend.homepage = URL
+    assert run(backend, plan(use("T-12", url=URL), answer(MATERIAL))).results[0].evidence
+    assert not backend.sent("/web/search")
+
+    backend = Backend()
+    steps = plan(use("T-12", url="https://elsewhere.example/"), answer(MATERIAL))
+    assert run(backend, steps).results[0].evidence is None
+    assert not backend.sent("/web/fetch")
+
+
+def test_suspicious_page_is_no_evidence_and_stays_from_the_model(run):
+    seen = []
+    steps = by_url(MATERIAL)
+
+    def reply(messages):
+        seen.extend(m.text for m in messages)
+        return steps(messages)
+
+    backend = Backend()
+    backend.trust = "SUSPICIOUS"
+    assert run(backend, reply).results[0].evidence is None
+    assert not any("SUS304L" in text for text in seen)
+
+
+def test_different_values_are_a_conflict(run):
+    other = "https://shop.example/vv-100"
+    pages = {URL: PAGE, other: "가온정밀 VV-100\n재질: SUS316"}
+    claim = MATERIAL | {"url": other, "snippet": "재질: SUS316", "value": "SUS316"}
+
+    def both(*claims):
+        reads = [use("T-12", url=url) for url in pages]
+        return plan(use("T-11", query="가온정밀"), *reads, answer(*claims))
+
+    assert run(Backend(pages), both(MATERIAL, claim)).results[0].reason == "CONFLICT"
+    # A spec without a conflict is still saved.
+    kept = run(Backend(pages), both(MATERIAL, claim, PRESSURE)).results[0]
+    assert kept.evidence.values == {"압력": "10 MPa"}
+
+
+def test_one_source_with_the_most_specs_is_saved(run):
+    other = "https://shop.example/vv-100"
+    pages = {other: "가온정밀 VV-100\n재질: SUS304L", URL: PAGE}
+    first = MATERIAL | {"url": other}
+    reads = [use("T-12", url=url) for url in pages]
+    steps = plan(use("T-11", query="가온정밀"), *reads, answer(first, MATERIAL, PRESSURE))
+    evidence = run(Backend(pages), steps).results[0].evidence
+    assert evidence.url == URL and evidence.values.keys() == {"재질", "압력"}
+
+
+SEARCH = use("T-11", query="가온정밀 VV-100")
+
+
+@pytest.mark.parametrize(
+    ("backend", "steps", "reason", "searches"),
+    [
+        (Backend({}), [SEARCH, answer()], "NO_RESULT", 1),
+        (Backend(search=fail(503, "SEARCH_UNAVAILABLE")), [SEARCH, answer()], "SEARCH_ERROR", 2),
+        (
+            Backend(search=fail(429, "SEARCH_LIMIT_REACHED")),
+            [SEARCH, answer()],
+            "LIMIT_REACHED",
+            1,
+        ),
+        (
+            Backend({URL: fail(422, "URL_NOT_ALLOWED")}),
+            [SEARCH, use("T-12", url=URL), answer()],
+            "ACCESS_BLOCKED",
+            1,
+        ),
+        (Backend(), [SEARCH, answer(ambiguous=True)], "AMBIGUOUS", 1),
+        (Backend(), [answer()], "NOT_TRIED", 0),
+        (Backend(), [SEARCH], "LIMIT_REACHED", 3),
+        (Backend(), [use("T-99")], "NOT_TRIED", 0),
+    ],
+)
+def test_reasons_are_told_apart(run, backend, steps, reason, searches):
+    backend.requests.clear()
+    backend.saved.clear()
+    [result] = run(backend, plan(*steps)).results
+    assert (result.reason, result.saved, result.evidence) == (reason, True, None)
+    assert backend.saved["101"]["unresolvedReason"] == reason
+    assert len(backend.sent("/web/search")) == searches
+
+
+def test_lookups_stop_before_the_harness_ends_the_run(run):
+    backend = Backend()
+    steps = [use("T-11", query=f"검색 {n}") for n in range(10)]
+    [result] = run(backend, plan(*steps, use("T-12", url=URL), answer())).results
+    assert result.reason == "LIMIT_REACHED"
+    assert len(backend.sent("/web/search")) == web_evidence.MAX_LOOKUPS
+
+
+def test_slow_research_keeps_what_was_proven(run, monkeypatch):
+    monkeypatch.setattr(web_evidence, "TIMEOUT", 0.3)
+
+    class Slow(FixedChatModel):
+        async def _agenerate(self, messages, *args, **kwargs):
+            if "다시 찾는 이유" in messages[1].text:
+                await asyncio.sleep(5)
+            return self._generate(messages)
+
+    wrong = PRESSURE | {"value": "99 MPa"}
+    model = Slow(reply=by_url(MATERIAL, wrong))
+    assert run(Backend(), None, model=model).results[0].evidence.values == {"재질": "SUS304L"}
+    model = Slow(reply=by_url(wrong))
+    assert run(Backend(), None, model=model).results[0].reason == "LIMIT_REACHED"
+
+
+def test_one_failed_listing_does_not_stop_the_others(run):
+    def reply(messages):
+        if "나래기공" in messages[1].text:
+            raise TimeoutError
+        return by_url(MATERIAL)(messages)
+
+    backend = Backend()
+    first, second = run(backend, reply, NARAE, GAON).results
+    assert (first.reason, first.saved) == ("NOT_TRIED", True)
+    assert second.evidence and second.saved
+
+    backend = Backend()
+    backend.save_error["102"] = fail(503)
+    first, second = run(backend, by_url(MATERIAL), NARAE, GAON).results
+    assert not first.saved and second.saved
+    assert len(backend.sent("/vendors/102/observations")) == 1
+
+
+def test_lost_permission_stops_the_collection(run):
+    async def revoked(scope):
+        return ToolGrant(scope=scope, running=False, tools=frozenset())
+
+    backend = Backend()
+    with pytest.raises(PermissionDeniedError):
+        run(backend, by_url(MATERIAL), lookup=revoked)
+    assert not backend.saved
+    with pytest.raises(PermissionDeniedError):
+        run(backend := Backend(search=fail(403, "FORBIDDEN")), by_url(MATERIAL))
+    assert not backend.saved
+
+
+def test_values_are_matched_without_cutting_words_or_numbers():
+    page = "재질 SUS304L, 온도 -10 ℃, 두께 10\u00a0 mm, 압력 1,000 kPa, DN25 PN16"
+    for cut in ("SUS304", "10 ℃", "10", "000 kPa", "1", "PN1", " "):
+        assert not spans(cut, page), cut
+    for whole in ("SUS304L", "-10 ℃", "10 mm", "1,000 kPa", "DN25"):
+        assert len(spans(whole, page)) == 1, whole
+
+
+def test_failures_are_logged_without_queries_or_page_text(run, caplog):
+    run(Backend(search=fail(503, "SEARCH_UNAVAILABLE")), plan(SEARCH, answer()))
+    assert "web search failed: SEARCH_UNAVAILABLE" in caplog.text
+    assert "가온정밀" not in caplog.text
+
+
+def test_tools_and_answer_format_work_together_on_bedrock(run, aws):  # noqa: F811
+    """Converse without AWS. Whether the real model keeps to the format is not checked here."""
+
+    def reply(body):
+        turn = len(body["messages"])
+        assert body["toolConfig"]["tools"] and body["outputConfig"]
+        if turn == 1:
+            blocks = call_tool("T-11", {"query": "가온정밀 VV-100"})
+        elif turn == 3:
+            blocks = call_tool("T-12", {"url": URL})
+        else:
+            return text(answer(MATERIAL))
+        blocks[-1]["toolUse"]["toolUseId"] = f"call-{turn}"
+        return blocks
+
+    aws(reply)
+    assert run(Backend(), None, model=chat_model()).results[0].evidence.values == {
+        "재질": "SUS304L"
+    }

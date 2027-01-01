@@ -138,11 +138,13 @@ class ToolClient:
             params=params,
         )
 
-    async def save(self, scope: RunContext, path, payload):
+    async def save(self, scope: RunContext, path, payload, *, idempotency_key=None):
         """POST, sent again after a lost answer. Only for tools that take a repeat as the same."""
         for delay in (*FINISH_RETRY_DELAYS, None):
             try:
-                return await self.request(scope, "POST", path, payload=payload)
+                return await self.request(
+                    scope, "POST", path, payload=payload, idempotency_key=idempotency_key
+                )
             except Exception as exc:
                 if delay is None or (isinstance(exc, ToolError) and exc.status < 500):
                     raise
