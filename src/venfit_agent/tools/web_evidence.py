@@ -43,20 +43,30 @@ TEXT_CHARS = 10_000
 # shortcut: the model sees only the start of a long page, send the parts that name the specs when
 # the evaluation shows values further down. The check uses the whole page.
 PAGE_CHARS = 5_000
+# A search summary only helps to choose a page.
+SUMMARY_CHARS = 300
 SNIPPET_CHARS = 1_000
 # The backend refuses shorter ones.
 MIN_SNIPPET_LETTERS = 5
 # The backend adds these lines around a page. They are not the vendor's words.
 WRAPPED = re.compile(r"(?:[^\n]*\n\[외부 자료 시작[^\n]*|<data>)\n(.*)\n[^\n]*", re.DOTALL)
+SIGNS = "~/×*±-"
 # Signs next to a match that the page's value is longer: a range, a size, a fraction or a unit.
-LONGER_ANY = re.compile(r"[^\S\n]*~[^\S\n]*[A-Za-z]*\d")
-LONGER_SIZE = re.compile(r"[^\S\n]*[xX×*][^\S\n]*\d")
-LONGER_NUMBER = re.compile(r"[^\S\n]*[±−–-][^\S\n]*\d|/[A-Za-z]|[·²³]")
+LONGER_ANY = re.compile(r"[^\S\n]*~[^\S\n]*[A-Za-z]*\d|(?:…|\.{2,3})\d")
+LONGER_SIZE = re.compile(
+    r"[^\S\n]*(?:[xX×*][^\S\n]*\d|이상|이하|초과|미만|에서|부터|까지|내지|to\b)"
+)
+LONGER_NUMBER = re.compile(r"[^\S\n]*[±-][^\S\n]*\d|/[A-Za-z]|[·²³]")
 LONGER_BEFORE = re.compile(
-    r"(?:[±<>≤≥][^\S\n]*|[−-]|\d/|\d[^\S\n]*[A-Za-zμ℃°%㎜㎝]{0,3}[^\S\n]*[xX×*−–-][^\S\n]*)\Z"
+    r"(?:(?:[±<>≤≥]|에서|부터|내지|\bto)[^\S\n]*|-|\d(?:/|…|\.{2,3})"
+    r"|\d[^\S\n]*[A-Za-zμ℃°%㎜㎝]{0,3}[^\S\n]*[xX×*-][^\S\n]*)\Z"
 )
 BARE = re.compile(r"[\d\s.,~/×±-]+[천만억]?")
 BARE_END = re.compile(r"[^\S\n]*(?:\Z|[\n.,;|)\]])")
+# Pages write one sign in several ways. Each is one character, so positions stay the same.
+SAME_SIGN = {code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)} | str.maketrans(
+    "∼〜˜−–—―‐‑‒⁄∕✕✖╳≦≧∙⋅ㆍ・", "~~~-------//×××≤≥····"
+)
 COMPANY = re.compile(r"㈜|\(주\)|주식회사|\(유\)|유한회사|\s")
 
 
@@ -198,9 +208,9 @@ def web_tools(client: ToolClient) -> list[BaseTool]:
         query = flat(query)
         if not 0 < len(query) <= MAX_QUERY:
             return f"검색어는 1~{MAX_QUERY}자로 쓴다.", {}
-        if state.lookups >= MAX_LOOKUPS or (size := room(runtime)) <= 0:
+        if len(state.lookups) >= MAX_LOOKUPS or (size := room(runtime)) <= 0:
             return LIMIT
-        state.lookups += 1
+        state.lookups.add(runtime.tool_call_id)
         for last in (False, True):
             try:
                 found = await client.request(
@@ -217,6 +227,8 @@ def web_tools(client: ToolClient) -> list[BaseTool]:
                     return "검색 서비스에 장애가 있다.", {"error": "SEARCH_ERROR"}
         data = Hits.model_validate(found["data"]).model_dump(exclude_none=True)
         hits = data["results"]
+        for hit in hits:
+            hit["snippet"] = hit["snippet"][:SUMMARY_CHARS]
         while len(text := json.dumps(data, ensure_ascii=False)) > size and hits:
             hits.pop()
             data["error"] = "LIMIT_REACHED"
@@ -231,9 +243,9 @@ def web_tools(client: ToolClient) -> list[BaseTool]:
             return page["text"][:size], page
         if url not in readable(state):
             return "검색 결과나 공식 홈페이지에 나온 주소만 읽을 수 있다.", {}
-        if state.lookups >= MAX_LOOKUPS:
+        if len(state.lookups) >= MAX_LOOKUPS:
             return LIMIT
-        state.lookups += 1
+        state.lookups.add(runtime.tool_call_id)
         try:
             answer = await client.request(state.scope, "POST", "/web/fetch", payload={"url": url})
         except Exception as exc:
@@ -282,6 +294,7 @@ def warn(scope: RunContext, action: str, exc: Exception) -> None:
 
 def spans(words: str, text: str) -> list[tuple[int, int]]:
     """Where the words stand in the text, in any spacing, without cutting a word or a value."""
+    words, text = words.translate(SAME_SIGN), text.translate(SAME_SIGN)
     if not (parts := words.split()):
         return []
     before, after = r"(?<!\d[,.-])(?:(?<!\w)|(?![\w,.-]))", r"(?![,.-]?\d|[A-Za-z])"
@@ -293,6 +306,10 @@ def is_cut(text: str, start: int, end: int) -> bool:
     """A doubtful case counts as cut: an unknown value is better than a wrong one."""
     value, before = text[start:end], text[max(0, start - 20) : start]
     if LONGER_ANY.match(text, end) or re.search(r"~[^\S\n]*\Z", before):
+        return True
+    if value[0] in SIGNS and re.search(r"\d[^\S\n]*[A-Za-zμ℃°%㎜㎝]{0,3}[^\S\n]*\Z", before):
+        return True
+    if value[-1] in SIGNS and re.compile(r"[^\S\n]*\d").match(text, end):
         return True
     if (value[0].isdigit() or value[-1].isdigit()) and LONGER_SIZE.match(text, end):
         return True
@@ -354,7 +371,8 @@ def agreed(proofs: list[Proof]) -> list[Proof]:
     """Leave out every spec with two different values. Choosing one is not ours."""
     told: dict[str, set[str]] = {}
     for proof in proofs:
-        told.setdefault(proof.name, set()).add("".join(proof.value.split()).casefold())
+        value = "".join(proof.value.translate(SAME_SIGN).split()).casefold()
+        told.setdefault(proof.name, set()).add(value)
     return [proof for proof in proofs if len(told[proof.name]) == 1]
 
 

@@ -314,6 +314,12 @@ def test_different_values_are_a_conflict(run):
         return plan(use("T-11", query="가온정밀"), *reads, answer(*claims))
 
     assert run(Backend(pages), both(MATERIAL, claim)).results[0].reason == "CONFLICT"
+    # The same value in other signs is no conflict.
+    ranges = {URL: "가온정밀\n재질: 1~2 mm", other: "가온정밀\n재질: 1 ∼ 2 mm"}
+    told = [
+        {"specName": "재질", "value": t[9:], "url": u, "snippet": t[5:]} for u, t in ranges.items()
+    ]
+    assert run(Backend(ranges), both(*told)).results[0].evidence
     # A spec without a conflict is still saved.
     kept = run(Backend(pages), both(MATERIAL, claim, PRESSURE)).results[0]
     assert kept.evidence.values == {"압력": "10 MPa"}
@@ -386,6 +392,22 @@ def test_lookups_asked_together_run_up_to_the_limit(run):
     assert len(backend.sent("/web/fetch")) == web_evidence.MAX_LOOKUPS - 4
 
 
+def test_second_look_shares_the_lookup_limit(run):
+    """Six lookups, a wrong claim, then searches until the tool says to stop."""
+    first = [use("T-11", query=f"검색 {n}") for n in range(5)] + [use("T-12", url=URL)]
+
+    def reply(messages):
+        if "다시 찾는 이유" not in messages[1].text:
+            return plan(*first, answer(MATERIAL | {"value": "SUS304"}))(messages)
+        if "더 찾을 수 없다" in messages[-1].text:
+            return AIMessage(json.dumps(answer(MATERIAL)))
+        return together(use("T-11", query=f"다시 {len(messages)}"))
+
+    backend = Backend()
+    assert run(backend, reply).results[0].evidence
+    assert len(backend.sent("/web/search")) + 1 == web_evidence.MAX_LOOKUPS
+
+
 def test_search_result_without_a_title_is_used(run):
     found = httpx.Response(200, json={"data": {"results": [{"url": URL, "snippet": "요약"}]}})
     assert run(Backend(search=found), by_url(MATERIAL)).results[0].evidence
@@ -408,13 +430,28 @@ def test_text_given_to_the_model_is_limited(run, at_once):
     assert 5_000 < max(sizes) <= web_evidence.TEXT_CHARS + 200
 
 
-def test_long_search_results_are_dropped_from_the_end(run):
+def test_search_results_leave_room_for_pages(run):
+    hits = [{"url": URL + str(n), "snippet": "가" * 1_900} for n in range(4)]
+    hits.append({"url": URL, "snippet": "요약"})
+    found = httpx.Response(200, json={"data": {"results": hits}})
+    steps, seen = by_url(MATERIAL), []
+
+    def reply(messages):
+        seen.append(messages[-1].text)
+        return steps(messages)
+
+    page = PAGE + "\n" + "설명 " * 5_000
+    assert run(Backend({URL: page}, search=found), reply).results[0].evidence
+    assert len(seen[-1]) == web_evidence.PAGE_CHARS
+
+
+def test_too_many_search_results_are_dropped_from_the_end(run):
     hits = [{"url": URL, "title": "1", "snippet": "요약"}]
-    hits += [{"url": URL + str(n), "title": "2", "snippet": "가" * 6_000} for n in range(3)]
+    hits += [{"url": URL + str(n), "title": "2", "snippet": "가" * 300} for n in range(40)]
     backend = Backend(search=httpx.Response(200, json={"data": {"results": hits}}))
     assert run(backend, by_url(MATERIAL)).results[0].evidence
     backend = Backend(search=backend.search)
-    assert run(backend, by_url(MATERIAL, url=URL + "2")).results[0].evidence is None
+    assert run(backend, by_url(MATERIAL, url=URL + "39")).results[0].evidence is None
     assert not backend.sent("/web/fetch")
 
 
@@ -494,7 +531,14 @@ def test_saved_snippet_is_short_enough(run):
     # A claim cannot quote that much, and a long line is not added around a short quote.
     page = f"가온정밀 {words}재질: SUS304L"
     quoted = MATERIAL | {"snippet": f"{words}재질: SUS304L"}
-    assert run(Backend({URL: page}), by_url(quoted)).results[0].evidence is None
+    steps, asked = by_url(quoted), []
+
+    def reply(messages):
+        asked.append(messages[1].text)
+        return steps(messages)
+
+    assert run(Backend({URL: page}), reply).results[0].evidence is None
+    assert "snippet이 1000자를 넘는다" in asked[-1]
     evidence = run(Backend({URL: page}), by_url(MATERIAL)).results[0].evidence
     assert evidence.snippet == MATERIAL["snippet"]
     # Specs too far apart are not put into one snippet.
@@ -514,11 +558,11 @@ def test_values_are_matched_without_cutting_words_or_numbers():
 @pytest.mark.parametrize(
     ("page", "whole", "cuts"),
     [
-        ("호칭 1/2 inch", "1/2 inch", ("2 inch", "1", "1/2")),
+        ("호칭 1/2 inch", "1/2 inch", ("2 inch", "1", "1/2", "/2 inch")),
         ("호칭 1 1/2 inch", "1 1/2 inch", ("1/2 inch", "1")),
-        ("압력 0.5 ~ 1.0 MPa", "0.5 ~ 1.0 MPa", ("1.0 MPa", "0.5")),
-        ("압력 0.5~1.0 MPa", "0.5~1.0 MPa", ("1.0 MPa", "0.5")),
-        ("압력 0.5 MPa - 1.0 MPa", "0.5 MPa - 1.0 MPa", ("0.5 MPa", "1.0 MPa")),
+        ("압력 0.5 ~ 1.0 MPa", "0.5 ~ 1.0 MPa", ("1.0 MPa", "0.5", "0.5 ~", "~ 1.0 MPa")),
+        ("압력 0.5~1.0 MPa", "0.5~1.0 MPa", ("1.0 MPa", "0.5", "0.5~", "~1.0 MPa")),
+        ("압력 0.5 MPa - 1.0 MPa", "0.5 MPa - 1.0 MPa", ("0.5 MPa", "0.5 MPa -", "- 1.0 MPa")),
         ("호칭 DN15 ~ DN50", "DN15 ~ DN50", ("DN15", "DN50")),
         ("크기 10×20 mm", "10×20 mm", ("10", "20 mm")),
         ("크기 10 mm x 20 mm", "10 mm x 20 mm", ("10 mm", "20 mm")),
@@ -526,6 +570,15 @@ def test_values_are_matched_without_cutting_words_or_numbers():
         ("두께 10 ± 0.5 mm", "10 ± 0.5 mm", ("10", "0.5 mm")),
         ("수명 10만 회", "10만 회", ("10", "10만")),
         ("압력 ≤ 10 MPa", "≤ 10 MPa", ("10 MPa",)),
+        ("압력 10 MPa 이하", "10 MPa 이하", ("10 MPa", "10")),
+        ("압력 5 MPa에서 10 MPa까지", "5 MPa에서 10 MPa까지", ("5 MPa", "10 MPa")),
+        ("압력 5 to 10 MPa", "5 to 10 MPa", ("5", "10 MPa")),
+        ("압력 0.5...1.0 MPa", "0.5...1.0 MPa", ("0.5", "1.0 MPa")),
+        *((f"압력 0.5{sign}1.0 MPa", "0.5~1.0 MPa", ("0.5", "1.0 MPa")) for sign in "～∼〜˜"),
+        *((f"압력 0.5{sign}1.0 MPa", "0.5-1.0 MPa", ("0.5", "1.0 MPa")) for sign in "−–—―‐‑‒－"),
+        *((f"호칭 1{sign}2 inch", "1/2 inch", ("1", "2 inch")) for sign in "／⁄∕"),
+        ("크기 １０✕２０ mm", "10×20 mm", ("10", "20 mm")),
+        ("압력 ≦ 10 MPa", "≤ 10 MPa", ("10 MPa",)),
         ("유속 10 m/s", "10 m/s", ("10 m",)),
         ("토크 5 N·m", "5 N·m", ("5 N",)),
         ("면적 10 mm²", "10 mm²", ("10 mm",)),
