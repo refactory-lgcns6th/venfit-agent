@@ -409,6 +409,18 @@ def test_only_specs_found_in_the_message_are_saved(save, text, told, sent):
         ("길이 20 미리", spec("길이", "20", "mm"), None),
         ("길이 20mm~", spec("길이", "20", "mm"), None),
         ("온도 20~80℃ 이하", spec("온도", unit="℃", low="20", high="80"), {"maxValue": 80}),
+        # 단위를 앞에 쓰는 규격
+        ("경도 HRC 50 이상", spec("경도", unit="HRC", low="50"), {"unit": "HRC", "minValue": 50}),
+        ("경도 HRC50 이상", spec("경도", unit="HRC", low="50"), {"unit": "HRC", "minValue": 50}),
+        ("조도 Ra 1.6", spec("조도", "1.6", "Ra"), {"unit": "Ra", "value": 1.6}),
+        ("HRC 58~62", spec("경도", unit="HRC", low="58", high="62"), {"unit": "HRC"}),
+        ("경도 약 HRC 50", spec("경도", "50", "HRC"), None),
+        ("경도 HRC 50 이상", spec("경도", "50", "HRC"), None),
+        ("폭 20 mm 30 두께", spec("두께", "30", "mm"), None),
+        # 말한 단위를 확인하지 못하면 단위만 빼고 저장하지 않는다.
+        ("20x30센티", spec("크기", "20x30", "cm"), None),
+        ("20x30 cm", spec("크기", "20x30", "mm"), None),
+        ("압력계 bar 눈금 10", spec("압력", "10", "bar"), None),
         # 수량과 수가 같고 단위의 앞부분이 겹치는 규격
         ("약 10mm 호스 10m", spec("두께", "10", "mm"), None),
         ("5~10mm 호스 10m", spec("두께", "10", "mm"), None),

@@ -286,13 +286,15 @@ def _spec(spec: Spec, said: _Said) -> dict | None:
         return None
     if unit and _is_clear(said, told, unit):
         sent = {"unit": unit}
-    elif _is_clear(said, told, ""):
+    elif not (unit and said.find(re.escape(unit))) and _is_clear(said, told, ""):
         sent = {}  # 말하지 않은 단위는 짐작이므로 보내지 않는다.
     else:
         return None
+    guessed = unit and not sent
     numbers = {k: re.sub(r"(?<=[0-9]),(?=[0-9]{3}(?![0-9]))", "", v) for k, v in told.items()}
     if not all(NUMBER.fullmatch(value) for value in numbers.values()):
-        return sent | {"categorical": told["value"]} if "value" in told else None
+        # "20x30센티"를 cm로 바꿔 적은 것일 수 있어 단위를 빼고 저장하지 않는다.
+        return sent | {"categorical": told["value"]} if "value" in told and not guessed else None
     numbers = {key: json.loads(value) for key, value in numbers.items()}
     if numbers.get("minValue", float("-inf")) > numbers.get("maxValue", float("inf")):
         return None
@@ -326,6 +328,8 @@ def _agrees(said: _Said, value: str, unit: str, number: bool, kinds: set[str]) -
         value = rf"(?<![0-9A-Za-z]){value}(?:(?<![0-9A-Za-z])|(?![0-9A-Za-z])|(?=[xX×*][0-9]))"
     end = rf"\s?{re.escape(unit)}{UNIT_END}" if unit else BARE if number else ""
     found = said.find(value + end)
+    if unit and number:  # "HRC 50", "Ra 1.6"처럼 단위를 앞에 쓰는 규격
+        found += said.find(rf"(?<![0-9A-Za-z])(?<![0-9]\s){re.escape(unit)}\s?{value}{BARE}")
     return bool(found) and all(
         {kind for kind, near in BEFORE.items() if re.search(near, before)}
         | {kind for kind, near in AFTER.items() if re.match(near, after)}
