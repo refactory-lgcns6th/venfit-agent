@@ -54,19 +54,15 @@ def requester_tools(client: ToolClient) -> list[BaseTool]:
             "itemCode": item_code,
             "from": from_date,
             "to": to_date,
-            # shortcut: 최근 100건(API 최대)에서만 찾음, 빈 대화가 그만큼 쌓이면 이어서 받기
+            # shortcut: 최근 100건(API 최대)에서만 고름, 품목 없는 대화가 그만큼 쌓이면 이어서 받기
             "limit": 100,
         }
         found = await client.request(
             scope, "GET", "/sessions", params={k: v for k, v in query.items() if v}
         )
-        # 품목이 없는 등록 전 대화는 품목을 말하지 않고 끝난 빈 대화다.
-        rows = [
-            row
-            for row in found["data"]
-            if row["conversationId"] != scope.conversation_id
-            and (row["items"] or row["linkStatus"] != "BEFORE_REGISTRATION")
-        ]
+        rows = [row for row in found["data"] if row["conversationId"] != scope.conversation_id]
+        # 저장된 품목이 없는 대화가 찾는 대화를 밀어내지 않게 뒤로 보낸다.
+        rows.sort(key=lambda row: row["linkStatus"] == "BEFORE_REGISTRATION" and not row["items"])
         data = {"sessions": rows[:SESSIONS_SHOWN], "more": len(rows) > SESSIONS_SHOWN}
         return json.dumps(data, ensure_ascii=False), data
 
