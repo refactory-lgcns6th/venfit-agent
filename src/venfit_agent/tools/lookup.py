@@ -54,13 +54,19 @@ def requester_tools(client: ToolClient) -> list[BaseTool]:
             "itemCode": item_code,
             "from": from_date,
             "to": to_date,
-            # 지금 대화를 빼고도 보여 줄 것보다 한 건이 더 남아야 뒤가 더 있는지 안다.
-            "limit": SESSIONS_SHOWN + 2,
+            # shortcut: 최근 100건(API 최대)에서만 찾음, 빈 대화가 그만큼 쌓이면 이어서 받기
+            "limit": 100,
         }
         found = await client.request(
             scope, "GET", "/sessions", params={k: v for k, v in query.items() if v}
         )
-        rows = [row for row in found["data"] if row["conversationId"] != scope.conversation_id]
+        # 품목이 없는 등록 전 대화는 품목을 말하지 않고 끝난 빈 대화다.
+        rows = [
+            row
+            for row in found["data"]
+            if row["conversationId"] != scope.conversation_id
+            and (row["items"] or row["linkStatus"] != "BEFORE_REGISTRATION")
+        ]
         data = {"sessions": rows[:SESSIONS_SHOWN], "more": len(rows) > SESSIONS_SHOWN}
         return json.dumps(data, ensure_ascii=False), data
 
