@@ -179,7 +179,7 @@ def test_sessions_are_listed_by_code_without_a_stage(run):
     [result], [request], _ = run([("T-23", args)], reply_with(rows), conversation_id="conversation")
     assert (request.method, request.url.path) == ("GET", "/tools/v1/sessions")
     query = dict(request.url.params)
-    assert query.pop("limit") == "7"
+    assert query.pop("limit") == "100"
     assert query == {"itemName": "너트", "from": "2026-12-21", "to": "2026-12-29"}
     assert request.headers["X-Agent-Id"] == "requester" and request.headers["X-Pr-Id"] == DRAFT
     # 모델은 진행 단계를 말했지만 받은 자료에 없으므로 쓰지 않는다. 지금 대화는 목록에서 빠진다.
@@ -198,7 +198,7 @@ def test_pr_number_and_item_code_reach_the_backend(run):
     """백엔드는 모르는 조건을 무시하므로 이름이 틀리면 전체 목록이 검색 결과처럼 보인다."""
     args = {"pr_no": "PR-0003", "item_code": "MRO-1"}
     [result], [request], _ = run([("T-23", args)], reply_with([NUT]))
-    assert dict(request.url.params) == {"prNo": "PR-0003", "itemCode": "MRO-1", "limit": "7"}
+    assert dict(request.url.params) == {"prNo": "PR-0003", "itemCode": "MRO-1", "limit": "100"}
     assert result.answer.startswith("지난 대화 검색 결과입니다. (PR-0003, MRO-1)\n")
 
 
@@ -212,7 +212,31 @@ def test_only_the_latest_sessions_are_shown(run):
     rows = [session(day, prs=[f"PR-{day}"]) for day in range(28, 21, -1)]
     [result], _, _ = run([("T-23", {})], reply_with(rows))
     assert [f"PR-{day}" in result.answer for day in range(28, 21, -1)] == [True] * 5 + [False] * 2
-    assert "최근 5건만" in result.answer
+    assert "\n5건만" in result.answer
+
+
+def test_sessions_without_an_item_are_listed_last(run):
+    """채팅에서 말한 품목은 초안에 저장되기 전까지 빈 목록으로 오므로 빼지 않는다."""
+    unsaved = [session(day, "BEFORE_REGISTRATION") for day in range(28, 18, -1)]
+    rows = [
+        *unsaved,
+        session(18, prs=["PR-0018"]),
+        session(17, "BEFORE_REGISTRATION", items=["볼트"]),
+        session(16, "UNVERIFIED"),
+    ]
+
+    def backend(request):
+        return reply_with(rows[: int(request.url.params["limit"])])(request)
+
+    [result], _, _ = run([("T-23", {})], backend)
+    assert result.answer.splitlines()[1:-1] == [
+        "- 2026-12-19 · PR-0018",
+        "- 2026-12-18 · 구매요청 등록 전 (볼트)",
+        "- 2026-12-17 · 연결된 구매요청을 확인하지 못함",
+        "- 2026-12-29 · 구매요청 등록 전",
+        "- 2026-12-28 · 구매요청 등록 전",
+        "5건만 보여 드립니다. 품목명이나 기간으로 좁힐 수 있습니다.",
+    ]
 
 
 def test_no_session_found_is_said_with_the_condition(run):
