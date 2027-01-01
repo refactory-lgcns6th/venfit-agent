@@ -182,10 +182,11 @@ class Backend:
             for code, number, ref in self.facts(v)
             if code in params.get_list("metaCodes") and ref in wanted
         ]
-        # Neither of these can carry a judgment.
+        # None of these can carry a judgment.
         other = [
             ("product_spec", "990", "product:99", "CONFIRMED", "CUSTOMER", "CUSTOMER"),
             ("product_spec", "991", None, "SCOPE_UNKNOWN", "BASE", "BASE"),
+            ("product_spec", "992", "product:98", "SCOPE_UNKNOWN", "BASE", "BASE"),
         ]
         return {
             "values": [
@@ -332,6 +333,8 @@ def test_every_vendor_found_is_saved_with_its_result(backend):
         5: "NOT_MATCHED",
         **dict.fromkeys((6, 7, 8, 9), "PENDING"),
     }
+    # Vendors the ERP was not asked about are never saved as ones we can trade with.
+    assert {run.sent[v]["erpTradingStatus"] for v in (5, 6, 7)} == {"LOOKUP_FAILED"}
     # Only active vendors of the item are asked about, and vendor 9 once more.
     assert (run.calls["T-08"], run.calls["T-09"]) == (8, 5)
     assert set(run.items) == {"볼 밸브"}
