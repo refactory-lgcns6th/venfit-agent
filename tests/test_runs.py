@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -16,14 +17,16 @@ from langchain_core.messages import AIMessage
 
 from venfit_agent import runs
 from venfit_agent.clients import backend
+from venfit_agent.harness.model import bedrock_client
 from venfit_agent.log import setup_logging
 from venfit_agent.main import app
 from venfit_agent.service import verify_caller
-from venfit_agent.tools import item_search, rfq_mail
-from venfit_agent.tools.item_search import ItemSearch
+from venfit_agent.tools import embedding, item_search, negotiation_target, rfq_mail
+from venfit_agent.tools.recommendation import Steps
 from venfit_agent.tools.reinquiry_mail import writer
 
 from .fakes.chat import FixedChatModel
+from .fakes.titan import Titan
 
 ID = str(uuid4())
 COMPARE = {"task": "QUOTE_COMPARE", "input": {"quoteId": ID}}
@@ -89,6 +92,8 @@ class Tools:
                 handler.send_response(status)
                 handler.end_headers()
                 handler.wfile.write(json.dumps({"data": data}).encode())
+
+            do_PUT = do_POST
 
             def log_message(handler, *args): ...
 
@@ -417,6 +422,31 @@ def test_rfq_draft_names_the_vendors_when_only_some_were_stopped(tools, rfq_draf
     assert tools.finishes() == [{"status": "FAILED", "reason": reason}]
 
 
+def test_nego_target_proposes_for_every_vendor_then_reports_done(tools, monkeypatch):
+    run = body(task="NEGO_TARGET", input={"rfqVendorIds": list(VENDORS), "quoteComparisonId": ID})
+    model = FixedChatModel(reply=lambda _: AIMessage(content='{"targetAmount": 87000}'))
+    monkeypatch.setattr(runs, "target_writer", lambda: negotiation_target.writer(model))
+    table = f"/purchase-request-lines/{run['purchaseRequestLineId']}/comparisons"
+    tools.reads[table] = 200, {"quoteComparisonId": ID, "basisQty": "1.000", "rows": []}
+    # The mock answers T-29 and T-18 alike.
+    target_range = {"minAmount": "85000.00", "maxAmount": "90000.00"}
+    tools.compare = 200, {"data": {"targetRange": target_range, "basis": []}}
+    with TestClient(app) as client:
+        assert post(client, run).status_code == 202
+    paths = [path for path, _, _ in tools.calls]
+    assert paths[0] == table and paths[-1].endswith("/finish")
+    for vendor_id in VENDORS:
+        estimate, save = (
+            paths.index(f"/rfq-vendors/{vendor_id}/negotiation-target{tail}")
+            for tail in ("-range", "s")
+        )
+        assert estimate < save
+    assert len(paths) == 2 + 2 * len(VENDORS)
+    for _, headers, _ in tools.calls:
+        assert (headers["X-Agent-Id"], headers["X-Stage"]) == ("negotiation", "COMPARE")
+    assert tools.finishes() == [{"status": "DONE", "reason": None}]
+
+
 SPEC = {"specName": "호칭경", "value": "50", "unit": "A"}
 # Synthetic T-28 answer.
 EVALUATION = {
@@ -424,12 +454,28 @@ EVALUATION = {
         {
             "evalRunId": ID,
             "criteria": [
-                {"criterionKey": "SPEC_1", "metaCode": "product_spec", "value": SPEC},
-                {"criterionKey": "CAPABILITY", "value": None},
+                {
+                    "criterionKey": "SPEC_1",
+                    "isRequired": True,
+                    "metaCode": "product_spec",
+                    "value": SPEC,
+                },
+                {"criterionKey": "CAPABILITY", "isRequired": False, "value": None},
             ],
         }
     ]
 }
+
+
+RECOMMENDATION_STEPS = runs.recommendation_steps
+
+
+def recommend_reply(messages):
+    asked = json.loads(messages[1].text)
+    if "listings" not in asked:
+        return AIMessage(content=json.dumps({"terms": ["ball valve"]}))
+    verdicts = [{"number": x["number"], "answer": "SAME"} for x in asked["listings"]]
+    return AIMessage(content=json.dumps({"verdicts": verdicts}))
 
 
 @pytest.fixture
@@ -437,33 +483,29 @@ def recommend(tools, monkeypatch):
     async def embed(texts):
         return [[float(n)] * 1024 for n in range(len(texts))]
 
-    def answer(messages):
-        asked = json.loads(messages[1].text)
-        if "listings" not in asked:
-            return AIMessage(content=json.dumps({"terms": ["ball valve"]}))
-        verdicts = [{"number": x["number"], "answer": "SAME"} for x in asked["listings"]]
-        return AIMessage(content=json.dumps({"verdicts": verdicts}))
-
-    search = ItemSearch(FixedChatModel(reply=answer), embed)
-    monkeypatch.setattr(runs, "item_search", lambda: search)
+    steps = Steps.build(FixedChatModel(reply=recommend_reply), embed)
+    monkeypatch.setattr(runs, "recommendation_steps", lambda _: steps)
     monkeypatch.setenv("TERM_EMBEDDING_MODEL_ID", "test-embedding")
     tools.rfq = EVALUATION
     return body(task="VENDOR_RECOMMEND", input=INPUTS["VENDOR_RECOMMEND"])
 
 
-LISTED = {"vendorId": 1, "matchedItems": [{"itemId": 1014, "rawName": "볼 밸브 50A"}]}
+LISTED = {
+    "vendorId": 1,
+    "businessRegNo": None,
+    "bizStatus": None,
+    "bizStatusAsOf": None,
+    "matchedItems": [{"itemId": 1014, "rawName": "볼 밸브 50A"}],
+}
 
 
 @pytest.mark.parametrize(
-    ("candidates", "report"),
-    [
-        # Nothing found is a finished search. Listings wait for the evaluation.
-        ([], {"status": "DONE", "reason": None}),
-        ([LISTED | {"matchedItems": []}], {"status": "DONE", "reason": None}),
-        ([LISTED], {"status": "FAILED", "reason": "EVALUATION_NOT_IMPLEMENTED"}),
-    ],
+    ("candidates", "saved"),
+    [([], []), ([LISTED | {"matchedItems": []}], []), ([LISTED], ["/vendors/1"])],
 )
-def test_recommendation_reads_criteria_then_candidates(tools, recommend, candidates, report):
+def test_recommendation_reads_criteria_then_candidates_and_saves(
+    tools, recommend, candidates, saved
+):
     tools.compare = 200, {"data": {"candidates": candidates}}
     with TestClient(app) as client:
         assert post(client, recommend).status_code == 202
@@ -479,11 +521,14 @@ def test_recommendation_reads_criteria_then_candidates(tools, recommend, candida
         ],
         "embeddingModelId": "test-embedding",
     }
-    assert [(path, sent) for path, _, sent in tools.calls] == [
+    calls = [(path, sent) for path, _, sent in tools.calls]
+    assert calls[:2] == [
         (f"/purchase-request-lines/{line}/recommendation?evalRunId={ID}", None),
         ("/vendors/candidates", search),
-        (f"/runs/{recommend['taskRunId']}/finish", report),
     ]
+    assert [path for path, _ in calls[2:-1]] == [f"/eval-runs/{ID}{path}" for path in saved]
+    report = {"status": "DONE", "reason": None}
+    assert calls[-1] == (f"/runs/{recommend['taskRunId']}/finish", report)
     for _, headers, _ in tools.calls:
         assert (headers["X-Agent-Id"], headers["X-Stage"]) == ("recommendation", "RECOMMEND")
 
@@ -554,15 +599,13 @@ def no_terms(messages):
         (partial(BrokenModel, step="pick", silent=True), zeros, "TIME_LIMIT"),
         (FixedChatModel, broken_embed, "RuntimeError"),
         (FixedChatModel, silent_embed, "TIME_LIMIT"),
-        # The model turned every listing down. Only the evaluation may call that "no vendor".
-        (FixedChatModel, zeros, "EVALUATION_NOT_IMPLEMENTED"),
     ],
 )
 def test_a_failed_search_is_never_reported_as_no_candidates(
     tools, recommend, monkeypatch, model, embed, reason
 ):
-    search = ItemSearch(model(reply=no_terms), embed)
-    monkeypatch.setattr(runs, "item_search", lambda: search)
+    steps = Steps.build(model(reply=no_terms), embed)
+    monkeypatch.setattr(runs, "recommendation_steps", lambda _: steps)
     monkeypatch.setattr(item_search, "TIMEOUT", 0.5)
     tools.compare = 200, {"data": {"candidates": [LISTED]}}
     with TestClient(app) as client:
@@ -571,18 +614,76 @@ def test_a_failed_search_is_never_reported_as_no_candidates(
     assert tools.finishes() == [{"status": "FAILED", "reason": reason}]
 
 
-@pytest.mark.parametrize("missing", ["model ID", "embedding function"])
-def test_recommendation_without_embeddings_fails_before_any_lookup(
-    tools, recommend, monkeypatch, missing
+@pytest.fixture
+def configured(tools, recommend, monkeypatch):
+    """The real embeddings for the environment, with a fixed model. Returns how it is reported."""
+    build = RECOMMENDATION_STEPS
+    build.cache_clear()
+    monkeypatch.setattr(runs, "recommendation_steps", build)
+    fixed = FixedChatModel(reply=recommend_reply)
+    monkeypatch.setattr(runs, "local_anthropic_model", lambda **_: fixed)
+    monkeypatch.setenv("TERM_EMBEDDING_MODEL_ID", "amazon.titan-embed-text-v2:0")
+    tools.compare = 200, {"data": {"candidates": [LISTED]}}
+
+    def run():
+        with TestClient(app) as client:
+            assert post(client, recommend).status_code == 202
+            wait_until(tools.finishes)
+        return tools.finishes()
+
+    yield run
+    build.cache_clear()
+
+
+def test_laptop_recommends_without_aws(tools, configured, monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "anthropic")
+    monkeypatch.setitem(sys.modules, "boto3", None)  # Importing it fails.
+    assert configured() == [{"status": "DONE", "reason": None}]
+    search = next(sent for path, _, sent in tools.calls if path == "/vendors/candidates")
+    assert search["embeddingModelId"] == "amazon.titan-embed-text-v2:0"
+    assert [len(term["embedding"]) for term in search["terms"]] == [1024, 1024]
+    assert tools.calls[-2][0] == f"/eval-runs/{ID}/vendors/1"
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "reason"),
+    [
+        ("TERM_EMBEDDING_MODEL_ID", "", "EMBEDDING_MODEL_MISSING"),
+        ("TERM_EMBEDDING_MODEL_ID", " ", "EMBEDDING_MODEL_MISSING"),
+        ("LLM_PROVIDER", "", "LocalModelConfigError"),
+        ("LLM_PROVIDER", "openai", "LocalModelConfigError"),
+    ],
+)
+@pytest.mark.parametrize("provider", ["anthropic", "bedrock"])
+def test_recommendation_with_a_bad_setting_fails_before_any_lookup(
+    tools, configured, monkeypatch, provider, name, value, reason
 ):
-    if missing == "model ID":
-        monkeypatch.delenv("TERM_EMBEDDING_MODEL_ID")
-    else:
-        monkeypatch.setattr(runs, "item_search", lambda: None)
-    with TestClient(app) as client:
-        assert post(client, recommend).status_code == 202
-    report = {"status": "FAILED", "reason": "EMBEDDING_MODEL_MISSING"}
-    assert [sent for _, _, sent in tools.calls] == [report]
+    monkeypatch.setenv("LLM_PROVIDER", provider)
+    monkeypatch.setenv(name, value)
+    assert configured() == [{"status": "FAILED", "reason": reason}]
+    assert len(tools.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "report"),
+    [
+        (200, {"status": "DONE", "reason": None}),
+        (403, {"status": "FAILED", "reason": "AccessDeniedException"}),
+    ],
+)
+def test_aws_recommends_with_titan_or_fails(tools, configured, monkeypatch, caplog, status, report):
+    monkeypatch.setenv("LLM_PROVIDER", "bedrock")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test-only")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test-only")
+    client = bedrock_client()
+    titan = Titan(client, [status])
+    monkeypatch.setattr(embedding, "bedrock_client", lambda: client)
+    assert configured() == [report]
+    words, sent = {"볼밸브", "ball valve"}, {json.loads(r.body)["inputText"] for r in titan.sent}
+    # One refusal stops the rest, so the other word may not be sent.
+    assert sent == words if status == 200 else sent and sent <= words
+    assert any("/vendors/" in path for path, _, _ in tools.calls) == (status == 200)
+    assert "볼밸브" not in caplog.text
 
 
 def test_recommendation_without_an_item_name_is_422(tools, recommend):

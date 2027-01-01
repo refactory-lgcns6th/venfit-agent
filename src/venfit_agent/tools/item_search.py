@@ -2,10 +2,10 @@
 
 import asyncio
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine, Iterable
 
 from langchain_core.language_models import BaseChatModel
-from pydantic import BaseModel
+from pydantic import AwareDatetime, BaseModel
 
 from ..clients.backend import ToolClient
 from ..harness import ExecutionHarness, RunContext
@@ -27,7 +27,7 @@ ABBREVIATIONS = {
 
 
 class SearchFailed(Exception):
-    """No complete search result. The message is the reason and never holds business data."""
+    """A model or embedding step did not finish. The message never holds business data."""
 
 
 class Item(Input):
@@ -36,7 +36,12 @@ class Item(Input):
 
 
 class Candidate(Input):
+    """The number and the status are null when the vendor has several registration numbers."""
+
     vendor_id: int
+    business_reg_no: str | None
+    biz_status: str | None
+    biz_status_as_of: AwareDatetime | None
     matched_items: list[Item]
 
 
@@ -101,20 +106,31 @@ class ItemSearch:
 
         async def pick(batch: list[str]) -> set[str]:
             listings = [{"number": n, "text": name} for n, name in enumerate(batch, 1)]
-            answer = await ask(self._pick, scope, {"item": item, "listings": listings})
-            answers: dict[int, set[str]] = {}
-            for verdict in Verdicts.model_validate_json(answer).verdicts:
-                answers.setdefault(verdict.number, set()).add(verdict.answer)
-            return {name for n, name in enumerate(batch, 1) if answers.get(n) == {"SAME"}}
+            answers = clear_answers(
+                await ask(self._pick, scope, {"item": item, "listings": listings})
+            )
+            return {name for n, name in enumerate(batch, 1) if answers.get(n) == "SAME"}
 
         batches = [names[i : i + BATCH] for i in range(0, len(names), BATCH)]
-        try:
-            # One failed batch fails the search, so the group stops paying for the others.
-            async with asyncio.TaskGroup() as group:
-                picks = [group.create_task(pick(batch)) for batch in batches]
-        except ExceptionGroup as failed:
-            raise failed.exceptions[0] from None
-        return set().union(*(task.result() for task in picks))
+        return set().union(*await run_all(map(pick, batches)))
+
+
+async def run_all[T](steps: Iterable[Coroutine[None, None, T]]) -> list[T]:
+    """Results in order. One failure fails them all, so the group stops paying for the others."""
+    try:
+        async with asyncio.TaskGroup() as group:
+            tasks = [group.create_task(step) for step in steps]
+    except ExceptionGroup as failed:
+        raise failed.exceptions[0] from None
+    return [task.result() for task in tasks]
+
+
+def clear_answers(answer: str) -> dict[int, str]:
+    """The answer for each number. A number with two different answers has no clear one."""
+    answers: dict[int, set[str]] = {}
+    for verdict in Verdicts.model_validate_json(answer).verdicts:
+        answers.setdefault(verdict.number, set()).add(verdict.answer)
+    return {number: given.pop() for number, given in answers.items() if len(given) == 1}
 
 
 async def ask(harness: ExecutionHarness, scope: RunContext, question: dict) -> str:
@@ -126,6 +142,14 @@ async def ask(harness: ExecutionHarness, scope: RunContext, question: dict) -> s
     if result.status != "DONE":
         raise SearchFailed(result.reason)
     return result.answer
+
+
+async def embed_all(embed: Embed, texts: list[str]) -> list[list[float]]:
+    try:
+        async with asyncio.timeout(TIMEOUT):
+            return await embed(texts)
+    except TimeoutError:
+        raise SearchFailed("TIME_LIMIT") from None
 
 
 def search_terms(item: str, extra: list[str]) -> list[str]:
@@ -148,11 +172,7 @@ async def find_items(
 ) -> tuple[list[Candidate], dict[int, list[int]]]:
     """Everything T-07 found, and the item IDs of the same item for each vendor that has any."""
     terms = await search.terms(scope, item)
-    try:
-        async with asyncio.timeout(TIMEOUT):
-            vectors = await search.embed(terms)
-    except TimeoutError:
-        raise SearchFailed("TIME_LIMIT") from None
+    vectors = await embed_all(search.embed, terms)
     payload = {
         "purchaseRequestLineId": scope.purchase_request_line_id,
         "specs": {"category": [item], "specList": specs},

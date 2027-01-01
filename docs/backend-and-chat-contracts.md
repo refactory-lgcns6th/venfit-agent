@@ -34,15 +34,28 @@ R-01은 SSE를 열기 전에 [현재 도구 권한](agent-roles-and-boundaries.m
 
 R-05 `POST /convert`는 에이전트가 아니라 [PDF 변환 서버](../src/venfit_agent/converter.py)가 받는다. PDF 원본(`application/pdf`)을 보내면 `{markdown, scanned}`를 반환한다. 서비스 계정 토큰을 확인하고, 변환 중이면 바로 503, 읽을 수 없거나 한도를 넘은 PDF는 422로 거절하고 이유를 `error.message`에 적는다.
 
-[작업 실행 경로](../src/venfit_agent/runs.py)는 R-02를 받으면 작업이 끝나기 전에 202를 반환하고, 같은 프로세스에서 실행한 뒤 T-34로 결과를 알린다. 지금은 `VENDOR_RECOMMEND`(T-28, T-07), `RFQ_DRAFT`(T-35, T-14), `QUOTE_COMPARE`(T-17), `REINQUIRY_DRAFT`(T-35, T-14)를 실행하며 나머지 작업은 422로 거절한다.
+[작업 실행 경로](../src/venfit_agent/runs.py)는 R-02를 받으면 작업이 끝나기 전에 202를 반환하고, 같은 프로세스에서 실행한 뒤 T-34로 결과를 알린다. 지금은 `VENDOR_RECOMMEND`(T-28, T-07), `RFQ_DRAFT`(T-35, T-14), `QUOTE_COMPARE`(T-17), `REINQUIRY_DRAFT`(T-35, T-14), `NEGO_TARGET`(T-17, T-29, T-18)을 실행하며 나머지 작업은 422로 거절한다.
 
 - **중복:** 같은 `taskRunId`를 다시 받으면 실행 중이거나 끝난 업무를 다시 시작하지 않는다. 기록은 프로세스 메모리에만 있어 다른 파드나 재시작 뒤에는 막지 못한다.
 - **재개:** 체크포인트가 없어 실행 중이 아닌 작업의 `resume=true`는 `409 NOT_RESUMABLE`로 거절한다.
 - **종료 보고:** 성공은 `DONE`, 실패는 `FAILED`와 백엔드 오류 코드를 보낸다. 하네스가 정책·형식 위반으로 멈춘 실행은 `STOPPED`와 그 사유를 보낸다. 연결 오류와 5xx는 약 30초에 걸쳐 최대 5회 보낸다. 그래도 실패한 작업은 같은 요청이 다시 오면 처음부터 다시 실행한다. 백엔드는 202를 받지 못한 요청만 다시 보내므로, 이미 접수된 작업은 `RUNNING`으로 남을 수 있다. 서버를 종료하면 10초까지 기다리고, 끝내지 못한 작업은 `FAILED`(`SERVER_SHUTDOWN`)로 알린다.
-- **도구 헤더:** `X-Pr-Id`는 R-02의 `purchaseRequestId`, `X-Stage`는 작업 이름으로 정한다. 업체 추천은 `RECOMMEND`, 견적요청 초안은 `RFQ`, 견적 비교는 `COMPARE`, 재문의 초안은 `REPLY`다.
-- **업체 추천:** [실행 뼈대](../src/venfit_agent/tools/recommendation.py)는 평가 조건을 읽고 [품목 찾기](../src/venfit_agent/tools/item_search.py)를 실행한다. 모델이 품목명(R-02의 `itemName`)을 여러 검색어로 늘리고, T-07이 찾은 상품에서 같은 품목만 고른다. 검색어는 품목명을 합쳐 7개까지 보내고, 상품은 60개씩 나눠 묻는다. 모델에는 품목명과 상품명만 보낸다. T-07이 찾은 상품이 없으면 `DONE`으로 끝낸다. 상품이 있으면 고른 상품이 없어도 평가와 저장(T-13)이 구현되기 전까지 `FAILED`(`EVALUATION_NOT_IMPLEMENTED`)로 끝낸다. 모델, 임베딩, 조회 가운데 하나라도 실패하거나 응답 형식이 틀리면 그 사유와 함께 `FAILED`로 끝낸다. 하네스가 멈춘 경우도 `STOPPED`가 아니라 `FAILED`다. 모델이 60초 안에 답하지 않으면 사유는 `TIME_LIMIT`이다. 임베딩 모델 ID는 `TERM_EMBEDDING_MODEL_ID`에서 읽는다. 임베딩을 만드는 연결이 아직 없어 지금 서비스에서는 조회 전에 `FAILED`(`EMBEDDING_MODEL_MISSING`)로 끝난다.
+- **도구 헤더:** `X-Pr-Id`는 R-02의 `purchaseRequestId`, `X-Stage`는 작업 이름으로 정한다. 업체 추천은 `RECOMMEND`, 견적요청 초안은 `RFQ`, 견적 비교와 협상 목표 제안은 `COMPARE`, 재문의 초안은 `REPLY`다.
+- **업체 추천:** [추천 실행](../src/venfit_agent/tools/recommendation.py)은 아래 순서로 평가하고 T-13으로 저장한다.
+  1. 평가 조건(T-28)을 읽고 [품목 찾기](../src/venfit_agent/tools/item_search.py)를 실행한다. 모델이 품목명(R-02의 `itemName`)을 여러 검색어로 늘리고, T-07이 찾은 상품에서 같은 품목만 고른다. 검색어는 품목명을 합쳐 7개까지 보내고, 상품은 60개씩 나눠 묻는다. 모델에는 품목명과 상품명만 보낸다.
+  2. 영업 중이고 같은 품목의 상품이 있는 업체만 ERP 거래 상태(T-08)를 조회한다. 조회에 실패하거나 15초 안에 답이 없으면 그 업체만 한 번 더 조회한다.
+  3. 거래할 수 있는 업체의 [규격 이름을 잇고](../src/venfit_agent/tools/spec_link.py) [값을 비교해](../src/venfit_agent/tools/spec_match.py) 판정한다. 코드가 정하지 못한 값만 모델에 물으며, 요청 규격과 상품의 규격 이름·값만 보낸다.
+  4. 근거의 적용 모델과 근거 번호를 T-09로 확인한다. 업체 자료에 없는 근거로 한 판정은 미확인(`NO_RESULT`)으로 바꾼다.
+  5. T-07이 찾은 업체를 모두 저장한다. 필수 조건이 모두 맞은 업체만 `RECOMMENDABLE`이고 나머지는 `EXCLUDED`다. 필수 조건이 맞아도 추천 이유로 보낼 근거가 없으면 `NOT_RECOMMENDED`다. 제외 사유는 백엔드가 정한다. 규격이 아닌 조건은 아직 평가하지 않아 `NOT_TRIED`로 저장한다.
+- **업체 추천의 순위와 미정 항목:** 순위는 이름이 확실한 규격으로 맞은 업체가 먼저고, 같으면 T-07의 순서다. 팀에서 기준을 정할 때까지 쓰는 임시 순서다. `itemMatch.matches[]`는 형식이 정해지지 않아 판정에 쓴 상품의 `itemId`와 `rawName`을 담는다. ERP에 묻지 않은 업체의 `erpTradingStatus`는 필수 값이라 `LOOKUP_FAILED`로 보낸다.
+- **업체 추천의 종료:** 저장할 업체가 없거나 모두 저장하면 `DONE`이다. 모델, 임베딩, 조회 가운데 하나라도 실패하거나 응답 형식이 틀리면 아무 업체도 저장하지 않고 그 사유와 함께 `FAILED`로 끝낸다. 저장이 중간에 실패하면 먼저 저장한 업체는 남고 `FAILED`가 된다. 하네스가 멈춘 경우도 `STOPPED`가 아니라 `FAILED`다. 모델이 60초 안에 답하지 않으면 사유는 `TIME_LIMIT`이다. 그래프(T-25)가 답하지 않은 규격은 실패가 아니라 `GRAPH_UNAVAILABLE`로 저장한다.
+- **업체 추천의 임베딩:** [임베딩 코드](../src/venfit_agent/tools/embedding.py)가 `LLM_PROVIDER`로 환경을 나눈다. T-07에 함께 보내는 모델 ID는 두 환경 모두 `TERM_EMBEDDING_MODEL_ID`에서 읽고, 없으면 조회 전에 `FAILED`(`EMBEDDING_MODEL_MISSING`)로 끝낸다.
+  - `anthropic`(노트북): 글자 두 개씩의 겹침으로 만든 1024차원 가짜 벡터를 쓴다. AWS 계정과 비용이 필요 없다. 글자가 비슷한 글끼리만 가깝고 뜻은 알지 못하므로, 상품의 규격 이름이 10개를 넘을 때 모델에 물어볼 가까운 이름 10개가 AWS와 다를 수 있다.
+  - `bedrock`(AWS): 서울 리전의 Titan Text Embeddings V2를 `InvokeModel`로 부른다. 글마다 한 번씩, 동시에 10개까지 부르고 일시 오류는 두 번까지 다시 시도한다. 그래도 실패하면 오류 이름을 사유로 `FAILED`가 된다.
+  - 비었거나 다른 값: 가짜 벡터로 넘어가지 않고 조회 전에 `FAILED`(`LocalModelConfigError`)로 끝낸다.
+  - 모델은 아직 `anthropic`만 받으므로, AWS에서는 임베딩이 연결돼도 추천이 조회 전에 `FAILED`(`LocalModelConfigError`)로 끝난다.
 - **견적요청 초안:** [작성 코드](../src/venfit_agent/tools/rfq_mail.py)는 업체마다 견적요청을 조회해 초안을 하나씩 저장한다. 한 업체가 실패해도 나머지 초안은 저장하고, 작업은 `FAILED`와 업체별 사유로 끝낸다. 실패가 모두 같은 이유의 중단이면 `STOPPED`로 끝낸다. 메일 작성 제한 시간 110초는 업체마다 모델을 부를 차례가 온 뒤부터 센다. 모델은 동시에 3개까지 부르므로 업체가 많으면 작업 전체는 더 걸릴 수 있다. T-35는 모의 응답으로만 확인했다(refactory-lgcns6th/venfit-backend#204).
 - **재문의 초안:** [작성 코드](../src/venfit_agent/tools/reinquiry_mail.py)는 담당자가 고른 항목만 묻는다. 모델은 제목, 인사말, 맺음말만 쓰고 품목, 수량, 물을 항목은 코드가 적는다. 백엔드가 회신을 앞 견적과 합치지 않으므로 전체 견적서를 다시 요청한다. 모델이 110초 안에 쓰지 못하면 `STOPPED`(`TIME_LIMIT`)로 끝낸다. T-14 저장은 다시 보내지 않는다.
+- **협상 목표 제안:** [제안 코드](../src/venfit_agent/tools/negotiation_target.py)는 비교표를 한 번 조회하고, 업체마다 T-29의 범위 안에서 목표 금액을 골라 T-18로 저장한다. 모델은 금액만 고르고, 범위를 두 번 벗어나면 금액을 비운다. 범위가 없거나 최소와 최대가 같으면 모델을 부르지 않는다. 목표 납기는 `LEAD_TIME` 날짜를 옮기되 한국 날짜로 오늘까지인 값은 비운다. 모델에는 금액만 보내고 업체 이름은 보내지 않는다. 비교표가 요청의 `quoteComparisonId`와 다르면 `FAILED`(`REVIEW_VERSION_STALE`)로 끝낸다. T-18은 같은 제안에 기존 판을 돌려주므로 저장 응답이 끊기면 같은 내용을 다시 보낸다. 일부 업체의 실패와 모델 제한 시간은 견적요청 초안과 같게 처리한다. 모의 응답으로만 확인했다.
 - **설정:** `TOOL_API_URL`이나 `TOOL_API_TOKEN_FILE`을 쓸 수 없으면 작업을 받지 않고 503을 반환한다.
 
 R-03과 중단한 실행의 재개는 후속 구현 범위다.
