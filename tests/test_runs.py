@@ -654,7 +654,9 @@ def test_aws_recommends_with_titan_or_fails(tools, configured, monkeypatch, capl
     titan = Titan(client, [status])
     monkeypatch.setattr(embedding, "bedrock_client", lambda: client)
     assert configured() == [report]
-    assert {json.loads(r.body)["inputText"] for r in titan.sent} == {"볼밸브", "ball valve"}
+    words, sent = {"볼밸브", "ball valve"}, {json.loads(r.body)["inputText"] for r in titan.sent}
+    # One refusal stops the rest, so the other word may not be sent.
+    assert sent == words if status == 200 else sent and sent <= words
     assert any("/vendors/" in path for path, _, _ in tools.calls) == (status == 200)
     assert "볼밸브" not in caplog.text
 
