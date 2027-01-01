@@ -519,6 +519,30 @@ def test_long_repeated_text_does_not_stall_the_server(save, filler):
     assert time.perf_counter() - started < 1
 
 
+@pytest.mark.parametrize(
+    "end", ["\n이상입니다.", "\n\n이상입니다", ", 이상입니다", "\n이상 감사합니다", ",이상"]
+)
+@pytest.mark.parametrize("copied", [True, False])
+def test_closing_words_are_not_read_as_a_condition(save, end, copied):
+    nut = f"너트 길이 20mm 50개{end}"
+    text = f"볼트 길이 20mm 100개\n{nut}"
+    told = {"specs": [spec("길이", "20", "mm")], "requestedUom": "개"}
+    quote = nut if copied else "너트 길이 20mm 50개"
+    lines = [
+        item("볼트", "볼트 길이 20mm 100개", requestedQty="100", **told),
+        item("너트", quote, requestedQty="50", **told),
+    ]
+    _, backend = save(text, lines)
+    assert [line["requestedQty"] for line in backend.saves[0]["lines"]] == ["100", "50"]
+    assert all(line["specs"] for line in backend.saves[0]["lines"])
+
+
+@pytest.mark.parametrize("said", ["볼트 10개 이상입니다", "볼트 10개\n이상으로", "볼트 10개 이상"])
+def test_a_condition_is_not_read_as_closing_words(save, said):
+    _, backend = save(said, [item("볼트", said, requestedQty="10", requestedUom="개")])
+    assert backend.saves[0]["lines"][0]["requestedQty"] is None
+
+
 def test_unit_is_not_shown_without_an_amount(save):
     bolt = item("볼트", "볼트 약 10개", requestedQty="10", requestedUom="개")
     result, _ = save("볼트 약 10개", [bolt])

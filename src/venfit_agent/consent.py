@@ -89,6 +89,9 @@ def _registered(changes: list[str]) -> list[str]:
 
 
 def _plain(text: str) -> str:
+    # 줄바꿈과 쉼표가 지워지면 끝맺는 말 "50개⏎이상입니다"가 "50개 이상"으로 읽힌다.
+    closing = r"(?<![.!?\s])[^\S\n]*[\n,]\s*(?=이상(?:입니다|임|이에요|이요|[^가-힣]|$))"
+    text = re.sub(closing, ". ", text)
     return " ".join(text.split())
 
 
