@@ -68,6 +68,20 @@ python scripts/local.py review evals/reports/run-EXAMPLE.json r01 1 pm pass "회
 
 다른 검토자도 같은 형식으로 판정과 근거를 추가한다. 규칙 위반은 AI 점수나 사람의 통과 판정으로 덮어쓸 수 없다. 두 PC에서는 커밋, 데이터·프롬프트 버전, 사례 ID와 회차가 같은지 먼저 확인하고 결과를 비교한다.
 
+## Phoenix 실험 결과 추출
+
+`eval`과 `turns`가 출력한 보고서 경로 또는 로컬 Phoenix 실험 ID로 [비식별 요약](../tests/result_export.py)을 추출한다. 아래 예시에서 보고서 파일명과 실험 ID를 실제 값으로 바꾼다. 명령마다 JSON 한 건을 표준 출력으로 내보내며 모델 호출이나 서버 쓰기는 없다.
+
+```sh
+python scripts/local.py export --report evals/reports/run-EXAMPLE.json
+python scripts/local.py export --experiment EXPERIMENT_ID
+python scripts/local.py export --report evals/reports/turns-EXAMPLE.json --offline
+```
+
+보고서에 실험 ID가 있으면 로컬 Phoenix에서 같은 실험의 결과와 점수를 읽어 대조한다. 서버 조회 실패나 회차별 판정 충돌 시 출력을 중단한다. 서버 없이 보고서만 읽을 때는 `--offline`을 붙인다. 전송했던 점수는 미대조로 남으며 전송하지 못한 회차도 규칙 채점 결과는 보존한다.
+
+서버에서 직접 읽으면 로컬에만 있는 사람 검토와 미전송 회차는 포함되지 않는다. 예전 보고서에 실행 ID가 없으면 첫 실행의 Trace ID로 구분하며, Trace ID가 빠진 예전 `turns` 보고서는 해당 Phoenix 실험이 필요하다. 정답·질문·답변·검토 사유·개인 정보는 내보내지 않는다. 원본과 추출본 모두 공개 저장소에 올리지 않는다.
+
 ## 실모델과 AI 채점
 
 실모델과 AI 채점은 비용이 발생한다. 합성 입력만 사용한다. [모델 설정 예시](../.env.example)를 참고해 개인 `.env`에 `LLM_PROVIDER=anthropic`, `LLM_MODEL_DEFAULT`, `ANTHROPIC_API_KEY`를 지정한다. 다음 다섯 값도 모두 양수로 설정해야 한다.

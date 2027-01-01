@@ -82,9 +82,10 @@ async def run(path, *, real=False, repeat=1, phoenix=None):
     name = local_anthropic_model().model if real else "mock"
     ids = [case["id"] for case in cases]
     version = versions(ids, prompts, name) | {"routing": "none"}
+    run_id = uuid4().hex
     if phoenix:
         try:
-            await phoenix.start(ids, repeat, version)
+            await phoenix.start(ids, repeat, version | {"runId": run_id})
         except (httpx.HTTPError, ValueError, KeyError, TypeError):
             phoenix.experiment = None
     slots, done = asyncio.Semaphore(5), {}
@@ -95,6 +96,9 @@ async def run(path, *, real=False, repeat=1, phoenix=None):
         costs = [u["estimatedCostUsd"] if u["costUsd"] is None else u["costUsd"] for u in usage]
         report = {
             "versions": version,
+            "runId": run_id,
+            "caseCount": len(ids),
+            "repetitions": repeat,
             "experiment": phoenix.experiment if phoenix else None,
             "total": len(cases) * repeat,
             "paidCalls": len(usage),
@@ -169,6 +173,9 @@ async def check(case, model, api, phoenix=None, number=1):
     broken = result.status == "FAILED" or "USAGE_LIMIT" in reason or "MODEL_ERROR" in reason
     failed = reason if broken else None
     row = {
+        "traceId": execution.scope.trace_id,
+        "startNs": start,
+        "latencyMs": (end - start) // 1_000_000,
         "got": got,
         "status": result.status,
         "outcome": result.reason,
