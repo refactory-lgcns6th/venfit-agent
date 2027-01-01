@@ -250,10 +250,11 @@ class Intake:
         if not lines.keys() >= set(targets) or not all(
             (change.itemName or change.targets) and _is_said(change, plain) for change in told.lines
         ):
-            return _guide(result, "ITEM_UNCLEAR", "말씀하신 품목을 정확히 읽지 못했습니다.")
+            failed = ["말씀하신 품목을 정확히 읽지 못했습니다."]
+            return _guide(result, "ITEM_UNCLEAR", "\n".join([*button, *failed]))
         if len(set(targets)) < len(targets) or any(len(set(c.targets)) > 1 for c in told.lines):
             shown = [_show(lines[number].model_dump(), [])[0] for number in sorted(set(targets))]
-            answer = ["어느 품목을 고칠지 정하지 못해 아직 저장하지 않았습니다.", *shown]
+            answer = [*button, "어느 품목을 고칠지 정하지 못해 아직 저장하지 않았습니다.", *shown]
             answer.append("고칠 품목의 번호와 내용을 다시 알려 주세요.")
             return replace(result, answer="\n".join(answer), reason="TARGET_UNCLEAR")
         edited, added, unclear, kept = [], [], {}, []
@@ -265,13 +266,15 @@ class Intake:
                 continue
             line = lines[change.targets[0]]
             row, unclear[line.lineNo], failed = _edit(line, change, plain, now.date())
-            edited += [row] if any(row[field] is not None for field in FIELDS) else []
+            if any(row[field] is not None for field in FIELDS):
+                edited.append(row)
+            else:
+                failed = failed or ["품목"]
             kept += [f"{line.lineNo}번 {', '.join(failed)}"] if failed else []
         failed = (
             [f"값을 정확히 확인하지 못해 바꾸지 않은 내용: {' / '.join(kept)}."] if kept else []
         )
         if not edited and not added:
-            failed = failed or ["초안에서 바꿀 값을 정확히 확인하지 못했습니다."]
             return _guide(result, "CHANGE_UNCLEAR", "\n".join([*button, *failed]))
         # 지운 품목의 번호는 다시 쓸 수 없는데 T-38에는 보이지 않는다. 거절되면 뒤 번호로 다시 보낸다.
         # 백엔드가 아무것도 저장하지 않고 거절한 것이 확실해 두 번 저장되지 않는다.
@@ -548,12 +551,11 @@ def _edit(
     """T-03에 보낼 고칠 값, 물어볼 규격, 말했지만 확인하지 못해 그대로 둔 항목. null로 보낸 값은 백엔드가 지킨다."""
     row, unclear = _row(line.lineNo, change, text, today)
     raw, kept = _raw(change), []
-    if not _is_replaced(row["itemName"], line.itemName or "", text):
-        # "너트 말고 볼트로 바꿔 줘"처럼 어느 품목의 이름을 바꾸는지 모르면 그대로 두고 알린다.
-        name = re.escape(row["itemName"])
-        if name and re.search(rf"{name}으?로\s?(?:바꾸|바꿔|변경|교체)", raw):
-            kept.append("품목명")
+    replaced = _is_replaced(row["itemName"], line.itemName or "", text)
+    if not replaced:
         row["itemName"] = None
+    if replaced is None:
+        kept.append("품목명")
     if change.requestedQty:
         row["requestedQty"] = row["requestedQty"] or _bare_amount(change.requestedQty, raw)
         if row["requestedQty"] is None or (
@@ -568,6 +570,9 @@ def _edit(
     ):
         row["requestedUom"] = None
         kept.append("단위")
+    elif change.isRelative:
+        # "두 배로"처럼 수를 말하지 않았다.
+        kept.append("수량")
     if change.dateQuote and not row["requestedDeliveryDate"]:
         kept.append("희망 입고일")
     stored = {_plain(spec["specName"]) for spec in _specs(line.specs)}
@@ -623,15 +628,24 @@ def _is_relative(row: dict, text: str, change: Change) -> bool:
     )
 
 
-def _is_replaced(name: str, old: str, text: str) -> bool:
-    """다른 품목으로 바꾸는 말인지. "볼트 20개로"의 "볼트"는 초안의 "육각 볼트"를 가리킬 뿐이다."""
+def _is_replaced(name: str, old: str, text: str) -> bool | None:
+    """다른 품목으로 바꾸는 말인지. 바꾸는 말 같지만 확실하지 않으면 None.
+
+    "볼트 20개로"의 "볼트"는 초안의 "육각 볼트"를 가리킬 뿐이다.
+    """
     new, old, said = ("".join(words.split()).casefold() for words in (name, old, text))
     if new not in old:
         return True
+    if not new:
+        return False
     # 이름이 겹치면 "밸브 커버 말고 밸브로"처럼 바꾸는 말 바로 앞에 초안의 품목명이 있을 때만 바꾼다.
-    old, new = re.escape(old), re.escape(new)
     swap = r"(?:(?:이|가)?(?:말고|대신|아니라|아니고)|을|를|에서)"
-    return bool(new) and bool(re.search(rf"{old}{swap}(?!{old}){new}", said))
+    first, then = re.escape(old), re.escape(new)
+    if re.search(rf"{first}{swap}(?!{first}){then}", said):
+        return True
+    # "밸브로 바꿔 줘"나 "밸브 커버 말고 그냥 밸브로"는 바꾸지 않고 알린다.
+    asked = re.search(rf"{then}으?로(?:바꾸|바꿔|변경|교체)", said)
+    return None if asked or (old in said and new in said.replace(old, " ")) else False
 
 
 def _keep(fields: set[str]) -> list[str]:

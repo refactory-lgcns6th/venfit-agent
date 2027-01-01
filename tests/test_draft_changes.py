@@ -222,7 +222,7 @@ def test_an_edit_is_not_sent_again_for_a_number_problem(update):
         ("볼트 20개쯤", [change([1], "볼트 20개쯤", **qty("20"))], "CHANGE_UNCLEAR", "1번 수량."),
         # 모델이 "쯤"을 빼고 옮겨도 저장하지 않는다.
         ("볼트 20개쯤", [change([1], "볼트 20개", **qty("20"))], "ITEM_UNCLEAR", "읽지 못"),
-        ("볼트 두 배로", [change([1], "볼트 두 배로")], "CHANGE_UNCLEAR", "바꿀 값을"),
+        ("볼트 두 배로", [change([1], "볼트 두 배로")], "CHANGE_UNCLEAR", "1번 품목."),
         (
             "볼트 빨리",
             [change([1], "볼트 빨리", dateQuote="빨리")],
@@ -366,12 +366,49 @@ def test_a_name_that_only_points_at_the_item_does_not_replace_it(update, old, te
     assert (row["itemName"], row["requestedQty"]) == (sent, "20")
 
 
-def test_an_overlapping_new_name_that_was_not_applied_is_told(update):
-    text = "밸브로 바꾸고 20개로"
+@pytest.mark.parametrize(
+    "text",
+    [
+        "밸브로 바꾸고 20개로",
+        "밸브 커버 말고 그냥 밸브로 20개",
+        "밸브 커버 10개 말고 밸브 20개로",
+        "밸브 커버는 말고 밸브로 20개",
+    ],
+)
+def test_an_overlapping_new_name_that_was_not_applied_is_told(update, text):
     backend = draft(BOLT | {"itemName": "밸브 커버"})
     result, backend = update(text, [change([1], text, name="밸브", **qty("20"))], backend)
     assert backend.saves[0]["lines"][0]["itemName"] is None
     assert "바꾸지 않은 내용: 1번 품목명." in result.answer
+
+
+@pytest.mark.parametrize(
+    ("values", "shown"),
+    [({"isRelative": True}, "1번 수량."), ({}, "1번 품목.")],
+)
+def test_an_item_without_a_value_is_told_when_another_item_is_saved(update, values, shown):
+    lines = [
+        change([1], "볼트는 두 배로", **values),
+        change([2], "장갑은 20켤레로", **qty("20", "켤레")),
+    ]
+    result, backend = update("볼트는 두 배로, 장갑은 20켤레로", lines)
+    assert [row["lineNo"] for row in backend.saves[0]["lines"]] == [2]
+    assert f"바꾸지 않은 내용: {shown}" in result.answer
+
+
+def test_a_relative_word_is_told_when_another_value_is_saved(update):
+    said = change([1], f"볼트는 두 배로 하고 {DAY}까지", isRelative=True, dateQuote=DAY)
+    said |= {"requestedDeliveryDate": DAY}
+    result, backend = update(f"볼트는 두 배로 하고 {DAY}까지", [said])
+    assert backend.saves[0]["lines"][0]["requestedQty"] is None
+    assert "바꾸지 않은 내용: 1번 수량." in result.answer
+
+
+@pytest.mark.parametrize("targets", [[1, 2], [9]])
+def test_the_button_is_guided_even_when_the_target_is_unclear(update, targets):
+    said = change(targets, "20개로", **qty("20"))
+    result, backend = update("20개로 하고 하나는 빼 줘", [said], button=True)
+    assert backend.saves == [] and BUTTON in result.answer
 
 
 def test_an_item_name_that_was_not_said_is_not_reported(update):
