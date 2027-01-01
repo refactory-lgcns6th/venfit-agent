@@ -151,9 +151,9 @@ lines에는 고칠 초안 품목과 더 사 달라는 부품, 자재, 소모품�
   "새 품목으로 추가해 줘"라고 하면 초안에 같은 품목이 있어도 빈 목록으로 둔다.
   어느 품목인지 하나로 정할 수 없으면 해당할 수 있는 번호를 모두 적는다.
   여러 품목을 똑같이 고쳐 달라는 말이면 품목마다 따로 넣고 번호를 하나씩 적는다.
-- isRelative: "10개 더", "10개 줄여 줘"처럼 초안에 있는 수량에서 늘리거나 줄이는 말이면 true.
-  "볼트 500개도 필요해요"처럼 수량이 있는 초안 품목을 바꾸라는 말 없이 또 사 달라고 해도 true.
-  "10개로"처럼 바꿀 수량을 그대로 말했거나 수량을 말하지 않았으면 false.
+- isRelative: "10개 더", "10개 줄여 줘", "두 배로"처럼 초안에 있는 수량에서 늘리거나 줄이는 말이면 true.
+  "볼트 500개도 필요해요", "볼트도 더 필요해요"처럼 수량이 있는 초안 품목을 바꾸라는 말 없이 또 사 달라고 해도 true.
+  "10개로"처럼 바꿀 수량을 그대로 말했거나 늘리거나 줄이는 말이 없으면 false.
 - needsButton: 초안에서 품목을 빼거나, 초안을 취소하거나, 등록해 달라는 말이 있으면 true.
   뺄 품목은 lines에 넣지 않는다.
 
@@ -409,7 +409,7 @@ class _Saved(BaseModel):
     versionNo: int
 
 
-MORE = "수량(늘리려면 바꿀 전체 수량을, 따로 사려면 새 품목으로 추가해 달라고 말씀해 주세요)"
+MORE = "수량(바꾸려면 전체 수량을, 따로 사려면 새 품목으로 추가해 달라고 말씀해 주세요)"
 FILL_IN = "확인이 필요한 내용은 이어서 말씀해 주세요."
 BUTTON = "품목 삭제와 초안 취소·등록은 채팅으로 처리하지 않습니다. 초안에 있는 버튼을 눌러 주세요."
 NOT_SAVED_REASONS = {
@@ -575,14 +575,12 @@ def _edit(
     said = _Said(text, [_plain(quote) for quote in change.quotes])
     replaced = _is_replaced(row["itemName"], line.itemName or "", text)
     more = change.isRelative or row["requestedQty"] and _is_relative(row, said)
-    if change.requestedQty and line.requestedQty and more:
+    if line.requestedQty and more:
         # "볼트 500개도 15일까지"의 날짜는 더 살 500개의 것이라 초안의 1000개에 적으면 안 된다.
         told = ["품목명"] if replaced is not False else []
         told += [_plain(spec.specName) for spec in change.specs] + change.missingSpecs
         told += [MORE] + (["희망 입고일"] if change.dateQuote else [])
-        empty = dict.fromkeys(FIELDS) | {"missingFields": []}
-        ids = {"purchaseRequestLineId": line.purchaseRequestLineId, "rawText": line.rawText}
-        return row | empty | ids, [], [name for name in dict.fromkeys(told) if name]
+        return dict.fromkeys(FIELDS), [], [name for name in dict.fromkeys(told) if name]
     stored = {_plain(spec["specName"]) for spec in _specs(line.specs)}
     # 초안에 없던 규격의 "길이 10mm 추가해 줘"는 빠진 값을 채우는 말이다.
     names = [_plain(spec.specName) for spec in change.specs if _is_moved(spec, said)]
@@ -608,9 +606,6 @@ def _edit(
     ):
         row["requestedUom"] = None
         kept.append("단위")
-    elif change.isRelative:
-        # "두 배로"처럼 수를 말하지 않았다.
-        kept.append("수량")
     if change.dateQuote and not row["requestedDeliveryDate"]:
         kept.append("희망 입고일")
     # 이미 담긴 규격을 누락으로 적으면 값을 다시 말해도 누락이 풀리지 않는다.
