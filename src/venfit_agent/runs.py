@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import os
 from functools import lru_cache
 from typing import Annotated, Literal
 from uuid import UUID
@@ -15,8 +16,9 @@ from .harness.model import local_anthropic_model
 from .harness.state import ToolError
 from .log import current_trace
 from .service import ApiError, ErrorResponse, verify_caller
-from .tools import rfq_mail
-from .tools.recommendation import RecommendationFailed, recommend
+from .tools import item_search, negotiation_target, rfq_mail
+from .tools.embedding import embedder
+from .tools.recommendation import RecommendationFailed, Steps, recommend
 from .tools.reinquiry_mail import QUESTIONS, draft_reinquiry, writer
 from .tools.rfq_mail import DraftFailed
 
@@ -33,8 +35,7 @@ class Body(BaseModel, extra="forbid", str_strip_whitespace=True, str_min_length=
 
 Ids = Annotated[list[UUID], Field(min_length=1)]
 FIELDS = {
-    # Optional until the backend sends it (refactory-lgcns6th/venfit-backend#379).
-    "VENDOR_RECOMMEND": {"evalRunId": UUID, "itemName": (str, None)},
+    "VENDOR_RECOMMEND": {"evalRunId": UUID, "itemName": str},
     "RECOMMEND_MORE": {"evalRunId": UUID, "shownRound": int},
     "RECOMMEND_RERUN": {"evalRunId": UUID},
     "EVIDENCE_COLLECT": {
@@ -59,7 +60,7 @@ INPUTS = {
     task: create_model(
         task,
         __base__=Body,
-        **{name: k if isinstance(k, tuple) else (k, ...) for name, k in fields.items()},
+        **{name: (kind, ...) for name, kind in fields.items()},
     )
     for task, fields in FIELDS.items()
 }
@@ -123,11 +124,35 @@ async def write_reinquiry(run: RunRequest, tools: ToolClient, caller: dict[str, 
     )
 
 
+@lru_cache
+def target_writer() -> ExecutionHarness:
+    return negotiation_target.writer(local_anthropic_model(timeout=negotiation_target.TIMEOUT))
+
+
+async def propose_targets(run: RunRequest, tools: ToolClient, caller: dict[str, str]) -> None:
+    asked = INPUTS[run.task].model_validate(run.input)
+    vendor_ids = [str(v) for v in asked.rfqVendorIds]
+    await negotiation_target.propose_targets(
+        target_writer(), tools, scope_of(caller), str(asked.quoteComparisonId), vendor_ids
+    )
+
+
+@lru_cache
+def recommendation_steps(embedding_model: str) -> Steps:
+    embed = embedder(embedding_model)
+    # shortcut: the model is only Anthropic's for now, so on AWS the recommendation stops here.
+    return Steps.build(local_anthropic_model(timeout=item_search.TIMEOUT), embed)
+
+
 async def recommend_vendors(run: RunRequest, tools: ToolClient, caller: dict[str, str]) -> None:
     asked = INPUTS[run.task].model_validate(run.input)
-    if not asked.itemName:
-        raise RecommendationFailed("ITEM_NAME_MISSING")
-    await recommend(tools, caller, asked.evalRunId, asked.itemName)
+    # T-07 compares this name with the one of the stored vectors, so a laptop needs it too.
+    embedding_model = os.getenv("TERM_EMBEDDING_MODEL_ID", "").strip()
+    if not embedding_model:
+        raise RecommendationFailed("EMBEDDING_MODEL_MISSING")
+    steps = recommendation_steps(embedding_model)
+    scope = scope_of(caller)
+    await recommend(steps, tools, scope, asked.evalRunId, asked.itemName, embedding_model)
 
 
 # Task name -> the X-Agent-Id and X-Stage the API spec sets for it, and the work.
@@ -137,6 +162,7 @@ WORK = {
     "RFQ_DRAFT": ("quotation", "RFQ", write_rfqs),
     "QUOTE_COMPARE": ("quotation", "COMPARE", compare_quotes),
     "REINQUIRY_DRAFT": ("quotation", "REPLY", write_reinquiry),
+    "NEGO_TARGET": ("negotiation", "COMPARE", propose_targets),
 }
 
 

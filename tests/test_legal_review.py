@@ -396,7 +396,7 @@ def test_unsaved_review_is_sent_again_without_the_model(run, monkeypatch, broken
     async def sleep(delay):
         waits.append(delay)
 
-    monkeypatch.setattr("venfit_agent.tools.legal_review.asyncio.sleep", sleep)
+    monkeypatch.setattr("venfit_agent.clients.backend.asyncio.sleep", sleep)
     outcome, seen = run(save=lambda n: broken(n) if n < 5 else None)
     assert outcome == Outcome("CAUTION", requires_risk_ack=False)
     assert len(seen.saves) == 5 and all(sent == seen.saves[0] for sent in seen.saves)

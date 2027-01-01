@@ -17,18 +17,38 @@
 | `python -m pytest -q tests/test_orchestration.py` | 등록된 7개 노드, 위임 허용·거부, 위임 전후 동일 품목행과 도구 한도 유지, 모의 T-10 예약·반환·실패 격리 |
 | `python -m pytest -q tests/test_local_chat.py` | [로컬 채팅](../README.md#로컬-채팅-테스트)의 역할 선택·위임 경로·브리핑·업무 기록·발송 차단, 제품 앱과의 경로 분리, 외부 출처 차단과 모델 선택. 실모델 분기도 대역으로 검사한다. |
 | `python -m pytest -q tests/test_service.py` | 서비스 토큰의 서명·발급자·대상·만료·호출 계정 검증, 공개 키 조회 실패와 설정 누락 차단, 키 교체, 토큰 미노출, 실행 API 공통 오류 형식, 확인된 요청자 채팅의 실행 범위와 모델 설정 누락 차단. 공개 키는 로컬 모의 서버에서 받는다. |
-| `python -m pytest -q tests/test_runs.py` | R-02의 작업별 입력 검증, 202 즉시 응답, 중복 실행 방지, 재개 거절, 업체 추천 뼈대·견적요청 초안·견적 비교·재문의 초안의 성공·실패와 서버 종료 시 T-34 보고. 도구 API는 로컬 모의 서버를 쓴다. |
+| `python -m pytest -q tests/test_runs.py` | R-02의 작업별 입력 검증, 202 즉시 응답, 중복 실행 방지, 재개 거절, 업체 추천·견적요청 초안·견적 비교·재문의 초안·협상 목표 제안의 성공·실패와 서버 종료 시 T-34 보고. 도구 API는 로컬 모의 서버를 쓴다. |
 | `python -m pytest -q tests/test_legal_review.py` | 단가 인하 메일 법률 검토의 버전·대상 확인, 거래 사실, 검색 횟수, 조문 인용 대조와 한 번 다시 쓰기, 판단 불가 저장과 실패 구분, 저장 재전송, 로그의 메일·금액 미노출. 모델과 T-36·T-19·T-20은 대역을 쓴다. |
 | `python -m pytest -q tests/test_rfq_mail.py` | 업체별 견적요청 메일 초안의 본문 값, 모델 입력 범위, 숫자·다른 업체 이름 검사와 한 번 다시 쓰기, 필수 값 누락과 저장 실패의 업체별 격리. 모델과 T-14는 대역을 쓴다. |
 | `python -m pytest -q tests/test_reinquiry_mail.py` | 재문의 메일 초안이 고른 항목만 묻는지, 모델 입력 범위, 한 번 다시 쓰기, 값 누락·다른 업체·저장 거절 처리. 모델과 T-35·T-14는 대역을 쓴다. |
+| `python -m pytest -q tests/test_negotiation_target.py` | 업체별 협상 목표의 금액 범위 검사와 한 번 다시 묻기, 범위가 없을 때 모델 미호출, 지난 납기 제외, 근거 전달, 모델 입력 범위, 업체별 실패 격리, 저장 재전송과 제한 시간. 모델과 T-17·T-29·T-18은 대역을 쓴다. |
 | `python -m pytest -q tests/test_quotes_api.py tests/test_quotation_extraction.py` | R-04의 입력 검증, 백엔드 응답 형식, 재시도할 실패의 503, 원문 위치 찾기와 품목 일치 여부. 고정 모델을 쓰며 실제 추출 정확도는 확인하지 않는다. |
+| `python -m pytest -q tests/test_spec_values.py` | 요청 규격의 단위·범위·비교 방식·배관 호칭과 글자 값의 표기 비교. 단위가 없거나 뜻이 여럿이면 추측하지 않는지 확인 |
+| `python -m pytest -q tests/test_item_search.py` | 품목 찾기의 검색어 순서와 개수, 약자 추가, 같은 품목 고르기, 모델에 보내는 값, 60개씩 나눠 묻기, 실패와 후보 0개의 구분. 모델, 임베딩, T-07은 대역을 쓴다. |
+| `python -m pytest -q tests/test_embedding.py` | 업체 추천 임베딩의 환경 구분. 노트북용 가짜 벡터의 크기와 일정함, AWS용 Titan의 리전·요청 형식·순서·다시 시도·실패 때 중단, 알 수 없는 설정 거절. Titan은 보내기 직전에 대역이 답하므로 AWS 계정이 필요 없고 실제 호출은 확인하지 않는다. |
+| `python -m pytest -q tests/test_spec_link.py` | 규격 이름 잇기의 표기만 다른 이름, 가까운 규격 10개 고르기, 같음·애매함·다름의 구분, 못 이은 규격 다시 묻기, 모델에 보내는 값, 실패와 빈 결과의 구분. 모델과 임베딩은 대역을 쓴다. |
+| `python -m pytest -q tests/test_spec_match.py` | 업체 판정의 결과 다섯 가지, 코드 판정 우선, 같음과 애매함의 순서, 상품끼리 규격을 섞지 않는지, 가장 좋은 상품 고르기, T-25 보류, 모델에 보내는 값, 실패와 모름의 구분. 모델과 T-25는 대역을 쓰며 실제 판단 정확도는 확인하지 않는다. |
+| `python -m pytest -q tests/test_recommendation.py` | 업체 추천의 조회부터 저장까지. 업체별 추천·제외 결과, 공통 제품에 연결된 상품의 적용 범위, 규격 없는 요청의 근거, ERP 재조회, 임시 순위, 조회 실패 때 저장하지 않는지. 모의 백엔드는 T-13의 거부 조건을 따라 만든 대역이며 실제 백엔드와의 연동은 확인하지 않는다. |
+| `python -m pytest -q -rs tests/test_spec_compare.py` | 규격 비교 쿼리의 T-25 규칙, 값의 파라미터 전달, 100개씩 나눠 호출, 검증 보류와 모름의 구분. [실제 그래프 비교](#규격-비교-쿼리를-실제-neo4j에서-실행하기)는 `NEO4J_TEST_URL`이 있을 때만 실행 |
 | `python -m pytest -q tests/test_chat_api.py` | R-01의 인증 설정 누락 시 차단, 턴과 실행 범위 대조, SSE 이벤트, T-06 단일 호출 및 부분 실패 처리 |
 | `python -m pytest -q tests/test_requester_chat.py` | 요청자 채팅의 분류 전 권한 확인, 의도별 `intent` 이벤트와 답변 순서, 한 경로의 실패 격리, 빈 초안 판단, 되묻는 후보와 용역 제외 동의 이벤트. 고정 모델을 쓰며 실제 분류 정확도는 확인하지 않는다. |
-| `python -m pytest -q tests/test_lookup.py` | 요청자의 실제 조회 도구(T-05)가 보내는 경로·헤더·검색 조건과 거절·실패 시 답변 차단. 백엔드 응답은 대역이다. |
+| `python -m pytest -q tests/test_lookup.py` | 요청자의 실제 조회 도구(T-05, T-23)가 보내는 경로·헤더·검색 조건과 거절·실패 시 답변 차단, 지난 대화 목록과 모델이 고른 건의 되묻기. 백엔드 응답은 대역이다. |
 | `python -m pytest -q tests/test_converter.py` | R-05의 인증, 읽을 수 없는 PDF 422, 변환 중 겹친 요청의 즉시 503과 상태 확인 응답. PDF 변환 의존성 없이 실행 |
 | `python -m pytest -q` | 저장소의 전체 기본 테스트 |
 
 문서 검사는 Git이 추적하는 파일과 무시되지 않은 새 파일을 대상으로 한다. 외부 URL, 문서 안의 제목 앵커, 링크가 가리키는 내용의 정확성은 직접 확인한다. 파일명 검사는 비밀값 탐지를 대신할 수 없으므로 커밋 전에 변경 내용도 검토한다.
+
+## 규격 비교 쿼리를 실제 Neo4j에서 실행하기
+
+[비교 쿼리](../src/venfit_agent/tools/spec_compare.py)나 [값 읽기](../src/venfit_agent/tools/spec_values.py)를 바꾸면 노트북에서 실행하고 결과를 PR에 적는다. `agent-check`에는 Neo4j가 없어 이 부분을 건너뛴다. 시험은 데이터가 있는 DB에서는 실패하며, 직접 만든 값만 넣고 끝나면 지운다.
+
+```sh
+docker run --rm -d --name spec-neo4j -p 127.0.0.1:57474:7474 -e NEO4J_AUTH=none neo4j:5.26.35-community
+NEO4J_TEST_URL=http://127.0.0.1:57474 python -m pytest -q tests/test_spec_compare.py
+docker stop spec-neo4j
+```
+
+Windows PowerShell에서는 `$env:NEO4J_TEST_URL = "http://127.0.0.1:57474"`로 먼저 지정한다.
 
 ## 조회 도구를 추가할 때
 

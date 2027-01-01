@@ -239,8 +239,8 @@ def test_second_lookup_shares_the_tool_call_limit(tmp_path):
     batch += [call({"erp_pr_no": "PR-0003"}).tool_calls[0] | {"id": f"n-{i}"} for i in range(3)]
     assert len(batch) == MAX_TOOL_CALLS
     replies = iter([AIMessage("", tool_calls=batch), AIMessage("섞인 답"), call({})])
-    results = ask_statuses(tmp_path, {}, reply=lambda _: next(replies))
-    assert [r.reason for r in results] == ["TOOL_CALL_LIMIT", "TARGET_CHOICE"]
+    results = ask_statuses(tmp_path, {}, reply=lambda _: next(replies), text="너트랑 모터 건")
+    assert [r.reason for r in results] == ["TOOL_CALL_LIMIT", "TARGET_CHOICE", "SESSION_LIST"]
     assert results[0].answer is None and len(lookups(results[0])) == MAX_TOOL_CALLS
 
 

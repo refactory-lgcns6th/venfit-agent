@@ -14,6 +14,8 @@ from ..harness.state import RunContext, ToolError
 TIMEOUT = 15.0
 # Backend writes can fail for about 30 seconds while its database fails over.
 FINISH_RETRY_DELAYS = (1, 3, 9, 20)
+# The backend took the request but did not answer within TIMEOUT.
+SlowAnswer = httpx.ReadTimeout
 
 
 async def send(url, method, path, headers, *, transport=None, payload=None, params=None):
@@ -125,6 +127,16 @@ class ToolClient:
             payload=payload,
             params=params,
         )
+
+    async def save(self, scope: RunContext, path, payload):
+        """POST, sent again after a lost answer. Only for tools that take a repeat as the same."""
+        for delay in (*FINISH_RETRY_DELAYS, None):
+            try:
+                return await self.request(scope, "POST", path, payload=payload)
+            except Exception as exc:
+                if delay is None or (isinstance(exc, ToolError) and exc.status < 500):
+                    raise
+            await asyncio.sleep(delay)
 
     async def finish(self, *, agent_id, run_id, pr_id, line_id, stage, status, reason=None):
         """T-34. Retried because a lost report leaves the run RUNNING in the backend."""

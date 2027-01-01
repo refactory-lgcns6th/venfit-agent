@@ -2,7 +2,7 @@
 
 벤핏의 고객사 환경에서 구매요청과 구매 담당자의 업무를 연결하는 Python 서비스 저장소입니다. Spring Boot 백엔드가 인증과 업무 처리를 맡고, AI 서비스는 FastAPI로 요청을 받아 LangGraph로 에이전트를 연결합니다. LangChain 미들웨어에서 모델과 도구 호출을 검사합니다.
 
-직접 질문하려면 [로컬 채팅 테스트](#로컬-채팅-테스트)를 실행하세요. [공통 실행 하네스](src/venfit_agent/harness/runtime.py)를 통해 모의 도구를 호출합니다. [R-01 채팅 API](src/venfit_agent/chat.py)는 로컬에서 모의 인증과 합성 데이터로 검증할 수 있습니다. 제품 서버는 Spring Boot의 [서비스 토큰](src/venfit_agent/service.py)을 확인하며, 지금은 요청자 채팅만 실행합니다. 조회 도구는 구매요청 상태(T-05)만 연결했습니다. [R-02 작업 실행 API](src/venfit_agent/runs.py)는 견적 비교(`QUOTE_COMPARE`)만 실행하고 나머지 작업은 422로 거절합니다. [R-04 견적 항목 추출 API](src/venfit_agent/quotes.py)는 모델 설정이 있을 때만 응답합니다.
+직접 질문하려면 [로컬 채팅 테스트](#로컬-채팅-테스트)를 실행하세요. [공통 실행 하네스](src/venfit_agent/harness/runtime.py)를 통해 모의 도구를 호출합니다. [R-01 채팅 API](src/venfit_agent/chat.py)는 로컬에서 모의 인증과 합성 데이터로 검증할 수 있습니다. 제품 서버는 Spring Boot의 [서비스 토큰](src/venfit_agent/service.py)을 확인하며, 지금은 요청자 채팅만 실행합니다. 조회 도구는 구매요청 상태(T-05)와 지난 대화 검색(T-23)을 연결했습니다. [R-02 작업 실행 API](src/venfit_agent/runs.py)는 견적 비교(`QUOTE_COMPARE`)만 실행하고 나머지 작업은 422로 거절합니다. [R-04 견적 항목 추출 API](src/venfit_agent/quotes.py)는 모델 설정이 있을 때만 응답합니다.
 
 [공통 실행 모듈 #8](https://github.com/refactory-lgcns6th/venfit-agent/issues/8)에서 오케스트레이터 2개와 업무 에이전트 5개를 [LangGraph에 등록](src/venfit_agent/orchestration.py)했습니다. 로컬 채팅에서는 역할별 위임과 차단을 확인할 수 있습니다. 업무별 판정과 실제 데이터 연동은 후속 작업입니다.
 
@@ -106,10 +106,10 @@ python -m uvicorn venfit_agent.main:app --app-dir src --timeout-graceful-shutdow
 | [GET /healthz](http://127.0.0.1:8000/healthz) | 서버가 응답하면 200과 `{"status":"ok"}`를 반환합니다. |
 | [GET /readyz](http://127.0.0.1:8000/readyz) | 앱 초기화가 완료되면 200과 `{"status":"ready"}`를 반환합니다. 현재 DB·백엔드·모델 연결은 검사하지 않습니다. |
 | `POST /agent/v1/chat` | R-01 요청 및 SSE 규격. 서비스 토큰이 없거나 틀리면 401, `CALLER_*` 설정이나 공개 키가 없어 확인할 수 없으면 503을 반환합니다. 지금은 요청자 채팅만 실행합니다. 구매 담당자 채팅이거나 모델 설정이 없으면 토큰이 맞아도 503입니다. |
-| `POST /agent/v1/runs` | R-02 작업 접수. 견적 비교와 재문의 메일 초안만 202로 받아 백그라운드에서 실행합니다. 입력 오류와 지원하지 않는 작업은 422, 이어 갈 수 없는 재개는 409, 도구 API 설정이 없으면 503을 반환합니다. |
+| `POST /agent/v1/runs` | R-02 작업 접수. [지원하는 작업](docs/backend-and-chat-contracts.md)만 202로 받아 백그라운드에서 실행합니다. 입력 오류와 지원하지 않는 작업은 422, 이어 갈 수 없는 재개는 409, 도구 API 설정이 없으면 503을 반환합니다. |
 | `POST /agent/v1/quotes/extract` | R-04 견적 항목 추출. 메일 본문과 변환한 견적서에서 요청 품목의 값, 원문 문구, 위치를 돌려줍니다. 입력 오류는 422, 모델 설정이 없거나 추출에 실패하면 503을 반환합니다. |
 
-기본 실행은 `.env`를 읽지 않습니다. 로컬 모델 설정이 필요할 때만 [.env.example](.env.example)을 참고해 `.env`를 준비하고 실행 명령 끝에 `--env-file .env`를 붙입니다. 기존 파일은 덮어쓰지 마세요. 예시는 [Haiku 5.5](https://platform.claude.com/docs/en/models/overview)와 [Sonnet 5.5](https://platform.claude.com/docs/en/models/sonnet-5-5/overview)를 사용하며 API 키는 비워 둡니다.
+기본 실행은 `.env`를 읽지 않습니다. 로컬 모델 설정이 필요할 때만 [.env.example](.env.example)을 참고해 `.env`를 준비하고 실행 명령 끝에 `--env-file .env`를 붙입니다. 기존 파일은 덮어쓰지 마세요. 예시는 [Haiku 5.5](https://platform.claude.com/docs/en/models/overview)와 [Sonnet 5.5](https://platform.claude.com/docs/en/models/sonnet-5-5/overview)를 사용하며 API 키는 비워 둡니다. `LLM_PROVIDER=anthropic`이면 업체 추천은 [가짜 임베딩](docs/backend-and-chat-contracts.md)을 쓰므로 AWS 계정이 필요 없습니다.
 
 서버 기동과 기본 테스트는 외부 모델을 호출하지 않습니다. 로컬에서 [`local_anthropic_model()`](src/venfit_agent/harness/model.py)로 만든 모델을 하네스에 직접 전달해 실행하면 API 비용이 발생할 수 있습니다.
 

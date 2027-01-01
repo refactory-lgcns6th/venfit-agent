@@ -268,6 +268,16 @@ async def draft_mails(
     return await asyncio.gather(*map(draft, rfqs))
 
 
+def raise_failed(failed: list[Draft]) -> None:
+    """Report the vendors without a result as one failure. No failed vendor means no error."""
+    if not failed:
+        return
+    # T-34 takes only its own codes for STOPPED, so vendor IDs go with FAILED alone.
+    if {(d.status, d.reason) for d in failed} == {("STOPPED", failed[0].reason)}:
+        raise DraftFailed(failed[0].reason, "STOPPED")
+    raise DraftFailed(", ".join(f"{d.rfq_vendor_id} {d.reason}" for d in failed))
+
+
 async def draft_rfqs(
     harness: ExecutionHarness, tools: ToolClient, scope: RunContext, vendor_ids: list[str]
 ) -> None:
@@ -284,9 +294,4 @@ async def draft_rfqs(
         else:
             rfqs[vendor_id] = answer["data"]
     failed += [d for d in await draft_mails(harness, tools, scope, rfqs) if d.status != "DONE"]
-    if not failed:
-        return
-    # T-34 takes only its own codes for STOPPED, so vendor IDs go with FAILED alone.
-    if {(d.status, d.reason) for d in failed} == {("STOPPED", failed[0].reason)}:
-        raise DraftFailed(failed[0].reason, "STOPPED")
-    raise DraftFailed(", ".join(f"{d.rfq_vendor_id} {d.reason}" for d in failed))
+    raise_failed(failed)

@@ -12,6 +12,13 @@ STATUS = (
     "PR 번호와 품목명이 서로 다른 건이면 따로 조회한다."
 )
 
+SESSIONS = (
+    "본인의 지난 대화 검색. 진행 상태는 나오지 않는다. 지난 대화를 찾아 달라고 하거나, "
+    "PR 번호와 품목명 없이 기간만 말했을 때 쓴다. 요청자가 말한 조건만 넣고 나머지는 비운다. "
+    "기간은 마지막으로 대화한 날짜(YYYY-MM-DD)이며 시작일과 종료일을 모두 포함한다."
+)
+SESSIONS_SHOWN = 5
+
 
 def requester_tools(client: ToolClient) -> list[BaseTool]:
     @tool("T-05", description=STATUS, response_format="content_and_artifact")
@@ -31,4 +38,30 @@ def requester_tools(client: ToolClient) -> list[BaseTool]:
         )
         return json.dumps(found["data"], ensure_ascii=False), found["data"]
 
-    return [status]
+    @tool("T-23", description=SESSIONS, response_format="content_and_artifact")
+    async def sessions(
+        runtime: ToolRuntime[RunState],
+        pr_no: str | None = None,
+        item_name: str | None = None,
+        item_code: str | None = None,
+        from_date: str | None = None,
+        to_date: str | None = None,
+    ) -> tuple[str, dict]:
+        scope = runtime.context.scope
+        query = {
+            "prNo": pr_no,
+            "itemName": item_name,
+            "itemCode": item_code,
+            "from": from_date,
+            "to": to_date,
+            # 지금 대화를 빼고도 보여 줄 것보다 한 건이 더 남아야 뒤가 더 있는지 안다.
+            "limit": SESSIONS_SHOWN + 2,
+        }
+        found = await client.request(
+            scope, "GET", "/sessions", params={k: v for k, v in query.items() if v}
+        )
+        rows = [row for row in found["data"] if row["conversationId"] != scope.conversation_id]
+        data = {"sessions": rows[:SESSIONS_SHOWN], "more": len(rows) > SESSIONS_SHOWN}
+        return json.dumps(data, ensure_ascii=False), data
+
+    return [status, sessions]
