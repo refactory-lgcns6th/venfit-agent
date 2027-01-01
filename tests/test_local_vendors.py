@@ -44,7 +44,8 @@ def test_candidates_are_scoped_and_search_does_not_assign_eligibility(client):
         "embeddingModelId": "amazon.titan-embed-text-v2:0",
     }
     url = API + "/vendors/candidates"
-    h = headers("intake")
+    assert client.post(url, json=payload, headers=headers("intake")).status_code == 403
+    h = headers("recommendation")
     result = client.post(url, json=payload, headers=h).json()["data"]
     first = next(v for v in result["candidates"] if v["vendorId"] == "vendor-1")
     assert first["matchedItems"][0]["termId"] == term["termId"]
