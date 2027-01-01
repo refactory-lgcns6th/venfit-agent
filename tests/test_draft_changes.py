@@ -442,6 +442,16 @@ def test_a_missing_spec_can_be_added(update, text, said):
     assert [one["specName"] for one in row["specs"]["specList"]] == [said["specName"]]
 
 
+def test_a_date_is_saved_when_another_item_is_postponed(update):
+    lines = [
+        change([2], "장갑은 1월 21일", dateQuote="1월 21일", requestedDeliveryDate=DAY),
+        change([1], "볼트 3일 늦춰 줘", dateQuote="3일"),
+    ]
+    result, backend = update("장갑은 1월 21일, 볼트 3일 늦춰 줘", lines)
+    assert [row["lineNo"] for row in backend.saves[0]["lines"]] == [2]
+    assert "바꾸지 않은 내용: 1번 희망 입고일." in result.answer
+
+
 def test_a_moved_spec_does_not_drop_the_other_spec(update):
     text = "볼트 길이 10mm 늘리고 재질 SUS304로"
     said = change([1], text, specs=[spec("길이", "10", "mm"), spec("재질", "SUS304")])
@@ -465,6 +475,15 @@ def test_a_moved_spec_does_not_drop_the_other_spec(update):
         ("볼트 일주일 일찍 받고 싶어", "일주일", False),
         ("볼트 3일 늦춰 줘", "3일", False),
         ("볼트 두 달 후로 미뤄 줘", "두 달", False),
+        ("볼트 2주 정도 늦춰 줘", "2주", False),
+        ("볼트 5개월만 미뤄 줘", "5개월", False),
+        ("볼트 하루만큼 당겨 줘", "하루", False),
+        ("볼트 이틀을 앞당겨 줘", "이틀", False),
+        ("볼트 나흘 늦게 받을게", "나흘", False),
+        ("볼트 1월 21일에서 3일 늦춰 줘", "1월 21일", False),
+        ("볼트 다음 달 5일 일찍 받게 해 줘", "다음 달 5일", True),
+        ("볼트 이번 달 21일 빨리 받게 해 줘", "이번 달 21일", True),
+        ("볼트 내일까지 하루빨리 부탁해", "내일까지", True),
         (f"볼트 {DAY}에 빨리 받고 싶어", DAY, True),
         ("볼트 내일 빨리 받고 싶어", "내일", True),
         ("볼트 다음 주 월요일 오전 일찍이요", "다음 주 월요일", True),
