@@ -197,6 +197,12 @@ def test_only_reserved_listings_are_researched(run):
         run(Backend(targets=[target]), plan(answer()), GAON)
 
 
+def test_reserved_vendor_id_may_be_a_number(run):
+    backend = Backend(targets=[{"vendorId": 101, "productModelRef": "listing_item:1"}])
+    assert run(backend, by_url(MATERIAL)).results[0].saved
+    assert backend.saved["101"]["result"] == "FOUND"
+
+
 def test_used_up_reservations_are_a_reason_and_other_refusals_an_error(run, monkeypatch):
     backend = Backend()
     backend.answer = lambda *_: fail(429, "METADATA_LIMIT_REACHED")
@@ -529,7 +535,7 @@ def test_research_goes_on_without_the_homepage(run):
 def test_saved_snippet_is_short_enough(run):
     words = "설명 " * 400
     # A claim cannot quote that much, and a long line is not added around a short quote.
-    page = f"가온정밀 {words}재질: SUS304L"
+    page = f"가온정밀 {words}재질: SUS304L\n"
     quoted = MATERIAL | {"snippet": f"{words}재질: SUS304L"}
     steps, asked = by_url(quoted), []
 
@@ -547,7 +553,19 @@ def test_saved_snippet_is_short_enough(run):
     assert evidence.values == {"재질": "SUS304L"}
 
 
+@pytest.mark.parametrize("page", [PAGE, PAGE.replace(":", ""), f"볼 밸브 | {PAGE}"])
+def test_page_joined_into_one_line_never_gives_a_wrong_value(run, page):
+    """T-12 leaves no line breaks for now, so nothing shows where a value ends."""
+    page = page.replace("\n", " ")
+    rest = page[page.index("SUS304L") :]
+    for value in ("SUS304L", rest, rest.removesuffix(" 문의 환영")):
+        claim = MATERIAL | {"value": value, "snippet": page}
+        result = run(Backend({URL: page}), by_url(claim)).results[0]
+        assert (result.evidence, result.reason) == (None, "NO_RESULT"), value
+
+
 def taken(value, page, name):
+    page += "\n"  # Without a line break the end of a page is not the end of a value.
     return any(is_whole(page, *span, name) for span in spans(value, page))
 
 
@@ -600,7 +618,7 @@ def test_value_that_fills_its_place_is_taken(page, value):
         ("압력: 10 MPa 이하", ("10", "10 MPa")),
         ("압력: 10 MPa max", ("10 MPa",)),
         ("압력: 최대 10 MPa", ("10 MPa",)),
-        ("압력: (10) MPa", ("10",)),
+        ("압력: (10) MPa", ("10", "10) MPa")),
         ("압력: 10 (MPa)", ("10",)),
         ("압력: 1,000 kgf/㎠", ("1", "000 kgf/㎠", "1,000", "1,000 kgf")),
         ("온도: -20℃ ~ +80℃", ("-20℃", "20℃", "80℃", "+80℃")),
@@ -612,6 +630,7 @@ def test_value_that_fills_its_place_is_taken(page, value):
         ("비율: 1 : 2", ("1", "2")),
         ("수명: 10만 회", ("10", "10만")),
         ("유량: 10 L/분", ("10 L",)),
+        ("재질: SUS304L 호칭: DN25", ("SUS304L", "SUS304L 호칭: DN25")),
         ("면적: 10 mm²", ("10 mm",)),
         ("토크: 5 N·m", ("5 N",)),
     ],
@@ -629,7 +648,7 @@ def test_no_part_of_a_value_is_ever_taken(line):
 5 to 10 MPa|10 MPa 이내|약 10만 회|SUS304 또는 SUS316|SUS304, SUS316L|AC 220V, 60Hz|M8×1.25
 10 ± 0.5 mm|1,000.5 kPa|≤ 10 MPa|5 N·m|12:1|0.1…0.5 mm|100–240 VAC|ISO 9001:2015"""
     for value in re.split(r"[|\n]", values):
-        text = line.format(value)
+        text = line.format(value) + "\n"
         first, size = text.index(value), len(value)
         assert is_whole(text, first, first + size, "압력"), value
         for start in range(size):

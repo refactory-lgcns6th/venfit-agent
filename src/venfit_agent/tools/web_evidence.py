@@ -56,6 +56,8 @@ GAP = r"[^\S\n\t]*"
 STARTS = re.compile(rf"(?:\A|[\n\t|=(]|(?<!\d)(?<!\d\s):){GAP}\Z")
 LABEL = r"[^\W\d][^\n:,;/|]{0,30}:"
 ENDS = re.compile(rf"\)?{GAP}(?:\([^()\n]*\){GAP})?(?:\.?{GAP}(?:\Z|[\n\t|])|[,;/]{GAP}{LABEL})")
+# Digits are left out, as in "KS B 2308:2019".
+NEXT_ITEM = re.compile(r"\s[^\W\d][^\d\n:,;/|]{0,30}:")
 NUMBER = re.compile(r"[\d\s.,~/×*±+-]+")
 # Pages write one sign in several ways. Each is one character, so positions stay the same.
 SAME_SIGN = {code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)} | str.maketrans(
@@ -91,7 +93,7 @@ class Hits(Input):
     results: list[Hit]
 
 
-class Target(Input):
+class Target(Input, coerce_numbers_to_str=True):  # The backend answers with a number.
     vendor_id: str
     product_model_ref: str | None = None
 
@@ -297,10 +299,13 @@ def spans(words: str, text: str) -> list[tuple[int, int]]:
 def is_whole(text: str, start: int, end: int, name: str) -> bool:
     """Whether the value of the spec is all of start:end. A doubtful case is not."""
     value, text = text[start:end].translate(SAME_SIGN), text.translate(SAME_SIGN)
+    if not re.search(r"[\n\t]", text):
+        # T-12 joins a page into one line for now. Its end is not the end of a value.
+        text += " …"
     before = text[max(0, start - 200) : start]
     label = re.sub(r"\([^()\n]*\)\s*\Z", "", before)
     named = "".join(label.split()).casefold().endswith("".join(name.split()).casefold())
-    if value.count("(") != value.count(")"):
+    if value.count("(") != value.count(")") or NEXT_ITEM.search(value):
         return False
     if not (STARTS.search(before) or named) or not ENDS.match(text, end):
         return False
