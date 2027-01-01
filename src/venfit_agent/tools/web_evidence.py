@@ -52,10 +52,12 @@ MIN_SNIPPET_LETTERS = 5
 WRAPPED = re.compile(r"(?:[^\n]*\n\[외부 자료 시작[^\n]*|<data>)\n(.*)\n[^\n]*", re.DOTALL)
 # A value must fill its place: from a label or the start of a line or table cell, to the end of it.
 # Anything else next to it may belong to the value, such as "~ 80 ℃", "/㎠" or "이하".
+# The end of the page ends no value: T-12 joins a page into one line for now.
 GAP = r"[^\S\n\t]*"
 STARTS = re.compile(rf"(?:\A|[\n\t|=(]|(?<!\d)(?<!\d\s):){GAP}\Z")
-LABEL = r"[^\W\d][^\n:,;/|]{0,30}:"
-ENDS = re.compile(rf"\)?{GAP}(?:\([^()\n]*\){GAP})?(?:\.?{GAP}(?:\Z|[\n\t|])|[,;/]{GAP}{LABEL})")
+# No spaces, or "/분 강도:" after "10 L" looks like the next item.
+LABEL = r"[^\W\d][^\s:,;/|]{0,30}:"
+ENDS = re.compile(rf"\)?{GAP}(?:\([^()\n]*\){GAP})?(?:\.?{GAP}[\n\t|]|[,;/]{GAP}{LABEL})")
 # Digits are left out, as in "KS B 2308:2019".
 NEXT_ITEM = re.compile(r"\s[^\W\d][^\d\n:,;/|]{0,30}:")
 NUMBER = re.compile(r"[\d\s.,~/×*±+-]+")
@@ -299,9 +301,6 @@ def spans(words: str, text: str) -> list[tuple[int, int]]:
 def is_whole(text: str, start: int, end: int, name: str) -> bool:
     """Whether the value of the spec is all of start:end. A doubtful case is not."""
     value, text = text[start:end].translate(SAME_SIGN), text.translate(SAME_SIGN)
-    if not re.search(r"[\n\t]", text):
-        # T-12 joins a page into one line for now. Its end is not the end of a value.
-        text += " …"
     before = text[max(0, start - 200) : start]
     label = re.sub(r"\([^()\n]*\)\s*\Z", "", before)
     named = "".join(label.split()).casefold().endswith("".join(name.split()).casefold())

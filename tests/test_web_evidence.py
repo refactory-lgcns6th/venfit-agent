@@ -312,7 +312,7 @@ def test_suspicious_page_is_no_evidence_and_stays_from_the_model(run):
 
 def test_different_values_are_a_conflict(run):
     other = "https://shop.example/vv-100"
-    pages = {URL: PAGE, other: "가온정밀 VV-100\n재질: SUS316"}
+    pages = {URL: PAGE, other: "가온정밀 VV-100\n재질: SUS316\n"}
     claim = MATERIAL | {"url": other, "snippet": "재질: SUS316", "value": "SUS316"}
 
     def both(*claims):
@@ -321,9 +321,10 @@ def test_different_values_are_a_conflict(run):
 
     assert run(Backend(pages), both(MATERIAL, claim)).results[0].reason == "CONFLICT"
     # The same value in other signs is no conflict.
-    ranges = {URL: "가온정밀\n재질: 1~2 mm", other: "가온정밀\n재질: 1 ∼ 2 mm"}
+    ranges = {URL: "가온정밀\n재질: 1~2 mm\n", other: "가온정밀\n재질: 1 ∼ 2 mm\n"}
     told = [
-        {"specName": "재질", "value": t[9:], "url": u, "snippet": t[5:]} for u, t in ranges.items()
+        {"specName": "재질", "value": t[9:-1], "url": u, "snippet": t[5:]}
+        for u, t in ranges.items()
     ]
     assert run(Backend(ranges), both(*told)).results[0].evidence
     # A spec without a conflict is still saved.
@@ -553,10 +554,11 @@ def test_saved_snippet_is_short_enough(run):
     assert evidence.values == {"재질": "SUS304L"}
 
 
-@pytest.mark.parametrize("page", [PAGE, PAGE.replace(":", ""), f"볼 밸브 | {PAGE}"])
-def test_page_joined_into_one_line_never_gives_a_wrong_value(run, page):
-    """T-12 leaves no line breaks for now, so nothing shows where a value ends."""
-    page = page.replace("\n", " ")
+@pytest.mark.parametrize("title", ["", "볼 밸브 | ", "\n 볼 밸브 | 가온정밀\n "])
+@pytest.mark.parametrize("body", [PAGE, PAGE.replace(":", "")])
+def test_page_joined_into_one_line_never_gives_a_wrong_value(run, title, body):
+    """T-12 keeps line breaks only in a title for now, so nothing shows where a value ends."""
+    page = title + body.replace("\n", " ")
     rest = page[page.index("SUS304L") :]
     for value in ("SUS304L", rest, rest.removesuffix(" 문의 환영")):
         claim = MATERIAL | {"value": value, "snippet": page}
@@ -565,7 +567,7 @@ def test_page_joined_into_one_line_never_gives_a_wrong_value(run, page):
 
 
 def taken(value, page, name):
-    page += "\n"  # Without a line break the end of a page is not the end of a value.
+    page += "\n"  # The end of a page is not the end of a value.
     return any(is_whole(page, *span, name) for span in spans(value, page))
 
 
@@ -631,6 +633,9 @@ def test_value_that_fills_its_place_is_taken(page, value):
         ("수명: 10만 회", ("10", "10만")),
         ("유량: 10 L/분", ("10 L",)),
         ("재질: SUS304L 호칭: DN25", ("SUS304L", "SUS304L 호칭: DN25")),
+        ("재질: SUS304, SUS316 유량: 10 L", ("SUS304",)),
+        ("유량: 10 L/분 강도: 500 N", ("10 L",)),
+        ("강도: 500 N/mm² 압력: 1 MPa", ("500 N",)),
         ("면적: 10 mm²", ("10 mm",)),
         ("토크: 5 N·m", ("5 N",)),
     ],
