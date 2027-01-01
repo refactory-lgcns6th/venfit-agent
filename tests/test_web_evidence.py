@@ -608,7 +608,9 @@ FULL_WIDTH = {code: code + 0xFEE0 for code in range(0x21, 0x7F)}
 
 @pytest.mark.parametrize("layout", ["{}: 30", "{} : 30", "{}\t30", "{}\n30"])
 @pytest.mark.parametrize("unit", ["", "(mm)", " (mm)"])
-@pytest.mark.parametrize("before", ["", "- ", "■", "1. ", "(2) ", "1-2.\u3000 "])
+@pytest.mark.parametrize(
+    "before", ["", "- ", "■", "1. ", "(2) ", "1-2.\u3000 ", "① ", "Ⅱ. ", "가. "]
+)
 @pytest.mark.parametrize("name", ["재질", "사용 압력", "D", "DN", "Material", "Working Pressure"])
 def test_name_is_found_however_the_page_writes_it(name, before, unit, layout):
     for written in {name, name.replace(" ", ""), name.upper(), name.translate(FULL_WIDTH)}:
@@ -642,6 +644,28 @@ def test_another_name_is_not_the_name(other, name, layout):
         assert not taken("30", page, name.translate(FULL_WIDTH))
 
 
+@pytest.mark.parametrize(
+    ("name", "lines", "found"),
+    [
+        # W is watts after 전력, but the width when the page also gives L and H.
+        ("전력", ["전력(W): 200"], True),
+        ("치수", ["치수(L): 300", "치수(W): 200", "치수(H): 100"], False),
+        ("치수", ["1. 치수 (W)\t200", "2. 치수 (폭)\t100"], False),
+        ("치수", ["치수(H): 200", "치수(h): 100"], False),
+        ("치수", ["치수: 200", "치수(W): 100", "치수(H): 50"], True),
+        ("두께", ["두께(mm): 200", "코팅 두께(μm): 20", "두께 (mm): 200"], True),
+        ("1-재질", ["1-재질: 200"], True),
+    ],
+)
+def test_parts_of_a_spec_are_not_the_spec(run, name, lines, found):
+    line = next(line for line in lines if "200" in line)
+    claim = {"specName": name, "value": "200", "url": URL, "snippet": line}
+    page = "\n".join(["가온정밀", *lines, ""])
+    listing = replace(GAON, spec_names=(name,))
+    evidence = run(Backend({URL: page}), by_url(claim), listing).results[0].evidence
+    assert (evidence and evidence.values) == ({name: "200"} if found else None)
+
+
 def test_value_of_a_longer_name_is_not_saved(run):
     claim = MATERIAL | {"snippet": "시트 재질: SUS304L"}
     result = run(Backend({URL: f"가온정밀\n{claim['snippet']}\n"}), by_url(claim)).results[0]
@@ -656,9 +680,18 @@ def test_long_blanks_do_not_stop_the_server():
     assert time.perf_counter() - started < 1
 
 
+@pytest.mark.parametrize("repeated", ["1\t", "재질\t1\t", "재질: 1 |"])
+def test_value_repeated_all_over_the_page_does_not_stop_the_server(run, repeated):
+    page = f"가온정밀\n{repeated * (100_000 // len(repeated))}끝\n재질: 1\n"
+    claim = MATERIAL | {"value": "1", "snippet": (repeated * 3).strip()}
+    started = time.perf_counter()
+    run(Backend({URL: page}), by_url(claim))
+    assert time.perf_counter() - started < 1
+
+
 def taken(value, page, name):
     page = page.translate(web_evidence.SAME_SIGN) + "\n"  # The end of a page ends no value.
-    return any(is_whole(page, *span, name) for span in spans(value, page))
+    return any(is_whole(page, *span, name, False) for span in spans(value, page))
 
 
 @pytest.mark.parametrize(
@@ -760,12 +793,15 @@ def test_no_part_of_a_value_is_ever_taken(line):
         value = value.translate(web_evidence.SAME_SIGN)
         text = line.format(value) + "\n"
         first, size = text.index(value), len(value)
-        assert is_whole(text, first, first + size, "압력"), value
+        assert is_whole(text, first, first + size, "압력", False), value
         for start in range(size):
             for end in range(start + 1, size + 1):
                 part = value[start:end]
                 if part not in (value, value.strip()) and part == part.strip():
-                    assert not is_whole(text, first + start, first + end, "압력"), (value, part)
+                    assert not is_whole(text, first + start, first + end, "압력", False), (
+                        value,
+                        part,
+                    )
 
 
 def test_failures_are_logged_without_queries_or_page_text(run, caplog):

@@ -49,6 +49,7 @@ PAGE_CHARS = 5_000
 # A search summary only helps to choose a page.
 SUMMARY_CHARS = 300
 SNIPPET_CHARS = 1_000
+MAX_QUOTES = 20
 # The backend refuses shorter ones.
 MIN_SNIPPET_LETTERS = 5
 # The backend adds these lines around a page. They are not the vendor's words.
@@ -56,7 +57,7 @@ WRAPPED = re.compile(r"(?:[^\n]*\n\[외부 자료 시작[^\n]*|<data>)\n(.*)\n[^
 # The name of another item inside a value. Digits are left out, as in "KS B 2308:2019".
 NEXT_ITEM = re.compile(r"(?:^|\s)[^\W\d][^\d\n:,;/|]{0,30}:")
 # What may stand before the name of a spec, as in "1. 재질" or "- 재질".
-NUMBERING = re.compile(r"(?:[\W_]|\d+[.)-])*")
+NUMBERING = re.compile(r"(?:[\W_①-⑳Ⅰ-Ⅻ]|(?:\d+|[가나다라마바사아자차카타파하])[.)-])*")
 # Pages write one sign in several ways. Each is one character, so positions stay the same.
 SAME_SIGN = {code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)} | str.maketrans(
     "∼〜˜−–—―‐‑‒⁄∕✕✖╳≦≧∙⋅ㆍ・", "~~~-------//×××≤≥····"
@@ -299,7 +300,17 @@ def squash(words: str) -> str:
     return "".join(words.translate(SAME_SIGN).split()).casefold()
 
 
-def is_whole(text: str, start: int, end: int, name: str) -> bool:
+def has_parts(text: str, name: str) -> bool:
+    """Whether the page splits the spec, as in "치수(W)" and "치수(H)". Then W is no unit."""
+    marks = set()
+    for cell in re.split(r"[\n\t]", text):
+        head, _, mark = cell[NUMBERING.match(cell).end() :].partition("(")
+        if mark and squash(head) == squash(name):
+            marks.add("".join(mark.partition(")")[0].split()))
+    return len(marks) > 1
+
+
+def is_whole(text: str, start: int, end: int, name: str, parts: bool) -> bool:
     """Whether start:end is all that a line or a table cell says about the spec.
 
     Nothing inside a line is taken for the end of a value. "/", "," and "|" also stand in values.
@@ -330,7 +341,7 @@ def is_whole(text: str, start: int, end: int, name: str) -> bool:
     written = {label, label[NUMBERING.match(label).end() :]}
     for words in tuple(written):
         bare, _, unit = words.removesuffix(")").rpartition("(")
-        if words.endswith(")") and find_unit(unit):
+        if words.endswith(")") and find_unit(unit) and not parts:
             written.add(bare)
     return squash(name) in map(squash, written)
 
@@ -362,14 +373,20 @@ def check(claim: Claim, listing: Listing, read: dict[str, dict], homepage: str |
     text = page["text"]
     if not (quoted := spans(claim.snippet, text)):
         return "snippet이 페이지에 그대로 있지 않다."
+    if not (short := [(start, end) for start, end in quoted if end - start <= SNIPPET_CHARS]):
+        return f"snippet이 {SNIPPET_CHARS}자를 넘는다."
     signs = text.translate(SAME_SIGN)
-    values = [v for v in spans(claim.value, text) if is_whole(signs, *v, claim.specName)]
-    inside = [
-        (start, end, value)
-        for start, end in quoted
-        for value in values
-        if start <= value[0] and value[1] <= end
-    ]
+    parts = has_parts(signs, claim.specName)
+    inside = []
+    # A page may be megabytes of one value, so only the text around the first quotes is read.
+    for start, end in short[:MAX_QUOTES]:
+        base = max(0, start - SNIPPET_CHARS)
+        near = signs[base : end + SNIPPET_CHARS]
+        for first, last in spans(claim.value, near):
+            if not (start <= base + first and base + last <= end):
+                continue
+            if is_whole(near, first, last, claim.specName, parts):
+                inside.append((start, end, (base + first, base + last)))
     if not inside:
         return (
             "value가 snippet 안에 없거나, 적힌 값의 일부이거나, 이름이 다른 규격의 값이다. "
@@ -382,8 +399,6 @@ def check(claim: Claim, listing: Listing, read: dict[str, dict], homepage: str |
     line = (text.rfind("\n", 0, start) + 1, len(text) if line_end < 0 else line_end)
     if line[1] - line[0] <= SNIPPET_CHARS:
         start, end = line
-    if end - start > SNIPPET_CHARS:
-        return f"snippet이 {SNIPPET_CHARS}자를 넘는다."
     if sum(c.isalnum() for c in text[start:end]) < MIN_SNIPPET_LETTERS:
         return "snippet이 너무 짧다. 규격 이름이 나온 부분까지 옮긴다."
     return Proof(claim.specName, flat(text[slice(*value)]), claim.url, start, end)
