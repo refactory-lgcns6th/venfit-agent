@@ -218,6 +218,7 @@ def test_a_failed_conversion_does_not_hide_the_item(run, reply):
         "한 박스가 10개예요",
         "1박스는 10개입니다",
         "1박스 = 10개",
+        "가스켓은 박스에 10개 들어 있어요",
     ],
 )
 def test_the_quantity_in_a_pack_is_not_saved_as_the_total(run, text):
@@ -229,6 +230,13 @@ def test_the_quantity_in_a_pack_is_not_saved_as_the_total(run, text):
 @pytest.mark.parametrize(
     ("text", "old", "unit"),
     [
+        ("2박스는 10EA예요", "박스", "EA"),
+        ("2박스 = 10 EA", "박스", "EA"),
+        ("2박스에 10개예요", "박스", "개"),
+        ("가스켓2박스에 10개예요", "박스", "개"),
+        ("두 박스에 10개예요", "박스", "개"),
+        ("12박스에 10개예요", "박스", "개"),
+        ("공구 세트는 10개로 바꿔 주세요", "세트", "개"),
         ("가스켓은 2공장에 10개로", "박스", "개"),
         ("가스켓 2박스에서 10박스로", "박스", "박스"),
         ("가스켓은 현장에 10개로", "장", "개"),
@@ -240,6 +248,18 @@ def test_the_quantity_in_a_pack_is_not_saved_as_the_total(run, text):
 def test_a_total_after_a_similar_word_is_still_saved(run, text, old, unit):
     backend = draft(gasket(unit=old), erp=[GASKET])
     run(backend, [change([1], text, **qty("10", unit))], text=text)
+    assert backend.saves[0]["lines"][0]["requestedQty"] == "10"
+
+
+def test_a_draft_with_a_unit_but_no_quantity_can_be_filled(run):
+    backend = draft(line(1, "가스켓", requestedUom="박스"), erp=[GASKET])
+    run(backend, [change([1], "10개로", **qty("10"))], text="10개로")
+    assert backend.saves[0]["lines"][0]["requestedQty"] == "10"
+
+
+def test_the_quantity_in_the_only_pack_is_the_total(run):
+    backend = draft(gasket("1"), erp=[GASKET])
+    run(backend, [change([1], "1박스는 10개예요", **qty("10"))], text="1박스는 10개예요")
     assert backend.saves[0]["lines"][0]["requestedQty"] == "10"
 
 
