@@ -10,7 +10,7 @@ from fastapi import Depends, FastAPI, Response
 from pydantic import BaseModel, Field, model_validator
 
 from .harness import ExecutionHarness, RunContext
-from .harness.model import local_anthropic_model
+from .harness.model import chat_model
 from .log import current_trace
 from .service import ApiError, ErrorResponse, verify_caller
 from .tools.quotation import Extracted, RequestedItem, extract, extractor
@@ -41,7 +41,7 @@ class QuoteRequest(BaseModel, extra="forbid"):
 
 @lru_cache
 def _extractor() -> ExecutionHarness:
-    return extractor(local_anthropic_model(timeout=TIMEOUT))
+    return extractor(chat_model(timeout=TIMEOUT))
 
 
 def resolve_extractor(caller: Annotated[None, Depends(verify_caller)]) -> ExecutionHarness:

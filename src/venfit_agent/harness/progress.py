@@ -82,7 +82,9 @@ def start_call(
     callback = _listener.get()
     kind, label, model_id = "tool", name, None
     if model is not None:
-        model_id = getattr(model, "model_id", None) or getattr(model, "model", None)
+        # On Bedrock model_id is an ARN with the account number, and base_model_id is the name.
+        names = (getattr(model, key, None) for key in ("base_model_id", "model_id", "model"))
+        model_id = next(filter(None, names), None)
         if not isinstance(model_id, str) or not model_id:
             model_id = model._llm_type
         kind, label = "model", model_id

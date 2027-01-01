@@ -89,7 +89,7 @@ def test_model_call_gives_up_when_the_connection_stalls(monkeypatch):
 def test_long_tasks_keep_their_own_time_limit(monkeypatch, module, build, writer, limit):
     # 모델이 먼저 끊으면 시간 초과가 아니라 모델 오류로 보고된다.
     given = []
-    monkeypatch.setattr(module, "local_anthropic_model", lambda **kwargs: given.append(kwargs))
+    monkeypatch.setattr(module, "chat_model", lambda **kwargs: given.append(kwargs))
     monkeypatch.setattr(f"venfit_agent.{writer}", lambda model: None)
     build.__wrapped__()
     assert given == [{"timeout": limit}]

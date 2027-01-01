@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field, create_model, model_validator
 
 from .clients.backend import ToolClient
 from .harness import ExecutionHarness, RunContext
-from .harness.model import local_anthropic_model
+from .harness.model import chat_model
 from .harness.state import ToolError
 from .log import current_trace
 from .service import ApiError, ErrorResponse, verify_caller
@@ -103,7 +103,7 @@ def scope_of(caller: dict[str, str]) -> RunContext:
 
 @lru_cache
 def rfq_writer() -> ExecutionHarness:
-    return rfq_mail.writer(local_anthropic_model(timeout=rfq_mail.TIMEOUT))
+    return rfq_mail.writer(chat_model(timeout=rfq_mail.TIMEOUT))
 
 
 async def write_rfqs(run: RunRequest, tools: ToolClient, caller: dict[str, str]) -> None:
@@ -113,7 +113,7 @@ async def write_rfqs(run: RunRequest, tools: ToolClient, caller: dict[str, str])
 
 @lru_cache
 def reinquiry_writer() -> ExecutionHarness:
-    return writer(local_anthropic_model(timeout=rfq_mail.TIMEOUT))
+    return writer(chat_model(timeout=rfq_mail.TIMEOUT))
 
 
 async def write_reinquiry(run: RunRequest, tools: ToolClient, caller: dict[str, str]) -> None:
@@ -126,7 +126,7 @@ async def write_reinquiry(run: RunRequest, tools: ToolClient, caller: dict[str, 
 
 @lru_cache
 def target_writer() -> ExecutionHarness:
-    return negotiation_target.writer(local_anthropic_model(timeout=negotiation_target.TIMEOUT))
+    return negotiation_target.writer(chat_model(timeout=negotiation_target.TIMEOUT))
 
 
 async def propose_targets(run: RunRequest, tools: ToolClient, caller: dict[str, str]) -> None:
@@ -140,8 +140,7 @@ async def propose_targets(run: RunRequest, tools: ToolClient, caller: dict[str, 
 @lru_cache
 def recommendation_steps(embedding_model: str) -> Steps:
     embed = embedder(embedding_model)
-    # shortcut: the model is only Anthropic's for now, so on AWS the recommendation stops here.
-    return Steps.build(local_anthropic_model(timeout=item_search.TIMEOUT), embed)
+    return Steps.build(chat_model(timeout=item_search.TIMEOUT), embed)
 
 
 async def recommend_vendors(run: RunRequest, tools: ToolClient, caller: dict[str, str]) -> None:

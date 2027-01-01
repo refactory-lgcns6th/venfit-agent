@@ -70,7 +70,7 @@
 
 ## 통신 경계
 
-Spring Boot가 인증한 요청을 Python 서비스의 FastAPI로 전달한다. LangGraph가 실행을 조율하고 LangChain 미들웨어에서 모델·도구 호출을 검사한다. 로컬 실모델은 Anthropic, AWS 모델은 Bedrock을 사용하도록 설계했다. 모델 ID와 서비스 주소는 설정으로 받는다.
+Spring Boot가 인증한 요청을 Python 서비스의 FastAPI로 전달한다. LangGraph가 실행을 조율하고 LangChain 미들웨어에서 모델·도구 호출을 검사한다. 로컬 실모델은 Anthropic, AWS 모델은 Bedrock을 사용한다([연결 방식](backend-and-chat-contracts.md)). 모델 ID와 서비스 주소는 설정으로 받는다.
 
 업무 조회·저장과 ERP·메일·웹·검색은 Spring Boot 도구 API를 거친다. 고객사 Neo4j는 업체 추천이 T-25를 통해 읽기 전용으로 조회한다. 에이전트의 Aurora 연결은 [체크포인트 저장·복구](backend-and-chat-contracts.md#세션과-실패-처리)에 한정한다.
 

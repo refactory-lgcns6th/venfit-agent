@@ -261,7 +261,7 @@ def ask(issuer, monkeypatch, tmp_path):
 
 
 def test_r01_checks_the_caller_first(issuer, ask, monkeypatch):
-    monkeypatch.setattr(chat, "local_anthropic_model", lambda: pytest.fail("모델을 만들면 안 됨"))
+    monkeypatch.setattr(chat, "chat_model", lambda: pytest.fail("모델을 만들면 안 됨"))
     assert refused(ask(taskRunId=""), 401)
     assert refused(ask(issuer.token(exp=1), channel="REQUESTER"), 401)
     assert ask(issuer.token(), taskRunId="").status_code == 422
@@ -279,7 +279,7 @@ def test_r01_without_model_settings_is_503(issuer, ask, monkeypatch):
 
 @pytest.mark.parametrize("name", ["TOOL_API_URL", "TOOL_API_TOKEN_FILE"])
 def test_r01_without_tool_settings_is_503(issuer, ask, monkeypatch, name):
-    monkeypatch.setattr(chat, "local_anthropic_model", lambda: pytest.fail("모델을 만들면 안 됨"))
+    monkeypatch.setattr(chat, "chat_model", lambda: pytest.fail("모델을 만들면 안 됨"))
     monkeypatch.delenv(name)
     response = ask(issuer.token(), channel="REQUESTER")
     assert refused(response, 503)
@@ -304,7 +304,7 @@ def test_r01_offers_the_status_lookup(issuer, ask, monkeypatch):
         return AIMessage(json.dumps({"intents": ["STATUS"]}))
 
     monkeypatch.setattr(backend, "send", send)
-    monkeypatch.setattr(chat, "local_anthropic_model", lambda: FixedChatModel(reply=reply))
+    monkeypatch.setattr(chat, "chat_model", lambda: FixedChatModel(reply=reply))
     draft = {"purchaseRequestId": "draft-01", "draftVersionNo": 1}
     response = ask(issuer.token(), channel="REQUESTER", text="너트 건 어때?", **draft)
     assert '"toolInvocationAllowed": true' in response.text
@@ -327,7 +327,7 @@ def test_r01_answers_a_verified_requester(issuer, ask, monkeypatch):
         return AIMessage(json.dumps({"intents": ["GENERAL"]}))
 
     monkeypatch.setattr(chat, "run_turn", spy)
-    monkeypatch.setattr(chat, "local_anthropic_model", lambda: FixedChatModel(reply=reply))
+    monkeypatch.setattr(chat, "chat_model", lambda: FixedChatModel(reply=reply))
     draft = {"purchaseRequestId": "draft-01", "draftVersionNo": 1}
     response = ask(issuer.token(), channel="REQUESTER", text="안녕", **draft)
     assert response.status_code == 200 and "무엇을 도와드릴까요?" in response.text
