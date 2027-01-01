@@ -72,11 +72,11 @@ def build(tmp_path):
     token = tmp_path / "token"
     token.write_text("t")
 
-    def make(backend, lines, button=False, lookup=role_permissions, seen=None):
+    def make(backend, lines, button=False, lookup=role_permissions, seen=None, find=()):
         def reply(messages):
             if seen is not None:
                 seen.append(messages[-1].content)
-            told = {"lines": lines, "needsButton": button}
+            told = {"lines": lines, "needsButton": button, "findItems": find}
             return AIMessage(json.dumps(told, ensure_ascii=False))
 
         model = FixedChatModel(reply=reply)
@@ -140,11 +140,13 @@ def test_follow_up_changes_only_what_was_said(build, monkeypatch):
         "intent",
         "message.delta",
         "draft.updated",
+        "item.choice",
         "turn.completed",
     ]
     assert events[2][1]["text"] == (
         "말씀하신 내용을 초안에 반영했습니다. 아직 등록되지 않았습니다.\n"
-        f"1. 육각 볼트 20개, 길이 20mm, 희망 입고일 {DAY}"
+        f"1. 육각 볼트 20개, 길이 20mm, 희망 입고일 {DAY}\n"
+        "1번 품목: ERP에서 찾지 못했습니다. 품목명을 바꾼 뒤 품목을 다시 찾아 달라고 말씀해 주세요."
     )
     assert events[3][1] == {"purchaseRequestId": "draft-1", "versionNo": 4}
     asked = json.loads(seen[0])
@@ -168,7 +170,8 @@ def test_an_answer_fills_the_missing_values_and_asks_for_the_rest(update):
     assert backend.lines[1]["specs"]["specList"] == [{"specName": "크기", "categorical": "L"}]
     assert "2. 장갑 20켤레, 크기 L\n   확인 필요: 희망 입고일" in result.answer
     assert [a.data for a in result.artifacts][1:] == [
-        {"purchaseRequestLineId": "line-2", "fields": ["requestedDeliveryDate"]}
+        {"purchaseRequestLineId": "line-2", "fields": ["requestedDeliveryDate"]},
+        {"purchaseRequestLineId": "line-2", "result": "NONE", "items": []},
     ]
 
 

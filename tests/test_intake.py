@@ -63,12 +63,33 @@ GLOVES = item("장갑", "장갑도 필요해", missingSpecs=["크기"])
 class Backend:
     """한 초안만 가진 백엔드. 저장 요청이 명세와 다르면 거절한다."""
 
-    def __init__(self, version=1, save_error=None, read_status=200, lines=(), deleted=()):
+    def __init__(self, version=1, save_error=None, read_status=200, lines=(), deleted=(), erp=()):
         self.version, self.save_error, self.read_status = version, save_error, read_status
         self.saves, self.lines, self.deleted = [], [dict(line) for line in lines], deleted
         self.unconfirmed = {}
+        # ERP 품목 목록, 또는 조회 조건을 받아 응답을 정하는 함수
+        self.erp, self.searches = erp, []
+
+    def search(self, request):
+        """품목명은 띄어쓰기와 대소문자를 빼고 일부만 맞아도, 품목코드는 똑같을 때만 찾는다."""
+        query = dict(request.url.params)
+        self.searches.append(query)
+        assert request.headers["X-Agent-Id"] == "intake" and request.headers["X-Pr-Id"] == "draft-1"
+        if callable(self.erp):
+            return self.erp(query)
+        name = "".join(query.get("name", "").split()).lower()
+        items = [
+            row
+            for row in self.erp
+            if name in "".join(row["standardName"].split()).lower()
+            and query.get("code", row["itemCode"]) == row["itemCode"]
+        ]
+        result = ("NONE", "SINGLE", "MULTIPLE")[min(len(items), 2)]
+        return httpx.Response(200, json={"data": {"result": result, "items": items}})
 
     def __call__(self, request):
+        if request.url.path == "/tools/v1/erp/items":
+            return self.search(request)
         assert request.url.path == "/tools/v1/purchase-requests/draft-1/draft"
         sent = request.headers
         assert (sent["X-Agent-Id"], sent["X-Pr-Id"], sent["X-Stage"]) == (
@@ -166,6 +187,13 @@ class Backend:
             missing.insert(0, "specs")
         # 두 목록은 겹치지 않고, 재확인 중인 항목은 누락에서 빠진다.
         missing = [name for name in missing if name not in line["needsReconfirm"]]
+        if line.get("erpItemCode"):
+            # 품목이 달라지면 고른 코드를 지우고, 수량이나 단위만 바뀌면 다시 확인한다.
+            if renamed or specs != old:
+                line["erpItemCode"] = None
+                missing.append("erpItemCode")
+            elif any(new.get(f, line[f]) != line[f] for f in ("requestedQty", "requestedUom")):
+                line["needsReconfirm"].append("erpItemCode")
         line |= new | {"missingFields": missing}
         line["specs"] = {"category": [], "specList": list(specs.values())} if specs else None
 
@@ -231,8 +259,12 @@ def ask(intake, monkeypatch):
     return send
 
 
+ITEM = {"itemCode": "BT-8", "standardName": "육각 볼트", "spec": "M8 x 20", "orderUnit": "EA"}
+
+
 def test_new_request_is_saved_and_only_missing_values_are_asked(ask):
-    backend = Backend()
+    # 명세의 나머지 항목은 화면에 보내지 않는다.
+    backend = Backend(erp=[ITEM | {"packageRule": None}])
     events = ask(backend)
     [saved] = backend.saves
     assert saved == {
@@ -276,6 +308,7 @@ def test_new_request_is_saved_and_only_missing_values_are_asked(ask):
         "message.delta",
         "draft.updated",
         "clarification",
+        "item.choice",
         "turn.completed",
     ]
     assert events[2][1]["text"] == (
@@ -283,13 +316,17 @@ def test_new_request_is_saved_and_only_missing_values_are_asked(ask):
         f"1. 볼트 1000개, 나사 규격 M8, 길이 20mm, 희망 입고일 {DAY}\n"
         "2. 장갑\n"
         "   확인 필요: 규격(크기), 수량, 단위, 희망 입고일\n"
-        "확인이 필요한 내용은 이어서 말씀해 주세요."
+        "확인이 필요한 내용은 이어서 말씀해 주세요.\n"
+        "1번 품목: ERP에서 1건을 찾았습니다. 아래에서 맞는 품목을 골라 주세요."
     )
     assert events[3][1] == {"purchaseRequestId": "draft-1", "versionNo": 2}
     assert events[4][1] == {
         "purchaseRequestLineId": "line-2",
         "fields": ["specs", "requestedQty", "requestedUom", "requestedDeliveryDate"],
     }
+    # 물어볼 것이 남은 장갑은 아직 찾지 않는다.
+    assert backend.searches == [{"name": "볼트"}]
+    assert events[5][1] == {"purchaseRequestLineId": "line-1", "result": "SINGLE", "items": [ITEM]}
 
 
 def test_nothing_is_saved_before_the_requester_agrees_to_leave_services_out(ask):

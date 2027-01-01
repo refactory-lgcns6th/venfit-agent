@@ -17,7 +17,7 @@ from .consent import splitter
 from .harness import ExecutionHarness, RunContext, RunResult
 from .harness.model import chat_model
 from .harness.permissions import PermissionDeniedError, role_permissions
-from .intake import ASK_EVENT, DRAFT_EVENT, Intake, change_extractor, extractor
+from .intake import ASK_EVENT, DRAFT_EVENT, ITEM_EVENT, Intake, change_extractor, extractor
 from .intent import classifier, classify
 from .log import current_trace
 from .orchestration import AgentGraph
@@ -29,6 +29,8 @@ from .tools.lookup import requester_tools
 logger = logging.getLogger(__name__)
 
 PATH = "/agent/v1/chat"
+# 답변 글 뒤에 화면으로 보낼 이벤트
+SENT_EVENTS = {CHOICE_EVENT, CONSENT_EVENT, DRAFT_EVENT, ASK_EVENT, ITEM_EVENT}
 
 
 class ChatTurn(BaseModel, extra="forbid", str_strip_whitespace=True, str_min_length=1):
@@ -172,7 +174,7 @@ async def _requester_events(
         yield _event("message.delta", text=gap + _answer(result))
         gap = "\n\n"
         for artifact in result.artifacts:
-            if artifact.tool_id in {CHOICE_EVENT, CONSENT_EVENT, DRAFT_EVENT, ASK_EVENT}:
+            if artifact.tool_id in SENT_EVENTS:
                 yield _event(artifact.tool_id, **artifact.data)
 
 
