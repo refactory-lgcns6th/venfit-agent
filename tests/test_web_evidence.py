@@ -192,6 +192,12 @@ def test_nothing_starts_without_a_call_number(run):
     assert [path for path, *_ in backend.requests] == ["/metadata/collect"]
 
 
+def test_targets_without_a_call_number_are_not_researched(run):
+    backend = Backend(callNo=None)
+    assert not run(backend, by_url(MATERIAL)).results
+    assert not backend.sent("/web/search") and not backend.saved
+
+
 def test_only_reserved_listings_are_researched(run):
     target = {"vendorId": "102", "productModelRef": "listing_item:2"}
     found = run(Backend(targets=[target]), plan(answer()), GAON, NARAE)
@@ -341,7 +347,7 @@ def test_different_values_are_a_conflict(run):
 
 def test_one_source_with_the_most_specs_is_saved(run):
     other = "https://shop.example/vv-100"
-    pages = {other: "가온정밀 VV-100\n재질: SUS304L", URL: PAGE}
+    pages = {other: "가온정밀 VV-100\n재질: SUS304L\n", URL: PAGE}
     first = MATERIAL | {"url": other}
     reads = [use("T-12", url=url) for url in pages]
     steps = plan(use("T-11", query="가온정밀"), *reads, answer(first, MATERIAL, PRESSURE))
@@ -382,6 +388,39 @@ def test_reasons_are_told_apart(run, backend, steps, reason, searches):
     assert (result.reason, result.saved, result.evidence) == (reason, True, None)
     assert backend.saved["101"]["unresolvedReason"] == reason
     assert len(backend.sent("/web/search")) == searches
+
+
+@pytest.mark.parametrize("query", [" ", "가" * (web_evidence.MAX_QUERY + 1)])
+def test_query_of_a_wrong_length_is_not_sent(run, query):
+    backend = Backend()
+    assert run(backend, plan(use("T-11", query=query), answer())).results[0].evidence is None
+    assert not backend.sent("/web/search")
+
+
+def test_search_results_left_out_are_a_limit(run):
+    hits = [{"url": f"{URL}/{n}", "title": "제목" * 50, "snippet": "요약"} for n in range(200)]
+    steps = plan(use("T-11", query="가온정밀"), answer())
+    result = run(Backend(search={"data": {"results": hits}}), steps).results[0]
+    assert result.reason == "LIMIT_REACHED"
+
+
+def test_snippet_with_too_few_letters_is_not_saved(run):
+    claim = {"specName": "L", "value": "5", "url": URL, "snippet": "L: 5"}
+    listing = replace(GAON, spec_names=("L",))
+    result = run(Backend({URL: "가온정밀\nL: 5\n"}), by_url(claim), listing).results[0]
+    assert (result.evidence, result.reason) == (None, "NO_RESULT")
+
+
+def test_listing_found_ambiguous_on_the_second_look_is_not_saved(run):
+    """What was proven first may belong to another product of the same name."""
+    wrong = PRESSURE | {"value": "1 MPa"}
+    first, second = by_url(MATERIAL, wrong), plan(answer(ambiguous=True))
+
+    def reply(messages):
+        return (second if "다시 찾는 이유" in messages[1].text else first)(messages)
+
+    result = run(Backend(), reply).results[0]
+    assert (result.evidence, result.reason) == (None, "AMBIGUOUS")
 
 
 def test_lookups_stop_before_the_harness_ends_the_run(run):
@@ -557,7 +596,7 @@ def test_saved_snippet_is_short_enough(run):
     evidence = run(Backend({URL: page}), by_url(row)).results[0].evidence
     assert evidence.snippet == row["snippet"]
     # Specs too far apart are not put into one snippet.
-    page = f"가온정밀\n재질: SUS304L\n{words}\n압력: 10 MPa"
+    page = f"가온정밀\n재질: SUS304L\n{words}\n압력: 10 MPa\n"
     evidence = run(Backend({URL: page}), by_url(MATERIAL, PRESSURE)).results[0].evidence
     assert evidence.values == {"재질": "SUS304L"}
 
@@ -738,6 +777,9 @@ def test_value_that_fills_its_place_is_taken(page, value):
     ("page", "cuts"),
     [
         ("재질: SUS304L", ("SUS304", "304L")),
+        # A row of a table is neither the name nor the value of the line next to it.
+        ("재질\n본체\tSUS304L", ("본체",)),
+        ("\t재질\nSUS304L", ("SUS304L",)),
         ("재질: SUS304 또는 SUS316", ("SUS304", "SUS316")),
         ("재질: SUS304, 황동", ("SUS304", "황동")),
         ("재질: SUS304 / SUS316", ("SUS304", "SUS316")),
