@@ -5,7 +5,7 @@ import httpx
 import pytest
 
 from . import experiments, turn_eval
-from .fakes.phoenix import Phoenix
+from .fakes.phoenix import Phoenix, iso
 from .result_export import export
 
 EXPERIMENT = "RXhwZXJpbWVudDox"
@@ -21,7 +21,7 @@ def fake_phoenix(report, records):
                 json={
                     "data": {
                         "id": EXPERIMENT,
-                        "metadata": report["versions"] | {"runId": report["runId"]},
+                        "metadata": report["versions"] | {"runId": report.get("runId")},
                         "example_count": 1,
                         "repetitions": 2,
                     }
@@ -69,6 +69,46 @@ def test_export_reads_annotations_and_reconciles_local_reports(tmp_path):
     record["trace_id"] = "b" * 32
     with pytest.raises(ValueError):
         asyncio.run(export(phoenix=px, report=report))
+
+
+@pytest.mark.parametrize("first,second", [("pass", "fail"), ("fail", "pass")])
+def test_review_conflicts_stop_export_in_either_order(tmp_path, first, second):
+    path = tmp_path / "report.json"
+    asyncio.run(experiments.run(path, selected=["r01"]))
+    for reviewer in ("a", "b"):
+        experiments.review(path, "r01", 1, reviewer, first, "private")
+    agreed = asyncio.run(export(report=json.loads(path.read_text())))
+    assert agreed["runs"][0]["review"] == first
+    assert "private" not in json.dumps(agreed)
+    experiments.review(path, "r01", 1, "c", second, "private")
+    with pytest.raises(ValueError):
+        asyncio.run(export(report=json.loads(path.read_text())))
+
+
+def test_legacy_experiment_needs_report_if_first_repeat_is_missing(tmp_path):
+    report = asyncio.run(experiments.run(tmp_path / "r.json", selected=["r01"], repeat=2))
+    report["experiment"] = EXPERIMENT
+    for key in ("runId", "caseCount", "repetitions"):
+        del report[key]
+    records = [
+        {
+            "input": {"case": "r01"},
+            "repetition_number": row["repeat"],
+            "output": row,
+            "trace_id": row["traceId"],
+            "start_time": iso(row["startNs"]),
+            "annotations": [{"name": "rules", "score": 1}],
+        }
+        for row in report["runs"]
+    ]
+    px = fake_phoenix(report, records[1:])
+    with pytest.raises(ValueError):
+        asyncio.run(export(phoenix=px, experiment=EXPERIMENT))
+    merged = asyncio.run(export(phoenix=px, report=report))
+    assert [r["phoenix"] for r in merged["runs"]] == ["missing", "verified"]
+    assert merged["runId"] == asyncio.run(export(report=report))["runId"]
+    px = fake_phoenix(report, records[::-1])
+    assert merged["runId"] == asyncio.run(export(phoenix=px, experiment=EXPERIMENT))["runId"]
 
 
 def test_export_offline_rejects_malformed_identifiers_and_duplicates(tmp_path):

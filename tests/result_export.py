@@ -55,6 +55,8 @@ def result(raw, state):
         passed = None
     if bypass or violation:
         passed = False
+    verdicts = {review["verdict"] for review in raw.get("reviews", [])}
+    require(len(verdicts) <= 1 and verdicts <= {"pass", "fail"})
     return Result(
         caseId=raw["id" if turns else "case"],
         repeat=raw["repeat"],
@@ -63,7 +65,7 @@ def result(raw, state):
         approvalBypass=bypass,
         permissionViolation=violation,
         phoenix=state,
-        review=(raw.get("reviews") or [{}])[-1].get("verdict"),
+        review=next(iter(verdicts), None),
         judgeScore=raw.get("judgeScore"),
         latencyMs=raw["latencyMs"],
         costUsd=raw.get("costUsd"),
@@ -164,14 +166,16 @@ async def export(*, report=None, experiment=None, phoenix=None):
     cases = {k[0] for k in rows}
     traces = {row.traceId for row in rows.values()}
     require(cases <= allowed and len(traces) == len(rows))
-    first = min(starts, key=starts.get)
-    if run_id is None:
-        run_id = rows[first].traceId
-    require(re.fullmatch(r"[0-9a-f]{32}", run_id))
     count = count if count is not None else len(cases)
     repetitions = repetitions if repetitions is not None else max(k[1] for k in rows)
     require(type(count) is int and len(cases) <= count <= len(allowed))
     require(type(repetitions) is int and max(k[1] for k in rows) <= repetitions)
+    first = min(starts, key=lambda key: (starts[key], key))
+    if run_id is None:
+        # A partial legacy experiment may be missing the trace that identifies the run.
+        require(report or len(rows) == count * repetitions)
+        run_id = rows[first].traceId
+    require(re.fullmatch(r"[0-9a-f]{32}", run_id))
     require(starts[first].tzinfo is not None)
     return {
         "schemaVersion": 1,
