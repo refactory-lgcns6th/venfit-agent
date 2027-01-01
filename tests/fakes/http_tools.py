@@ -49,6 +49,29 @@ class _RequesterClient:
         return {"data": data}
 
 
+class _CollectorClient:
+    """수집 에이전트의 도구 호출을 더미 API로 보낸다."""
+
+    def __init__(self, api):
+        self.api = api
+
+    async def request(
+        self, scope, method, path, *, payload=None, params=None, idempotency_key=None
+    ):
+        if scope.purchase_request_line_id != "line-10":
+            raise ValueError("합성 품목 범위를 확인하세요.")
+        await self.api.check()
+        data = await self.api.request(
+            method, path, payload, agent=scope.agent_id, params=params, key=idempotency_key
+        )
+        return {"data": data}
+
+    async def save(self, scope, path, payload, *, idempotency_key):
+        return await self.request(
+            scope, "POST", path, payload=payload, idempotency_key=idempotency_key
+        )
+
+
 class HttpTools:
     def __init__(self, url=URL, *, transport=None, scenario="partial"):
         uri = urlsplit(url.rstrip("/"))
@@ -122,6 +145,9 @@ class HttpTools:
     def requester_tools(self):
         """제품의 조회 도구를 그대로 쓰고 백엔드만 더미 API로 바꾼다."""
         return [*requester_tools(_RequesterClient(self)), self.lookup("T-26")]
+
+    def collector_client(self):
+        return _CollectorClient(self)
 
     async def reserve(self, scope):
         if scope.agent_id != "recommendation" or scope.purchase_request_line_id != "line-10":
