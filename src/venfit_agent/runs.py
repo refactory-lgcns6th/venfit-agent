@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import os
 from functools import lru_cache
 from typing import Annotated, Literal
 from uuid import UUID
@@ -15,7 +16,8 @@ from .harness.model import local_anthropic_model
 from .harness.state import ToolError
 from .log import current_trace
 from .service import ApiError, ErrorResponse, verify_caller
-from .tools import negotiation_target, rfq_mail
+from .tools import item_search, negotiation_target, rfq_mail
+from .tools.embedding import embedder
 from .tools.recommendation import RecommendationFailed, Steps, recommend
 from .tools.reinquiry_mail import QUESTIONS, draft_reinquiry, writer
 from .tools.rfq_mail import DraftFailed
@@ -135,17 +137,22 @@ async def propose_targets(run: RunRequest, tools: ToolClient, caller: dict[str, 
     )
 
 
-def recommendation_steps() -> Steps | None:
-    # shortcut: the steps need Titan embeddings, which a laptop cannot call. Build them here once
-    # the Bedrock clients exist; until then every recommendation ends as EMBEDDING_MODEL_MISSING.
-    return None
+@lru_cache
+def recommendation_steps(embedding_model: str) -> Steps:
+    embed = embedder(embedding_model)
+    # shortcut: the model is only Anthropic's for now, so on AWS the recommendation stops here.
+    return Steps.build(local_anthropic_model(timeout=item_search.TIMEOUT), embed)
 
 
 async def recommend_vendors(run: RunRequest, tools: ToolClient, caller: dict[str, str]) -> None:
     asked = INPUTS[run.task].model_validate(run.input)
-    await recommend(
-        recommendation_steps(), tools, scope_of(caller), asked.evalRunId, asked.itemName
-    )
+    # T-07 compares this name with the one of the stored vectors, so a laptop needs it too.
+    embedding_model = os.getenv("TERM_EMBEDDING_MODEL_ID", "").strip()
+    if not embedding_model:
+        raise RecommendationFailed("EMBEDDING_MODEL_MISSING")
+    steps = recommendation_steps(embedding_model)
+    scope = scope_of(caller)
+    await recommend(steps, tools, scope, asked.evalRunId, asked.itemName, embedding_model)
 
 
 # Task name -> the X-Agent-Id and X-Stage the API spec sets for it, and the work.

@@ -1,7 +1,6 @@
 """Recommend vendors for one line: criteria (T-28), listings (T-07), ERP (T-08), specs, then T-13."""
 
 import asyncio
-import os
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, replace
 from datetime import timedelta, timezone
@@ -260,19 +259,14 @@ async def each[K, T](call: Callable[[K], Awaitable[T]], keys: Iterable[K]) -> di
 
 
 async def recommend(
-    steps: Steps | None,
+    steps: Steps,
     tools: ToolClient,
     scope: RunContext,
     eval_run_id: UUID,
     item_name: str,
+    embedding_model: str,
 ) -> None:
-    """steps is None until the service has an embedding model to call.
-
-    Everything is looked up and judged before the first save, so a failure saves no vendor.
-    """
-    embedding_model = os.getenv("TERM_EMBEDDING_MODEL_ID")
-    if not embedding_model or not steps:
-        raise RecommendationFailed("EMBEDDING_MODEL_MISSING")
+    """Everything is looked up and judged before the first save, so a failure saves no vendor."""
     criteria = await read_criteria(tools, scope, eval_run_id)
     specs = [c.value for c in criteria if c.meta_code == "product_spec"]
     asked = [Spec.model_validate(spec) for spec in specs]
