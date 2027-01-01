@@ -17,6 +17,7 @@ from .rfq_mail import KST, TIMEOUT, Draft, DraftFailed, Input, no_draft, raise_f
 class Row(Input):
     rfq_vendor_id: str
     final_amount: Decimal | None = None
+    inclusion: str | None = None
 
 
 class Comparison(Input):
