@@ -68,6 +68,13 @@ CHANGED_BY = (
     r"(?:를|을|가|이|만큼|만|씩)?\s?(?:더|또|추가|늘|줄[이여]|빼|덜|제외|증가|감소|증량|감량"
     r"|길게|짧게|크게|작게|굵게|가늘게|두껍게|얇게|넓게|좁게|높게|높여|낮게|낮춰)"
 )
+# 띄어쓰기를 뺀 "일주일더늦춰", "3일빨리". "1월 21일 일찍"의 "21일"은 기간이 아니다.
+POSTPONED = (
+    r"(?:(?<![0-9월./-])[0-9]+(?:일|주|달|개월)|(?:한|두|세|몇)(?:주|달)|일주"
+    r"|하루|이틀|사흘|열흘|보름|며칠)일?"
+    r"(?:을|를|만큼|만|정도|더|좀|추가로|앞으로|뒤로|후로)*"
+    r"(?:늦[추춰게]|미[루뤄]|연기|앞당|당[기겨]|빨리|일찍)"
+)
 
 
 class Spec(BaseModel, extra="forbid"):
@@ -661,17 +668,13 @@ def _is_moved(spec: Spec, said: _Said) -> bool:
 def _is_postponed(change: Change, said: _Said) -> bool:
     """ "일주일 늦춰 줘"처럼 지금 희망 입고일에서 옮기는 말인지. "15일로 미뤄 줘"는 바꿀 날짜다.
 
-    shortcut: 여기 없는 말은 모델의 판단을 따른다. 실제 모델 평가에서 자주 틀리면 늘린다.
+    shortcut: 기간에 붙지 않은 말은 모델의 판단을 따른다. 실제 모델 평가에서 자주 틀리면 늘린다.
     """
     quote = _plain(change.dateQuote or "")
-    for _, after in said.find(re.escape(quote)):
-        words = "".join((quote + after).split())
-        if moved := re.search(r"늦[추춰게]|미[루뤄]|연기|앞당|당[기겨]|빨리|일찍", words):
-            before = words[: moved.start()]
-            # "일주일 뒤로 미뤄 줘"는 오늘이 아니라 지금 희망 입고일부터 셀 수 있다.
-            if re.search("[뒤후앞]으?로|추가로", before) or not re.search("로|까지|에|,", before):
-                return True
-    return False
+    return any(
+        re.search(POSTPONED, "".join((quote + after).split()))
+        for _, after in said.find(re.escape(quote))
+    )
 
 
 def _is_replaced(name: str, old: str, text: str) -> bool | None:
