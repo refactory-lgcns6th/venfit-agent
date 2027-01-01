@@ -1,12 +1,14 @@
 import asyncio
 import json
 import logging
+from random import uniform
 
 from langchain.agents.middleware import AgentMiddleware, ModelRequest, ToolCallRequest
 from langchain.agents.structured_output import StructuredOutputValidationError
 from langchain.messages import AIMessage, ToolMessage
 from langchain.tools import BaseTool
 
+from .model import is_transient
 from .permissions import PermissionDeniedError, RunStoppedError, ToolPolicy
 from .progress import start_call
 from .state import RunState, ToolArtifact, ToolError
@@ -16,10 +18,16 @@ logger = logging.getLogger(__name__)
 MAX_TOOL_CALLS = 12
 MAX_IDENTICAL_CALLS = 3
 MAX_CONCURRENT_MODELS = 3
+# Seconds to wait before the second and the third attempt (SYS-10).
+RETRY_DELAYS = (1, 4)
 
 
 class CallError(Exception):
     """Sanitized failure code for a model or tool invocation."""
+
+
+class TransientError(CallError):
+    """The model was busy or cut off, so the same call may work a moment later."""
 
 
 def validate_batch(state: RunState, message: AIMessage, tools: dict[str, BaseTool]) -> None:
@@ -54,10 +62,27 @@ class ExecutionMiddleware(AgentMiddleware):
         self._model_slots = asyncio.Semaphore(MAX_CONCURRENT_MODELS)
 
     async def awrap_model_call(self, request: ModelRequest, handler):
+        """Retry a transient error, with all attempts together inside one call's time limit."""
+        clock = asyncio.get_running_loop().time
+        async with self._model_slots:
+            ends = clock() + (request.model.metadata or {}).get("time_limit", 60)
+            for delay in (*RETRY_DELAYS, None):
+                try:
+                    return await self._call_model(request, handler, ends)
+                except TransientError:
+                    if delay is None:
+                        raise
+                    delay *= uniform(1, 1.5)  # Calls that failed together do not return together.
+                    if clock() + delay >= ends:
+                        raise
+                    await asyncio.sleep(delay)
+
+    async def _call_model(self, request: ModelRequest, handler, ends: float):
+        """One attempt, with its own permission check and record."""
         state: RunState = request.runtime.context
         record = start_call(state, "model", model=request.model, content=request.messages)
         try:
-            async with self._model_slots:
+            async with asyncio.timeout_at(ends):
                 after_tool = isinstance(request.messages[-1], ToolMessage)
                 if not after_tool:
                     state.allowed = await self.policy.visible(state.scope, state.allowed)
@@ -86,7 +111,8 @@ class ExecutionMiddleware(AgentMiddleware):
                 },
             )
             record("ERROR")
-            raise CallError("MODEL_ERROR") from None
+            error = TransientError if is_transient(exc) else CallError
+            raise error("MODEL_ERROR") from None
 
         message = response.result[-1] if response.result else None
         if not isinstance(message, AIMessage):
