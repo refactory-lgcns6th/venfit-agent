@@ -19,7 +19,8 @@ from venfit_agent.clients import backend
 from venfit_agent.log import setup_logging
 from venfit_agent.main import app
 from venfit_agent.service import verify_caller
-from venfit_agent.tools import negotiation_target, rfq_mail
+from venfit_agent.tools import item_search, negotiation_target, rfq_mail
+from venfit_agent.tools.item_search import ItemSearch
 from venfit_agent.tools.reinquiry_mail import writer
 
 from .fakes.chat import FixedChatModel
@@ -458,16 +459,36 @@ EVALUATION = {
 
 @pytest.fixture
 def recommend(tools, monkeypatch):
+    async def embed(texts):
+        return [[float(n)] * 1024 for n in range(len(texts))]
+
+    def answer(messages):
+        asked = json.loads(messages[1].text)
+        if "listings" not in asked:
+            return AIMessage(content=json.dumps({"terms": ["ball valve"]}))
+        verdicts = [{"number": x["number"], "answer": "SAME"} for x in asked["listings"]]
+        return AIMessage(content=json.dumps({"verdicts": verdicts}))
+
+    search = ItemSearch(FixedChatModel(reply=answer), embed)
+    monkeypatch.setattr(runs, "item_search", lambda: search)
     monkeypatch.setenv("TERM_EMBEDDING_MODEL_ID", "test-embedding")
     tools.rfq = EVALUATION
     return body(task="VENDOR_RECOMMEND", input=INPUTS["VENDOR_RECOMMEND"])
 
 
+LISTED = {"vendorId": 1, "matchedItems": [{"itemId": 1014, "rawName": "볼 밸브 50A"}]}
+
+
 @pytest.mark.parametrize(
-    ("candidates", "reason"),
-    [([], "CANDIDATE_SEARCH_NOT_READY"), ([{"vendorId": 1}], "EVALUATION_NOT_IMPLEMENTED")],
+    ("candidates", "report"),
+    [
+        # Nothing found is a finished search. Listings wait for the evaluation.
+        ([], {"status": "DONE", "reason": None}),
+        ([LISTED | {"matchedItems": []}], {"status": "DONE", "reason": None}),
+        ([LISTED], {"status": "FAILED", "reason": "EVALUATION_NOT_IMPLEMENTED"}),
+    ],
 )
-def test_recommendation_reads_criteria_then_candidates(tools, recommend, candidates, reason):
+def test_recommendation_reads_criteria_then_candidates(tools, recommend, candidates, report):
     tools.compare = 200, {"data": {"candidates": candidates}}
     with TestClient(app) as client:
         assert post(client, recommend).status_code == 202
@@ -477,13 +498,16 @@ def test_recommendation_reads_criteria_then_candidates(tools, recommend, candida
     search = {
         "purchaseRequestLineId": line,
         "specs": {"category": ["볼밸브"], "specList": [SPEC]},
-        "terms": [],
+        "terms": [
+            {"text": "볼밸브", "embedding": [0.0] * 1024},
+            {"text": "ball valve", "embedding": [1.0] * 1024},
+        ],
         "embeddingModelId": "test-embedding",
     }
     assert [(path, sent) for path, _, sent in tools.calls] == [
         (f"/purchase-request-lines/{line}/recommendation?evalRunId={ID}", None),
         ("/vendors/candidates", search),
-        (f"/runs/{recommend['taskRunId']}/finish", {"status": "FAILED", "reason": reason}),
+        (f"/runs/{recommend['taskRunId']}/finish", report),
     ]
     for _, headers, _ in tools.calls:
         assert (headers["X-Agent-Id"], headers["X-Stage"]) == ("recommendation", "RECOMMEND")
@@ -513,17 +537,84 @@ def test_failed_lookup_is_never_reported_as_no_candidates(tools, recommend, chan
     assert len(tools.calls) == calls + 1
 
 
-@pytest.mark.parametrize("missing", ["ITEM_NAME_MISSING", "EMBEDDING_MODEL_MISSING"])
-def test_recommendation_without_what_it_needs_fails_before_any_lookup(
-    tools, recommend, monkeypatch, missing
+class BrokenModel(FixedChatModel):
+    """Fails at one step of the item search: raises, or never answers."""
+
+    step: str
+    silent: bool = False
+
+    async def _agenerate(self, messages, *args, **kwargs):
+        if ("listings" in json.loads(messages[1].text)) == (self.step == "pick"):
+            if self.silent:
+                await asyncio.Event().wait()
+            raise RuntimeError("볼 밸브 50A")
+        return await super()._agenerate(messages, *args, **kwargs)
+
+
+async def zeros(texts):
+    return [[0.0] * 1024 for _ in texts]
+
+
+async def broken_embed(texts):
+    raise RuntimeError(texts[0])
+
+
+async def silent_embed(texts):
+    await asyncio.Event().wait()
+
+
+def no_terms(messages):
+    listings = json.loads(messages[1].text).get("listings", [])
+    verdicts = [{"number": x["number"], "answer": "DIFFERENT"} for x in listings]
+    answer = {"verdicts": verdicts} if listings else {"terms": []}
+    return AIMessage(content=json.dumps(answer))
+
+
+@pytest.mark.parametrize(
+    ("model", "embed", "reason"),
+    [
+        (partial(BrokenModel, step="terms"), zeros, "MODEL_ERROR"),
+        (partial(BrokenModel, step="pick"), zeros, "MODEL_ERROR"),
+        (partial(BrokenModel, step="terms", silent=True), zeros, "TIME_LIMIT"),
+        (partial(BrokenModel, step="pick", silent=True), zeros, "TIME_LIMIT"),
+        (FixedChatModel, broken_embed, "RuntimeError"),
+        (FixedChatModel, silent_embed, "TIME_LIMIT"),
+        # The model turned every listing down. Only the evaluation may call that "no vendor".
+        (FixedChatModel, zeros, "EVALUATION_NOT_IMPLEMENTED"),
+    ],
+)
+def test_a_failed_search_is_never_reported_as_no_candidates(
+    tools, recommend, monkeypatch, model, embed, reason
 ):
-    if missing == "ITEM_NAME_MISSING":
-        recommend["input"] = {"evalRunId": ID}
-    else:
-        monkeypatch.delenv("TERM_EMBEDDING_MODEL_ID")
+    search = ItemSearch(model(reply=no_terms), embed)
+    monkeypatch.setattr(runs, "item_search", lambda: search)
+    monkeypatch.setattr(item_search, "TIMEOUT", 0.5)
+    tools.compare = 200, {"data": {"candidates": [LISTED]}}
     with TestClient(app) as client:
         assert post(client, recommend).status_code == 202
-    assert [sent for _, _, sent in tools.calls] == [{"status": "FAILED", "reason": missing}]
+        wait_until(tools.finishes)
+    assert tools.finishes() == [{"status": "FAILED", "reason": reason}]
+
+
+@pytest.mark.parametrize("missing", ["model ID", "embedding function"])
+def test_recommendation_without_embeddings_fails_before_any_lookup(
+    tools, recommend, monkeypatch, missing
+):
+    if missing == "model ID":
+        monkeypatch.delenv("TERM_EMBEDDING_MODEL_ID")
+    else:
+        monkeypatch.setattr(runs, "item_search", lambda: None)
+    with TestClient(app) as client:
+        assert post(client, recommend).status_code == 202
+    report = {"status": "FAILED", "reason": "EMBEDDING_MODEL_MISSING"}
+    assert [sent for _, _, sent in tools.calls] == [report]
+
+
+def test_recommendation_without_an_item_name_is_422(tools, recommend):
+    recommend["input"] = {"evalRunId": ID}
+    with TestClient(app) as client:
+        assert code(post(client, recommend)) == (422, "VALIDATION_FAILED")
+    assert not tools.calls
 
 
 @pytest.mark.parametrize(
