@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 from datetime import datetime, timedelta
 
 import httpx
@@ -327,6 +328,11 @@ def test_a_value_the_requester_did_not_clearly_say_is_asked(save, text, values, 
             spec("온도", unit="℃", low="-20", high="80"),
             {"unit": "℃", "minValue": -20, "maxValue": 80},
         ),
+        (
+            "온도 20도에서 80도까지",
+            spec("온도", unit="도", low="20", high="80"),
+            {"unit": "도", "minValue": 20, "maxValue": 80},
+        ),
         ("내압 최대 10bar", spec("내압", unit="bar", high="10"), {"unit": "bar", "maxValue": 10}),
         ("재질 SUS304", spec("재질", "SUS304"), {"categorical": "SUS304"}),
         # 어림잡은 값은 정해진 값으로 저장하지 않는다.
@@ -348,8 +354,23 @@ def test_a_value_the_requester_did_not_clearly_say_is_asked(save, text, values, 
         ("내압 10bar 이상", spec("내압", "10", "bar"), None),
         ("내압 10bar 초과", spec("내압", unit="bar", low="10"), None),
         ("내압 10bar를 넘지 않게", spec("내압", "10", "bar"), None),
+        ("내압 10bar 안 넘게", spec("내압", "10", "bar"), None),
+        ("최소한 20mm", spec("길이", "20", "mm"), None),
+        ("최소 두께 20mm", spec("두께", "20", "mm"), None),
+        ("적어도 20mm", spec("길이", "20", "mm"), None),
+        ("최소 두께 20mm", spec("두께", unit="mm", low="20"), {"unit": "mm", "minValue": 20}),
+        # 영하와 음수 부호를 빠뜨리면 다른 온도가 된다.
+        ("영하 20도 이하", spec("온도", unit="도", high="20"), None),
+        ("온도 -20℃", spec("온도", "20", "℃"), None),
+        # 같은 값이 다른 조건으로 또 나오거나 조건이 엇갈리면 정하지 않는다.
+        ("길이 20mm 폭 20mm 이상", spec("길이", "20", "mm"), None),
+        ("최대 20mm 이상", spec("길이", unit="mm", low="20"), None),
+        # 잘라 옮긴 값과 단위는 다른 규격이다.
+        ("압력 10kg/cm2", spec("압력", "10", "kg"), None),
+        ("재질 SUS304L", spec("재질", "SUS304"), None),
         ("내압 10bar보다 크게", spec("내압", "10", "bar"), None),
         ("온도 20~80℃", spec("온도", "20", "℃"), None),
+        ("온도 20℃ 압력 80bar", spec("온도", unit="℃", low="20", high="80"), None),
         # 말하지 않은 값, 뒤집힌 범위, 두 가지로 적은 값은 보내지 않고 묻는다.
         ("길이 20", spec("재질", "SUS304"), None),
         ("온도 80~20", spec("온도", low="80", high="20"), None),
@@ -362,6 +383,53 @@ def test_only_specs_found_in_the_message_are_saved(save, text, told, sent):
     [line] = backend.saves[0]["lines"]
     assert line["specs"] == (sent and {"specList": [{"specName": told["specName"]} | sent]})
     assert ("specs" in line["missingFields"]) is (sent is None)
+
+
+@pytest.mark.parametrize(
+    ("text", "told", "sent"),
+    [
+        ("M8x20 - 10개", spec("길이", "20"), {"value": 20}),
+        ("M8x20 - 10개", spec("나사", "M8x20"), {"categorical": "M8x20"}),
+        ("M8x20 - 10개", spec("나사", "M8"), {"categorical": "M8"}),
+        ("길이 20mm - 10개", spec("길이", "20", "mm"), {"unit": "mm", "value": 20}),
+        ("재질 SUS304 - 10개", spec("재질", "SUS304"), {"categorical": "SUS304"}),
+        ("20mm10개", spec("길이", "20", "mm"), {"unit": "mm", "value": 20}),
+        ("10개 - 20mm", spec("길이", "20", "mm"), {"unit": "mm", "value": 20}),
+        ("20-30mm 10개", spec("길이", unit="mm", low="20", high="30"), {"minValue": 20}),
+        ("20-30mm 10개", spec("길이", "30", "mm"), None),
+        ("20 - 30mm 10개", spec("길이", "20"), None),
+    ],
+)
+def test_a_dash_before_the_quantity_is_not_a_range(save, text, told, sent):
+    bolt = item("볼트", f"볼트 {text}", requestedQty="10", requestedUom="개", specs=[told])
+    _, backend = save(f"볼트 {text}", [bolt])
+    specs = backend.saves[0]["lines"][0]["specs"]
+    assert (specs is None) if sent is None else (specs["specList"][0].items() >= sent.items())
+
+
+@pytest.mark.parametrize("quote", ["1월 15일", "1월 15일까지"])
+@pytest.mark.parametrize("name", ["초경 엔드밀", "경광등", "경첩", "초음파 센서", "중국산 볼트"])
+def test_an_item_name_after_the_date_does_not_make_it_vague(save, name, quote):
+    text = f"{quote} {name} 10개"
+    dates = {"dateQuote": quote, "requestedDeliveryDate": DAY}
+    _, backend = save(text, [item(name, text, **dates)])
+    assert backend.saves[0]["lines"][0]["requestedDeliveryDate"] == DAY
+
+
+def test_a_closed_date_is_not_joined_to_the_next_word(save):
+    text = "1월 15일까지 초 10개"
+    dates = {"dateQuote": "1월 15일까지", "requestedDeliveryDate": DAY}
+    _, backend = save(text, [item("초", text, **dates)])
+    assert backend.saves[0]["lines"][0]["requestedDeliveryDate"] == DAY
+
+
+@pytest.mark.parametrize("filler", ["-", "1", "1-", "1x", "1~", "약 ", "최소 ", ","])
+def test_long_repeated_text_does_not_stall_the_server(save, filler):
+    text = f"약 {filler * (1800 // len(filler))} 볼트 길이 20mm".strip()
+    told = {"specs": [spec("길이", "20", "mm")], "dateQuote": text, "requestedDeliveryDate": DAY}
+    started = time.perf_counter()
+    save(text, [item("볼트", text, **told)])
+    assert time.perf_counter() - started < 1
 
 
 def test_unit_is_not_shown_without_an_amount(save):

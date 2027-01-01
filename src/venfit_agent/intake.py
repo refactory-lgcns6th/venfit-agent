@@ -24,19 +24,27 @@ DRAFT_EVENT = "draft.updated"
 ASK_EVENT = "clarification"
 # "0402"처럼 0으로 시작하는 값은 수가 아니라 이름이다.
 NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?")
-# 값에 붙어 뜻을 바꾸는 말. 어림잡은 값과 범위의 방향은 여기서 확인한다.
-ROUGH_BEFORE = r"(?:(?<![가-힣])(?:약|한)|대략|대충|얼추)\s?"
-ROUGH_AFTER = r"\s?(?:쯤|정도|가량|내외|안팎|남짓|전후)"
-RANGE = r"\s?(?:~|-|에서|부터)"
-# "20x30x5mm"와 "20~30mm"는 마지막 수에만 단위가 붙는다.
-MORE = r"(?:\s?(?:[xX×*~-]|에서)\s?-?[0-9]+(?:[.,][0-9]+)*)*+"
+# 값 바로 앞과 뒤에서 뜻을 바꾸는 말. 앞말은 바로 앞의 수까지, 뒷말은 네 글자 안까지만 본다.
+ROUGH = r"(?<![가-힣])약|(?<![가-힣])한(?=\s?[0-9])|대략|대충|얼추"
+UNSURE_BEFORE = r"(?:대략|대충|얼추)[^0-9,]*$|(?<![가-힣])(?:약|한|영하|마이너스)\s?$"
+UNSURE_AFTER = r"[^0-9,]{0,4}?(?:쯤|정도|가량|내외|안팎|남짓|전후|초과|미만|보다|넘)"
+LOW_BEFORE, LOW_AFTER = r"(?:최소|적어도)[^0-9,]*$", r"[^0-9,]{0,4}?이상"
+HIGH_BEFORE = r"(?:최대(?!한)[^0-9,]*|최대한\s?)$"
+HIGH_AFTER = r"[^0-9,]{0,4}?(?:이하|이내)|\s?까지"
+TO = r"\s?(?:~|-|에서|부터)\s?"
+# "20x30x5mm"는 마지막 수에만 단위가 붙는다.
+TIMES = r"(?:\s?[xX×*]\s?[0-9][0-9.,]*){0,5}"
 # 단위 없이 끝난 수. 뒤에 단위가 더 있으면 그 단위를 빠뜨린 것이다.
 BARE = (
     r"(?=$|[\s,.)]|(?:으?로|짜리|이고|인|이|의|에|와|과|는|은)(?![가-힣]))"
     r"(?!\s?(?:[A-Za-zμ°℃℉%㎜㎝㎏]+(?![0-9A-Za-z])|인치|밀리|센티|미터|킬로|도(?![가-힣])))"
 )
-VAGUE_DATE = r"(?:쯤|정도|경|무렵|즈음|께|전후|내외|안팎|가량|초|중순|하순|중반|후반)"
-SOON = r"빨리|빠르|빠른|급"
+# "초경", "경첩"처럼 품목명의 첫 글자일 수 있는 한 글자는 말이 끝나거나 조사가 올 때만 센다.
+VAGUE_DATE = (
+    r"(?:쯤|정도|무렵|즈음|전후|내외|안팎|가량|초순|중순|하순|초반|중반|후반"
+    r"|(?:경|께|초)(?=$|[\s,.]|에|까지|으로))"
+)
+SOON = r"빨리|빠르|빠른|급|~"
 FIELDS = {
     "specs": "규격",
     "requestedQty": "수량",
@@ -76,7 +84,8 @@ lines에는 새로 사 달라는 부품, 자재, 소모품만 품목마다 하�
   여러 품목에 함께 걸린 조건과 앞에서 말하고 생략한 품목명은 품목마다 옮긴다.
 - itemName: quotes에 나온 품목명
 - requestedQty, requestedUom: quotes에 나온 수량과 단위. 수량은 숫자로 적는다.
-- specs: quotes에 나온 규격. 규격마다 이름(specName)을 붙인다. 정해진 값은 value, "이상"은 minValue, "이하"는 maxValue에 적는다.
+- specs: quotes에 나온 규격. 규격마다 이름(specName)을 붙인다. 정해진 값은 value, "이상"과 "최소"는 minValue,
+  "이하"와 "최대"는 maxValue에 적는다.
   unit은 말한 경우에만 적는다. "약"이나 "정도"가 붙은 규격은 specs에 넣지 않고 이름만 missingSpecs에 넣는다.
 - missingSpecs: 품목을 고르는 데 꼭 필요한데 말하지 않은 규격의 이름. 없으면 빈 목록으로 둔다.
 - dateQuote: quotes에 나온 희망 입고일 표현
@@ -216,11 +225,17 @@ def _guide(result: RunResult, reason: str, answer: str) -> RunResult:
 def _row(number: int, item: Item, today: date) -> tuple[dict, list[str]]:
     """T-03에 보낼 품목행과 물어볼 규격 이름. 원문에서 확인하지 못한 값은 비우고 묻는다."""
     raw, (qty, unit) = _raw(item), _amount(item)
+    said = raw
+    if item.requestedQty and unit:
+        # "M8x20 - 10개"의 줄표를 범위로 읽지 않게 수량을 규격에서 떼어 놓는다.
+        told = item.requestedQty.replace(",", "")
+        amount = ",?".join(map(re.escape, told)) + rf"\s?{re.escape(unit)}"
+        said = re.sub(rf"(?<![0-9])(?<![0-9][.,]){amount}", r",\g<0>", raw)
     names = [_plain(spec.specName) for spec in item.specs]
     specs, unclear = [], [_plain(name) for name in item.missingSpecs]
     for name, spec in zip(names, item.specs, strict=True):
         # 같은 이름이 둘이면 백엔드가 저장을 통째로 거절한다.
-        values = _spec(spec, raw) if name and names.count(name) == 1 else None
+        values = _spec(spec, said) if name and names.count(name) == 1 else None
         if values:
             specs.append({"specName": name} | values)
         else:
@@ -246,9 +261,9 @@ def _spec(spec: Spec, raw: str) -> dict | None:
     told = {key: _plain(text).removesuffix(unit).strip() for key, text in told.items() if text}
     if not told or ("value" in told and len(told) > 1):
         return None
-    if unit and all(_is_clear(raw, key, text, unit) for key, text in told.items()):
+    if unit and _is_clear(raw, told, unit):
         sent = {"unit": unit}
-    elif all(_is_clear(raw, key, text) for key, text in told.items()):
+    elif _is_clear(raw, told, ""):
         sent = {}  # 말하지 않은 단위는 짐작이므로 보내지 않는다.
     else:
         return None
@@ -261,33 +276,49 @@ def _spec(spec: Spec, raw: str) -> dict | None:
     return sent | numbers
 
 
-def _is_clear(raw: str, key: str, text: str, unit: str = "") -> bool:
-    """값과 단위가 붙어 나오고, 어림말이 없고, 이상·이하가 key와 맞는지. 나온 곳이 여럿이면 모두 맞아야 한다."""
-    if not text or re.match(ROUGH_BEFORE, text) or re.search(ROUGH_AFTER + "$", text):
-        return False
-    number = re.fullmatch(r"[-0-9.,/]+", text)
-    end = rf"\s?{re.escape(unit)}(?![A-Za-z])" if unit else BARE if number else ""
-    more = MORE if number else ""
-    start = rf"(?<![0-9])(?<![0-9][.,]){re.escape(text)}(?![.,]?[0-9])"
-    found = list(re.finditer(f"{start}({more}){end}", raw))
-    return bool(found) and all(_bound(raw[: m.start()], m[1], raw[m.end() :]) == key for m in found)
+def _is_clear(raw: str, told: dict[str, str], unit: str) -> bool:
+    """값과 단위가 붙어 나오고 앞뒤의 말도 값의 종류와 맞는지. 나온 곳이 여럿이면 모두 맞아야 한다."""
+    if {"minValue", "maxValue"} == told.keys():
+        low, high = (re.escape(told[key]) for key in ("minValue", "maxValue"))
+        middle = rf"\s?(?:{re.escape(unit)})?" if unit else ""
+        kinds = _kinds(raw, f"{low}{middle}{TO}{high}", unit, True)
+        # "80도까지"는 범위의 끝을 말한 것이다.
+        if kinds and kinds <= {"value", "maxValue"}:
+            return True
+    return all(
+        text
+        and not re.match(ROUGH, text)
+        and not re.search(UNSURE_AFTER + "$", text)
+        and _kinds(raw, re.escape(text), unit, bool(re.fullmatch(r"[-0-9.,/]+", text))) == {key}
+        for key, text in told.items()
+    )
 
 
-def _bound(before: str, more: str, after: str) -> str | None:
-    """앞뒤의 말로 본 값의 종류. 어림값과 부호가 잘린 값, 초과·미만은 None이다."""
-    if (
-        re.search(rf"{ROUGH_BEFORE}(?:[-0-9.,]+\s?[xX×*~-]\s?)*$", before)
-        or re.match(ROUGH_AFTER, after)
-        or re.search(r"(?:^|[^0-9A-Za-z])-$", before)
-        or re.match(r"\s?(?:초과|미만|보다|[을를이가]?\s?넘)", after)
+def _kinds(raw: str, value: str, unit: str, number: bool) -> set[str | None]:
+    """value가 나온 곳마다 본 값의 종류. 정할 수 없으면 None이다."""
+    if number:
+        value = rf"(?<![0-9])(?<![0-9][.,]){value}(?![.,]?[0-9]){TIMES}"
+    else:  # "SUS304L"의 "SUS304"는 잘린 값이고 "M8x20"의 "M8"은 아니다.
+        value = rf"(?<![0-9A-Za-z]){value}(?:(?<![0-9A-Za-z])|(?![0-9A-Za-z])|(?=[xX×*][0-9]))"
+    end = rf"\s?{re.escape(unit)}(?![0-9A-Za-z]|/[A-Za-z])" if unit else BARE if number else ""
+    return {
+        _kind(raw[max(0, m.start() - 40) : m.start()], raw[m.end() : m.end() + 40], unit, number)
+        for m in re.finditer(value + end, raw)
+    }
+
+
+def _kind(before: str, after: str, unit: str, number: bool) -> str | None:
+    if number and (
+        # 범위의 한쪽만 옮겼거나 음수 부호를 빠뜨린 값
+        re.match(rf"\s?~|{TO}-?[0-9]", after)
+        or re.search(rf"[0-9]\s?(?:{re.escape(unit)})?{TO}$|~\s?$|(?<![0-9A-Za-z])-$", before)
     ):
         return None
-    opens = re.match(RANGE, more) or re.match(rf"{RANGE}\s?-?[0-9]", after)
-    # 범위의 앞 값이면 뒤의 "이하"는 뒤 값에 붙은 말이다.
-    low = opens or re.match(r"\s?이상", after) or re.search(r"최소\s?$", before)
-    high = re.search(rf"[0-9]\s?[^\s0-9~-]{{0,4}}{RANGE}\s?$", before) or (
-        not opens and (re.match(r"\s?(?:이하|이내|까지)", after) or re.search(r"최대\s?$", before))
-    )
+    before = re.sub(r"(?:[0-9][0-9.,]*\s?[xX×*]\s?)+$", "", before)
+    if re.search(UNSURE_BEFORE, before) or re.match(UNSURE_AFTER, after):
+        return None
+    low = re.search(LOW_BEFORE, before) or re.match(LOW_AFTER, after)
+    high = re.search(HIGH_BEFORE, before) or re.match(HIGH_AFTER, after)
     if low and high:
         return None
     return "minValue" if low else "maxValue" if high else "value"
@@ -299,10 +330,12 @@ def _date(item: Item, raw: str, today: date) -> str | None:
         wanted = date.fromisoformat(item.requestedDeliveryDate or "")
     except ValueError:
         return None
-    vague = rf"{VAGUE_DATE}|{SOON}|{ROUGH_BEFORE}"
+    vague = f"{VAGUE_DATE}|{SOON}|{ROUGH}"
     if not quote or not _has(raw, quote) or re.search(vague, quote):
         return None
-    if re.search(rf"{ROUGH_BEFORE}{re.escape(quote)}|{re.escape(quote)}\s?{VAGUE_DATE}", raw):
+    # "15일까지 초 10개"처럼 "까지"로 끝난 날짜 뒤의 말은 날짜에 붙은 말이 아니다.
+    around = rf"(?:{ROUGH})\s?{re.escape(quote)}|{re.escape(quote)}(?<!까지)\s?{VAGUE_DATE}"
+    if re.search(around, raw):
         return None
     return wanted.isoformat() if wanted >= today else None
 
