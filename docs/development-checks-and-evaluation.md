@@ -24,6 +24,7 @@
 | `python -m pytest -q tests/test_quotes_api.py tests/test_quotation_extraction.py` | R-04의 입력 검증, 백엔드 응답 형식, 재시도할 실패의 503, 원문 위치 찾기와 품목 일치 여부. 고정 모델을 쓰며 실제 추출 정확도는 확인하지 않는다. |
 | `python -m pytest -q tests/test_spec_values.py` | 요청 규격의 단위·범위·비교 방식·배관 호칭과 글자 값의 표기 비교. 단위가 없거나 뜻이 여럿이면 추측하지 않는지 확인 |
 | `python -m pytest -q tests/test_item_search.py` | 품목 찾기의 검색어 순서와 개수, 약자 추가, 같은 품목 고르기, 모델에 보내는 값, 60개씩 나눠 묻기, 실패와 후보 0개의 구분. 모델, 임베딩, T-07은 대역을 쓴다. |
+| `python -m pytest -q tests/test_embedding.py` | 업체 추천 임베딩의 환경 구분. 노트북용 가짜 벡터의 크기와 일정함, AWS용 Titan의 리전·요청 형식·순서·다시 시도·실패 때 중단, 알 수 없는 설정 거절. Titan은 보내기 직전에 대역이 답하므로 AWS 계정이 필요 없고 실제 호출은 확인하지 않는다. |
 | `python -m pytest -q tests/test_spec_link.py` | 규격 이름 잇기의 표기만 다른 이름, 가까운 규격 10개 고르기, 같음·애매함·다름의 구분, 못 이은 규격 다시 묻기, 모델에 보내는 값, 실패와 빈 결과의 구분. 모델과 임베딩은 대역을 쓴다. |
 | `python -m pytest -q tests/test_spec_match.py` | 업체 판정의 결과 다섯 가지, 코드 판정 우선, 같음과 애매함의 순서, 상품끼리 규격을 섞지 않는지, 가장 좋은 상품 고르기, T-25 보류, 모델에 보내는 값, 실패와 모름의 구분. 모델과 T-25는 대역을 쓰며 실제 판단 정확도는 확인하지 않는다. |
 | `python -m pytest -q tests/test_recommendation.py` | 업체 추천의 조회부터 저장까지. 업체별 추천·제외 결과, 공통 제품에 연결된 상품의 적용 범위, 규격 없는 요청의 근거, ERP 재조회, 임시 순위, 조회 실패 때 저장하지 않는지. 모의 백엔드는 T-13의 거부 조건을 따라 만든 대역이며 실제 백엔드와의 연동은 확인하지 않는다. |
