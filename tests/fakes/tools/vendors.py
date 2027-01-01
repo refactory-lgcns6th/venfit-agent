@@ -11,9 +11,11 @@ from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 from pydantic.alias_generators import to_camel
 
 from .core import AS_OF, Context, fail
+from .seed import fixture
 
 router = APIRouter()
 MODEL = "amazon.titan-embed-text-v2:0"
+MAX_SEARCHES = 20  # Per run.
 Text = Annotated[str, Field(min_length=1)]
 Vendor = Annotated[str, Path(alias="vendorId")]
 
@@ -51,9 +53,11 @@ def seed(ctx):
             "source",
             key,
             {
+                "vendorId": key,
                 "url": f"https://{key}.example.invalid/cert",
                 "title": vendor["vendorName"],
-                "snippet": f"{vendor['vendorName']} {vendor['itemName']} 품질 인증 ISO 9001",
+                "text": f"{vendor['vendorName']} {vendor['itemName']} 품질 인증 ISO 9001",
+                "trustLevel": "UNTRUSTED",
             },
         )
         evidence = demo_id(f"base/{key}")
@@ -71,6 +75,8 @@ def seed(ctx):
                 evidenceRefs=[evidence],
             ),
         )
+    for page in fixture("web_pages.json"):
+        ctx.put("source", page["vendorId"] + "/product", page)
     run_id = demo_id("eval/demo")
     ctx.put(
         "evaluation", run_id, {"line": ctx.line, "taskRunId": ctx.run, "trigger": "PR_REGISTERED"}
@@ -175,12 +181,24 @@ def candidates(ctx: Context, body: Search):
 class Target(Body):
     vendor_id: Text
     meta_codes: list[Text] = Field(min_length=1)
+    product_model_ref: Text | None = None
+    site_ref: Text | None = None
 
 
 class Collection(Body):
     purchase_request_line_id: Text
     targets: list[Target] = Field(min_length=1)
     trigger_kind: Literal["AUTO", "BUYER_REQUEST"]
+
+
+def collected(ctx, run_id, vendor_id, model, site):
+    """Codes this evaluation already has a valid result for, in the same scope."""
+    return {
+        row["metaCode"]
+        for row in current(ctx, vendor_id)
+        if (row.get("evalRunId"), row.get("productModelRef"), row.get("siteRef"))
+        == (run_id, model, site)
+    }
 
 
 @router.post("/metadata/collect", name="T-10", status_code=202)
@@ -194,10 +212,8 @@ def collect(ctx: Context, body: Collection, idempotency_key: Annotated[UUID, Hea
         if saved["request"] != request:
             fail(409, "IDEMPOTENCY_CONFLICT")
         return saved["result"]
-    used = ctx.get("metadata_count", ctx.line, 0)
-    if used >= 3:
-        fail(429, "METADATA_LIMIT_REACHED")
     run_id = evaluation_id(ctx)
+    targets = []
     for target in body.targets:
         ctx.require("vendor", target.vendor_id)
         if any(
@@ -205,35 +221,61 @@ def collect(ctx: Context, body: Collection, idempotency_key: Annotated[UUID, Hea
             for code in target.meta_codes
         ):
             fail(422, "VALIDATION_FAILED")
-        ctx.put("vendor_grant", run_id + "/" + target.vendor_id, target.meta_codes)
+        done = collected(ctx, run_id, target.vendor_id, target.product_model_ref, target.site_ref)
+        codes = [code for code in target.meta_codes if code not in done]
+        if codes:
+            row = target.model_dump(by_alias=True, exclude_none=True)
+            targets.append(row | {"metaCodes": codes})
+    used = ctx.get("metadata_count", ctx.line, 0)
+    # shortcut: no vendor is ever being refreshed by another call, so nothing has to wait.
+    result = dict(evalRunId=run_id, callsRemaining=3 - used, targets=targets, waitingTargets=[])
+    if not targets:
+        return result | {"callNo": None}
+    if used >= 3:
+        fail(429, "METADATA_LIMIT_REACHED")
+    for vendor_id in {row["vendorId"] for row in targets}:
+        codes = [c for row in targets if row["vendorId"] == vendor_id for c in row["metaCodes"]]
+        ctx.put("vendor_grant", run_id + "/" + vendor_id, codes)
+    ctx.put("collect_call", f"{run_id}/{used + 1}", targets)
     ctx.put(
         "evaluation",
         run_id,
         {"line": ctx.line, "taskRunId": ctx.run, "trigger": "EVIDENCE_REQUEST"},
     )
     ctx.put("metadata_count", ctx.line, used + 1)
-    result = dict(evalRunId=run_id, callNo=used + 1, callsRemaining=2 - used)
+    result |= dict(callNo=used + 1, callsRemaining=2 - used)
     ctx.put("reservation", key, {"request": request, "result": result})
     return result
 
 
 def sources(ctx):
-    for vendor in ctx.all("vendor"):
-        key = vendor["vendorId"]
-        if granted(ctx, key):
-            yield key, ctx.require("source", key)
+    return [page for page in ctx.all("source") if granted(ctx, page["vendorId"])]
 
 
 class WebSearch(Body):
-    query: Text
-    domain_hints: list[str]
+    query: Text = Field(max_length=200)
+    domain_hints: list[str] = []
 
 
 @router.post("/web/search", name="T-11")
 def search(ctx: Context, body: WebSearch):
-    matches = [source for _, source in sources(ctx) if body.query in source["snippet"]]
-    matches.sort(key=lambda source: source["url"].split("/")[2] not in body.domain_hints)
-    return {"results": matches[:5]}
+    used = ctx.get("search_count", ctx.run, 0)
+    if used >= MAX_SEARCHES:
+        fail(429, "SEARCH_LIMIT_REACHED")
+    ctx.put("search_count", ctx.run, used + 1)
+    words = body.query.split()
+    found = []
+    for page in sources(ctx):
+        score = sum(word in page["title"] + page["text"] for word in words)
+        if score and (not body.domain_hints or page["url"].split("/")[2] in body.domain_hints):
+            snippet = " ".join(page["text"].split())
+            found.append((score, dict(url=page["url"], title=page["title"], snippet=snippet)))
+    found.sort(key=lambda pair: -pair[0])
+    return {"results": [result for _, result in found[:5]]}
+
+
+def storage_ref(page):
+    return "synthetic/" + page["url"].split("/", 2)[2]
 
 
 class WebPage(Body):
@@ -242,48 +284,69 @@ class WebPage(Body):
 
 @router.post("/web/fetch", name="T-12")
 def fetch(ctx: Context, body: WebPage):
-    for key, source in sources(ctx):
-        if body.url == source["url"]:
+    for page in sources(ctx):
+        if body.url == page["url"]:
             return dict(
-                storageRef="synthetic/" + key,
-                text=f"<data>{source['snippet']}</data>",
+                storageRef=storage_ref(page),
+                text=f"<data>\n{page['text']}\n</data>",
                 fetchedAt=AS_OF,
-                trustLevel="SYNTHETIC",
+                trustLevel=page["trustLevel"],
             )
     fail(404, "NOT_FOUND")
 
 
 class Observation(Body):
     eval_run_id: UUID
+    call_no: int = Field(ge=1, le=3)
     meta_code: Text
     product_model_ref: Text | None = None
     site_ref: Text | None = None
     valid_until: date | None = None
     result: Literal["FOUND", "UNRESOLVED"]
-    value: Text | None = None
+    value: object = None
     reference_date: date | None = None
     source_url: Text | None = None
     storage_ref: Text | None = None
     snippet: Text | None = None
-    unresolved_reason: Text | None = None
+    unresolved_reason: (
+        Literal[
+            "NOT_TRIED",
+            "NO_RESULT",
+            "ACCESS_BLOCKED",
+            "AMBIGUOUS",
+            "SEARCH_ERROR",
+            "CONFLICT",
+            "LIMIT_REACHED",
+        ]
+        | None
+    ) = None
 
 
 @router.post("/vendors/{vendorId}/observations", name="T-30")
 def observe(ctx: Context, vendor_id: Vendor, body: Observation):
     run_id = evaluation_id(ctx)
-    if str(body.eval_run_id) != run_id or body.meta_code not in granted(ctx, vendor_id):
+    if str(body.eval_run_id) != run_id or not any(
+        target["vendorId"] == vendor_id
+        and body.meta_code in target["metaCodes"]
+        and target.get("productModelRef") == body.product_model_ref
+        and target.get("siteRef") == body.site_ref
+        for target in ctx.get("collect_call", f"{run_id}/{body.call_no}", [])
+    ):
         fail(404, "NOT_FOUND")
     data = body.model_dump(mode="json", by_alias=True)
     result = {"vendorMetaId": str(uuid4())}
     if body.result == "FOUND":
-        source = ctx.require("source", vendor_id)
-        if (
-            not body.value
-            or not body.snippet
-            or body.snippet not in source["snippet"]
-            or not (body.source_url or body.storage_ref)
-            or body.source_url not in (None, source["url"])
-            or body.storage_ref not in (None, "synthetic/" + vendor_id)
+        if not (
+            body.value
+            and body.snippet
+            and (body.source_url or body.storage_ref)
+            and any(
+                body.snippet in page["text"]
+                and body.source_url in (None, page["url"])
+                and body.storage_ref in (None, storage_ref(page))
+                for page in sources(ctx)
+                if page["vendorId"] == vendor_id
+            )
         ):
             fail(422, "EVIDENCE_REQUIRED")
         result["evidenceId"] = str(uuid4())
@@ -301,7 +364,7 @@ def current(ctx, vendor):
         for value in ctx.all("observation")
         if value["vendorId"] == vendor
         and value["result"] == "FOUND"
-        and (value.get("validUntil") or "") >= AS_OF[:10]
+        and (value.get("validUntil") or AS_OF) >= AS_OF[:10]
     ]
 
 
@@ -327,7 +390,17 @@ def metadata(
             k: row[k]
             for k in ("metaCode", "metaVersion", "value", "collectionOrigin", "evidenceRefs")
         }
-        values.append(dict(value, status="FOUND", validUntil=row["validUntil"] + "T23:59:59Z"))
+        refs = {k: row[k] for k in ("productModelRef", "siteRef") if row.get(k)}
+        known = refs or row["collectionOrigin"] == "BASE"
+        until = row.get("validUntil")
+        values.append(
+            value
+            | refs
+            | {
+                "status": "CONFIRMED" if known else "SCOPE_UNKNOWN",
+                "validUntil": until and until + "T23:59:59Z",
+            }
+        )
     return {"values": values}
 
 

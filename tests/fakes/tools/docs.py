@@ -75,6 +75,7 @@ STATUS = {
     "GRAPH_QUERY_REJECTED": 422,
     "VALIDATION_FAILED": 422,
     "METADATA_LIMIT_REACHED": 429,
+    "SEARCH_LIMIT_REACHED": 429,
     "USAGE_LIMIT_REACHED": 429,
     "POLICY_UNAVAILABLE": 503,
 }
@@ -139,7 +140,7 @@ TOOLS = {
         LOOKUP,
         "vendor.meta.get",
         "업체의 확인된 정보와 근거",
-        "인증 같은 업체 정보를 유효기간, 근거와 함께 돌려줌. 유효기간이 지났거나 없는 값은 빠짐. "
+        "인증 같은 업체 정보를 유효기간, 근거와 함께 돌려줌. 유효기간이 지난 값은 빠짐. "
         "모델이나 사업장에 한정된 값은 `productModelRef`, `siteRef`까지 같아야 나옴. "
         "메타데이터 에이전트는 T-10으로 지정된 업체와 항목만 조회할 수 있음.",
         {"VALIDATION_FAILED": "`metaCodes`가 없거나 비어 있음. 필요한 헤더가 없을 때도 같음"},
@@ -257,7 +258,8 @@ TOOLS = {
         "부족한 근거 수집 예약",
         "메타데이터 에이전트가 조사할 업체와 항목을 정함. 품목행마다 최대 3회이고, "
         "202는 접수했다는 뜻이며 수집이 끝났다는 뜻이 아님. 새 호출에는 새 `Idempotency-Key`를 씀. "
-        "같은 키와 같은 내용을 다시 보내면 횟수를 쓰지 않고 기존 결과를 돌려줌.",
+        "같은 키와 같은 내용을 다시 보내면 횟수를 쓰지 않고 기존 결과를 돌려줌. "
+        "`callNo`가 `null`이면 조사할 대상이 없으므로 조사를 시작하지 않음.",
         {
             "IDEMPOTENCY_CONFLICT": "같은 키로 다른 내용을 보냄",
             "METADATA_LIMIT_REACHED": "품목행의 수집 3회를 모두 씀",
@@ -269,8 +271,11 @@ TOOLS = {
         "web.search",
         "공개 웹 검색",
         "T-10으로 지정된 업체의 합성 자료에서만 찾음. 실제 웹에 접속하지 않음. "
-        "목업은 검색어 전체가 자료에 그대로 있어야 찾음.",
-        {"VALIDATION_FAILED": INVALID},
+        "목업은 검색어의 단어가 많이 들어 있는 순서로 최대 5건을 돌려줌. 실행마다 20회까지 부를 수 있음.",
+        {
+            "SEARCH_LIMIT_REACHED": "이 실행에서 검색 20회를 모두 씀",
+            "VALIDATION_FAILED": f"{INVALID}. 검색어가 200자를 넘을 때도 같음",
+        },
         after=("T-10_collect",),
     ),
     "T-12_fetch": Tool(
@@ -287,8 +292,8 @@ TOOLS = {
         "observation.save",
         "수집한 근거 저장",
         "찾았으면 `FOUND`와 값, 출처, 발췌를 보내고, 못 찾았으면 `UNRESOLVED`와 "
-        "`unresolvedReason`을 보냄. 발췌는 원문에 그대로 있어야 함. 목업에서는 `validUntil`이 "
-        "없어도 저장되지만, T-09에 나오지 않고 T-13의 근거로도 쓸 수 없음.",
+        "`unresolvedReason`을 보냄. 발췌는 원문에 그대로 있어야 함. "
+        "`callNo`와 모델·사업장은 T-10에서 받은 값과 같아야 함.",
         {
             "EVIDENCE_REQUIRED": "`FOUND`인데 값, 출처, 발췌가 없거나 원문과 다름",
             "VALIDATION_FAILED": f"{INVALID}. `UNRESOLVED`인데 사유가 없을 때도 같음",
