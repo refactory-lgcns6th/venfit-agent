@@ -101,6 +101,7 @@ def test_scoped_observation_checks_source_and_expiry(client):
         "evalRunId": reserved["evalRunId"],
         "callNo": reserved["callNo"],
         "metaCode": "QUALITY_CERT",
+        "metaVersion": 1,
         "siteRef": "plant-1",
         "result": "FOUND",
         "value": "ISO 9001",
@@ -146,6 +147,7 @@ def test_spec_research_is_limited_to_the_reserved_product(client):
         "evalRunId": reserved["evalRunId"],
         "callNo": reserved["callNo"],
         "metaCode": "product_spec",
+        "metaVersion": 3,
         "productModelRef": "listing_item:1",
         "result": "FOUND",
         "value": [{"name": "재질", "value": "SUS304"}],
@@ -155,8 +157,8 @@ def test_spec_research_is_limited_to_the_reserved_product(client):
     }
     for change in ({"productModelRef": "listing_item:2"}, {"callNo": 2}):
         assert client.post(OBSERVE, json=body | change, headers=h).status_code == 404
-    bad = {"result": "UNRESOLVED", "unresolvedReason": "UNKNOWN"}
-    assert client.post(OBSERVE, json=body | bad, headers=h).status_code == 422
+    for bad in ({"result": "UNRESOLVED", "unresolvedReason": "UNKNOWN"}, {"metaVersion": None}):
+        assert client.post(OBSERVE, json=body | bad, headers=h).status_code == 422
     assert client.post(OBSERVE, json=body, headers=h).is_success
 
     query = {"metaCodes": "product_spec", "productModelRef": "listing_item:1"}

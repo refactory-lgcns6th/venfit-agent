@@ -299,6 +299,7 @@ class Observation(Body):
     eval_run_id: UUID
     call_no: int = Field(ge=1, le=3)
     meta_code: Text
+    meta_version: int | None = Field(None, ge=1)
     product_model_ref: Text | None = None
     site_ref: Text | None = None
     valid_until: date | None = None
@@ -336,6 +337,8 @@ def observe(ctx: Context, vendor_id: Vendor, body: Observation):
     data = body.model_dump(mode="json", by_alias=True)
     result = {"vendorMetaId": str(uuid4())}
     if body.result == "FOUND":
+        if not body.meta_version:
+            fail(422, "VALIDATION_FAILED")
         if not (
             body.value
             and body.snippet
@@ -353,7 +356,7 @@ def observe(ctx: Context, vendor_id: Vendor, body: Observation):
         data["evidenceRefs"] = [result["evidenceId"]]
     elif not body.unresolved_reason:
         fail(422, "VALIDATION_FAILED")
-    data.update(vendorId=vendor_id, metaVersion=1, collectionOrigin="CUSTOMER")
+    data.update(vendorId=vendor_id, collectionOrigin="CUSTOMER")
     ctx.put("observation", result["vendorMetaId"], data)
     return result
 

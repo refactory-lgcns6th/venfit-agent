@@ -665,6 +665,7 @@
       "evalRunId": "f7e6c065-c8af-581c-b035-dbd11f329815",
       "callNo": 1,
       "metaCode": "QUALITY_CERT",
+      "metaVersion": 1,
       "validUntil": "2027-06-30",
       "result": "FOUND",
       "value": "ISO 9001",
