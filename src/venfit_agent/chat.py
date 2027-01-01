@@ -83,7 +83,6 @@ class RequesterExecution:
 @lru_cache
 def _requester(client: ToolClient) -> tuple[AgentGraph, ExecutionHarness, ExecutionHarness]:
     model = local_anthropic_model()
-    # shortcut: 지난 대화 검색(T-23)은 아직 없다. 만들면 requester_tools에 넣는다.
     harness = ExecutionHarness(model, requester_tools(client), lookup_permissions=role_permissions)
     return AgentGraph(harness), classifier(model), splitter(model)
 

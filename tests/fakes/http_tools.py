@@ -14,7 +14,7 @@ from venfit_agent.clients.backend import ToolError, send
 from venfit_agent.harness.permissions import RunStoppedError
 from venfit_agent.harness.state import RunState
 from venfit_agent.orchestration import MetadataGrant
-from venfit_agent.tools.lookup import STATUS
+from venfit_agent.tools.lookup import requester_tools
 
 from .tools.server import headers
 
@@ -34,6 +34,19 @@ LOOKUPS = {
     "T-26": (LINE + "/work-records", {}, "현재 품목행과 전체 구매요청의 업무 기록"),
     "T-28": (LINE + "/recommendation", {}, "현재 품목행에 저장된 추천"),
 }
+
+
+class _RequesterClient:
+    def __init__(self, api):
+        self.api = api
+
+    async def request(self, scope, method, path, *, params=None):
+        target = (scope.tenant_id, scope.actor_id, scope.agent_id, scope.purchase_request_id)
+        if target != ("demo", "local-requester", "requester", "pr-demo"):
+            raise ValueError("합성 요청자의 구매요청 범위를 확인하세요.")
+        await self.api.check()
+        data = await self.api.request(method, path, agent=scope.agent_id, params=params)
+        return {"data": data}
 
 
 class HttpTools:
@@ -107,31 +120,8 @@ class HttpTools:
         return [self.lookup(name, vendor_id) for name in LOOKUPS]
 
     def requester_tools(self):
-        @tool("T-05", description=STATUS, response_format="content_and_artifact")
-        async def status(
-            runtime: ToolRuntime[RunState],
-            erp_pr_no: str | None = None,
-            item_name: str | None = None,
-        ) -> tuple[str, dict]:
-            scope = runtime.context.scope
-            if (
-                scope.tenant_id,
-                scope.actor_id,
-                scope.agent_id,
-                scope.purchase_request_id,
-            ) != ("demo", "local-requester", "requester", "pr-demo"):
-                raise ValueError("합성 요청자의 구매요청 범위를 확인하세요.")
-            await self.check()
-            query = {"erpPrNo": erp_pr_no, "itemName": item_name}
-            data = await self.request(
-                "GET",
-                "/purchase-requests/pr-demo/status",
-                agent=scope.agent_id,
-                params={k: v for k, v in query.items() if v},
-            )
-            return json.dumps(data, ensure_ascii=False), data
-
-        return [status, self.lookup("T-23"), self.lookup("T-26")]
+        """제품의 조회 도구를 그대로 쓰고 백엔드만 더미 API로 바꾼다."""
+        return [*requester_tools(_RequesterClient(self)), self.lookup("T-26")]
 
     async def reserve(self, scope):
         if scope.agent_id != "recommendation" or scope.purchase_request_line_id != "line-10":
