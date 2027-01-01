@@ -54,7 +54,8 @@ async def convert(
     except pdf.BusyError:
         raise ApiError(503, "POLICY_UNAVAILABLE", "다른 파일을 변환하고 있습니다.") from None
     except pdf.UnreadableError as exc:
-        logger.warning("PDF 판독 실패: %s", exc)
+        # The reason goes back in the answer only; the contract keeps it out of the logs.
+        logger.warning("PDF 판독 실패")
         raise ApiError(422, "VALIDATION_FAILED", str(exc)) from None
     except Exception as exc:
         # The message can quote the file, so keep only the type.
