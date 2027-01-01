@@ -5,6 +5,7 @@ import json
 import logging
 import time
 from decimal import Decimal
+from functools import partial
 from types import SimpleNamespace
 
 import httpx
@@ -482,6 +483,23 @@ class SilentModel(FixedChatModel):
 def test_review_that_takes_too_long_is_stopped_and_not_saved(run, monkeypatch):
     monkeypatch.setattr(legal_review, "TIMEOUT", 0.05)
     outcome, seen = run(model=SilentModel)
+    assert outcome == Outcome(reason="TIME_LIMIT", status="STOPPED")
+    assert not seen.saves
+
+
+@pytest.mark.parametrize("silent", [QUESTION_INSTRUCTIONS, REVIEW_INSTRUCTIONS])
+def test_one_model_call_that_takes_too_long_is_stopped_too(run, monkeypatch, silent):
+    answer = FixedChatModel._agenerate
+
+    async def answer_or_hang(model, messages, *args, **kwargs):
+        if messages[0].content == silent:
+            await asyncio.Event().wait()
+        return await answer(model, messages, *args, **kwargs)
+
+    monkeypatch.setattr(FixedChatModel, "_agenerate", answer_or_hang)
+    monkeypatch.setattr(legal_review, "CALL_TIMEOUT", 0.2)
+    # As in production, the model has the same limit as the call and the whole review a longer one.
+    outcome, seen = run(model=partial(FixedChatModel, metadata={"time_limit": 0.2}))
     assert outcome == Outcome(reason="TIME_LIMIT", status="STOPPED")
     assert not seen.saves
 

@@ -75,7 +75,7 @@ R-05 `POST /convert`는 에이전트가 아니라 [PDF 변환 서버](../src/ven
 - **법률 검토:** [검토 코드](../src/venfit_agent/tools/legal_review.py)는 T-36의 초안이 요청한 버전·해시와 같고 단가 인하를 요청할 때만 검토한다. 아니면 모델을 부르지 않고 `FAILED`(`VERSION_MISMATCH`, `NO_PRICE_CUT_REQUEST`)로 끝낸다.
   - **금액:** 목표 금액은 초안이 근거로 삼은 판(T-37), 현재 금액은 비교에 포함된(`INCLUDED`) 그 업체의 견적(T-17)이다. 값이 없으면 "모름"으로 두고 검토하고, 조회가 실패하면 저장하지 않는다. 다른 업체의 금액은 모델에 보내지 않는다.
   - **검토:** 모델이 쓴 질문으로 T-19를 최대 3번 검색한다. 모델이 매긴 등급의 인용은 코드가 조문과 대조하고, 틀리면 한 번 다시 쓰게 한다. 그래도 틀리거나 조문을 찾지 못하면 `UNDETERMINED`로 저장하고 작업은 `DONE`이다.
-  - **종료:** 저장 전까지 300초를 넘기면 `STOPPED`(`TIME_LIMIT`), 모델 답의 형식이 틀리면 `STOPPED`(`VALIDATION_FAILED`)다. 300초는 실측값이 아니다. T-20은 같은 검토에 기존 결과를 돌려주므로 응답이 끊기면 같은 내용을 다시 보낸다. 모의 응답으로만 확인했다(T-36, T-37은 refactory-lgcns6th/venfit-backend#204).
+  - **종료:** 모델 호출 하나가 110초를 넘기거나 저장 전까지 300초를 넘기면 `STOPPED`(`TIME_LIMIT`), 모델 답의 형식이 틀리면 `STOPPED`(`VALIDATION_FAILED`)다. 300초는 실측값이 아니다. T-20은 같은 검토에 기존 결과를 돌려주므로 응답이 끊기면 같은 내용을 다시 보낸다. 모의 응답으로만 확인했다(T-36, T-37은 refactory-lgcns6th/venfit-backend#204).
 - **설정:** `TOOL_API_URL`이나 `TOOL_API_TOKEN_FILE`을 쓸 수 없으면 작업을 받지 않고 503을 반환한다.
 
 R-03과 중단한 실행의 재개는 후속 구현 범위다.

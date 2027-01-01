@@ -12,9 +12,10 @@ from pydantic import BaseModel
 from pydantic.alias_generators import to_camel
 
 from ..clients.backend import ToolClient
-from ..harness import ExecutionHarness, RunContext
+from ..harness import ExecutionHarness, RunContext, RunResult
 from ..harness.state import ToolError
 from .negotiation_target import Comparison
+from .rfq_mail import TIMEOUT as CALL_TIMEOUT
 
 MAX_QUESTIONS = 3
 # Everything before the save. Bedrock may need about 90 seconds to prepare each of the two formats.
@@ -239,6 +240,12 @@ async def amounts(
     return next(current, None), next(target, None)
 
 
+async def ask(harness: ExecutionHarness, scope: RunContext, question: dict) -> RunResult:
+    """The model has the same limit, but the harness would report it as MODEL_ERROR."""
+    async with asyncio.timeout(CALL_TIMEOUT):
+        return await harness.run(scope, json.dumps(question, ensure_ascii=False))
+
+
 async def review_mail(
     questioner: ExecutionHarness,
     reviewer: ExecutionHarness,
@@ -261,7 +268,7 @@ async def review_mail(
 
             facts = deal_facts(*await amounts(tools, scope, draft))
             question = {"메일": {"제목": draft.subject, "본문": draft.body}, "거래 사실": facts}
-            result = await questioner.run(scope, json.dumps(question, ensure_ascii=False))
+            result = await ask(questioner, scope, question)
             if result.status != "DONE":
                 return Outcome(reason=result.reason, status=result.status)
             issues = [
@@ -283,7 +290,7 @@ async def review_mail(
             if clauses:
                 question["조문"] = [c.model_dump(by_alias=True) for c in clauses.values()]
                 for _ in range(2):
-                    result = await reviewer.run(scope, json.dumps(question, ensure_ascii=False))
+                    result = await ask(reviewer, scope, question)
                     if result.status != "DONE":
                         return Outcome(reason=result.reason, status=result.status)
                     review = Review.model_validate_json(result.answer)
