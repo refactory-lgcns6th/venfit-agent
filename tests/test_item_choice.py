@@ -1,4 +1,4 @@
-"""초안 품목을 ERP에서 찾아 후보를 보여 주는 경로(T-02, item.choice)."""
+"""초안 품목을 ERP에서 찾아 후보와 ERP 주문 수량을 보여 주는 경로(T-02, T-27, item.choice)."""
 
 import asyncio
 import json
@@ -13,6 +13,8 @@ from venfit_agent.intake import (
     BUTTON,
     DRAFT_EVENT,
     ITEM_EVENT,
+    MORE,
+    NOT_CONVERTED,
     NOT_FOUND,
     NOT_SEARCHED,
     Intake,
@@ -137,6 +139,87 @@ def test_a_failed_first_search_stops_the_next_one(run):
     backend = draft(line(1, "BT-20", requestedQty="1"), erp=refuse(503))
     _, [choice] = run(backend, TO_20)
     assert choice["result"] == "LOOKUP_FAILED" and len(backend.searches) == 1
+
+
+GASKET = erp("MAT-2", "가스켓", "φ63") | {"packageRule": {"unit": "박스", "qty": "10.000"}}
+
+
+def gasket(number="2", unit="박스", **values):
+    return line(1, "가스켓", requestedQty=f"{number}.000", requestedUom=unit, **values)
+
+
+AGAIN = {"find": [1], "text": "가스켓 다시 찾아 줘"}
+
+
+def test_the_order_quantity_is_shown_before_the_item_is_picked(run):
+    backend = draft(gasket(), erp=[GASKET])
+    result, [choice] = run(backend, **AGAIN)
+    assert "ERP 주문 수량은 20 EA입니다(요청 2박스, 1박스 = 10 EA)." in result.answer
+    assert backend.conversions == [("line-1", {"itemCode": "MAT-2"})]
+    # 미리 보여 주기만 한다. 저장은 요청자가 품목을 고를 때 백엔드가 한다.
+    assert backend.saves == [] and backend.version == 3
+    assert choice["items"] == [{k: v for k, v in GASKET.items() if k != "packageRule"}]
+    assert ("T-27", "OK") in [(call.name, call.status) for call in result.calls]
+
+
+def test_the_new_quantity_is_converted_after_it_is_saved(run):
+    backend = draft(gasket(erpItemCode="MAT-2", missingFields=[]), erp=[GASKET])
+    said = [change([1], "가스켓 3박스로", **qty("3", "박스"))]
+    result, _ = run(backend, said, text="가스켓 3박스로")
+    assert "ERP 주문 수량은 30 EA입니다(요청 3박스, 1박스 = 10 EA)." in result.answer
+
+
+def test_nothing_is_added_when_the_unit_is_already_the_order_unit(run):
+    result, _ = run(draft(gasket("20", "EA"), erp=[GASKET]), **AGAIN)
+    assert result.answer.endswith("맞는 품목을 골라 주세요.")
+
+
+@pytest.mark.parametrize(("number", "unit"), [("2", "통"), ("1.5", "EA")])
+def test_an_unknown_conversion_asks_for_the_order_unit(run, number, unit):
+    row = gasket(unit=unit) | {"requestedQty": number}
+    result, [choice] = run(draft(row, erp=[GASKET]), **AGAIN)
+    assert f"요청하신 수량({number}{unit})을 ERP 주문 단위(EA)로 정확히 바꾸지" in result.answer
+    assert "EA 단위까지 붙여" in result.answer and choice["result"] == "SINGLE"
+
+
+@pytest.mark.parametrize(
+    "erp_items,row",
+    [
+        ([GASKET, GASKET | {"itemCode": "MAT-3"}], gasket()),
+        ([], gasket()),
+        ([GASKET], gasket() | {"requestedQty": None}),
+        ([GASKET], gasket(unit=None)),
+    ],
+)
+def test_conversion_waits_for_one_item_and_an_amount(run, erp_items, row):
+    backend = draft(row, erp=erp_items)
+    result, _ = run(backend, **AGAIN)
+    assert backend.conversions == [] and NOT_CONVERTED not in result.answer
+
+
+@pytest.mark.parametrize("reply", [refuse(503, "ERP_UNAVAILABLE"), drop, answer("SINGLE")])
+def test_a_failed_conversion_does_not_hide_the_item(run, reply):
+    backend = draft(gasket(), erp=[GASKET])
+    backend.convert = reply
+    result, [choice] = run(backend, **AGAIN)
+    assert codes(choice) == ["MAT-2"] and result.status == "DONE"
+    assert result.answer.endswith(NOT_CONVERTED) and "EA 단위까지" not in result.answer
+
+
+@pytest.mark.parametrize("text", ["박스당 10개예요", "한 박스에 10개예요", "1박스 당 10개"])
+def test_the_quantity_in_a_pack_is_not_saved_as_the_total(run, text):
+    backend = draft(gasket(), erp=[GASKET])
+    result, _ = run(backend, [change([1], text, **qty("10"))], text=text)
+    assert backend.saves == [] and MORE in result.answer
+
+
+@pytest.mark.parametrize(
+    ("text", "unit"), [("가스켓은 2공장에 10개로", "개"), ("가스켓 2박스에서 10박스로", "박스")]
+)
+def test_a_total_after_a_similar_word_is_still_saved(run, text, unit):
+    backend = draft(gasket(), erp=[GASKET])
+    run(backend, [change([1], text, **qty("10", unit))], text=text)
+    assert backend.saves[0]["lines"][0]["requestedQty"] == "10"
 
 
 def test_a_failed_second_search_is_not_reported_as_no_item(run):

@@ -1,4 +1,4 @@
-"""요청 접수. 모델은 말에서 품목을 뽑기만 하고, 원문 대조와 초안 저장(T-03), ERP 품목 조회(T-02)는 코드가 한다."""
+"""요청 접수. 모델은 말에서 품목을 뽑기만 하고, 원문 대조와 초안 저장(T-03), ERP 품목 조회(T-02)와 환산(T-27)은 코드가 한다."""
 
 import asyncio
 import json
@@ -236,6 +236,16 @@ class _ErpItems(BaseModel):
         return self
 
 
+class _Evidence(BaseModel):
+    conversionFactor: Decimal
+
+
+class _Conversion(BaseModel):
+    erpQty: Decimal
+    erpUom: str
+    conversionEvidence: _Evidence
+
+
 @dataclass(frozen=True)
 class Intake:
     harness: ExecutionHarness
@@ -431,11 +441,14 @@ class Intake:
         async def find(line: _DraftLine) -> tuple[str, ToolArtifact]:
             async with limit:
                 items = await self._search_line(state, line, line.lineNo in again)
-            if isinstance(items, str):
-                result, items, told = items, [], NOT_FOUND[items]
-            else:
-                items, told = _narrow(line, items, line.lineNo in again)
-                result = _result(len(items))
+                if isinstance(items, str):
+                    result, items, told = items, [], NOT_FOUND[items]
+                else:
+                    items, told = _narrow(line, items, line.lineNo in again)
+                    result = _result(len(items))
+                # 후보가 여럿이면 포장 단위가 서로 달라 고르기 전에는 알려 줄 수량이 없다.
+                if len(items) == 1 and line.requestedQty and line.requestedUom:
+                    told += await self._preview(state, line, items[0])
             data = {"purchaseRequestLineId": line.purchaseRequestLineId, "result": result}
             return f"{line.lineNo}번 품목: {told}", ToolArtifact(
                 ITEM_EVENT, data | {"items": items}
@@ -473,6 +486,35 @@ class Intake:
             return "FORBIDDEN" if denied else "LOOKUP_FAILED"
         record("OK", output=found)
         return found["items"]
+
+    async def _preview(self, state: RunState, line: _DraftLine, item: dict) -> str:
+        """이 품목을 고르면 ERP에 얼마로 주문되는지. 계산은 백엔드가 하고, 저장은 품목을 고를 때 다시 계산해서 한다."""
+        scope = state.scope.model_copy(
+            update={"purchase_request_line_id": line.purchaseRequestLineId}
+        )
+        path = f"/purchase-request-lines/{line.purchaseRequestLineId}/uom-conversion"
+        payload = {"itemCode": item["itemCode"]}
+        asked, unit = f"{_number(line.requestedQty)}{line.requestedUom}", item["orderUnit"]
+        record = start_call(state, "T-27", content=payload)
+        try:
+            response = await self.client.request(scope, "POST", path, payload=payload)
+            found = _Conversion.model_validate(response["data"])
+        except Exception as exc:
+            _warn(state, "unit conversion", exc, record)
+            if isinstance(exc, ToolError) and exc.code == "CONVERSION_UNKNOWN":
+                return (
+                    f" 요청하신 수량({asked})을 ERP 주문 단위({unit})로 정확히 바꾸지 못했습니다. "
+                    f"전체 수량을 {unit} 단위까지 붙여 다시 말씀해 주세요."
+                )
+            return f" {NOT_CONVERTED}"
+        record("OK", output=response["data"])
+        if found.erpUom == line.requestedUom:
+            return ""
+        factor = _number(found.conversionEvidence.conversionFactor)
+        return (
+            f" 이 품목을 고르면 ERP 주문 수량은 {_number(found.erpQty)} {found.erpUom}입니다"
+            f"(요청 {asked}, 1{line.requestedUom} = {factor} {found.erpUom})."
+        )
 
 
 def _state(scope: RunContext) -> RunState:
@@ -599,6 +641,7 @@ NOT_FOUND = {
     "FORBIDDEN": "ERP 품목을 조회할 권한이 없습니다. ERP 담당자에게 확인해 주세요.",
 }
 BUTTON = "품목 삭제와 초안 취소·등록은 채팅으로 처리하지 않습니다. 초안에 있는 버튼을 눌러 주세요."
+NOT_CONVERTED = "ERP 주문 단위로 바꾼 수량은 확인하지 못했습니다. 품목을 고르면 다시 계산합니다."
 NOT_SAVED_REASONS = {
     "VERSION_MISMATCH": "그사이 초안이 바뀌어 저장하지 않았습니다. 초안을 확인하고 다시 말씀해 주세요.",
     "DRAFT_NOT_EDITABLE": "지금은 고칠 수 없는 구매요청이라 저장하지 않았습니다.",
@@ -764,7 +807,7 @@ def _edit(
     raw, kept = _raw(change), []
     said = _Said(text, [_plain(quote) for quote in change.quotes])
     replaced = _is_replaced(row["itemName"], line.itemName or "", text)
-    more = change.isRelative or row["requestedQty"] and _is_relative(row, said)
+    more = change.isRelative or row["requestedQty"] and _is_relative(row, said, line)
     if line.requestedQty and more:
         # "볼트 500개도 15일까지"의 날짜는 더 살 500개의 것이라 초안의 1000개에 적으면 안 된다.
         told = ["품목명"] if replaced is not False else []
@@ -822,8 +865,9 @@ def _bare_amount(qty: str, raw: str) -> str | None:
     return qty if re.search(rf"수량[은을이도]?\s?{re.escape(qty)}{end}", raw) else None
 
 
-def _is_relative(row: dict, said: _Said) -> bool:
+def _is_relative(row: dict, said: _Said, line: _DraftLine) -> bool:
     """ "10개 더", "추가로 볼트 10개"처럼 지금 수량에서 늘리거나 줄이는 말인지. 계산하지 않고 다시 묻는다.
+    초안이 2박스일 때 "박스당 10개", "한 박스에 10개"도 전체 수량이 아니므로 다시 묻는다.
 
     shortcut: "10개 모자라"처럼 여기 없는 말은 모델의 isRelative를 따른다. 실제 모델 평가에서 자주 틀리면 늘린다.
     """
@@ -834,6 +878,9 @@ def _is_relative(row: dict, said: _Said) -> bool:
     if qty.isdigit() and int(qty) <= len(NUMERALS):
         number = rf"(?:{number}|{NUMERALS[int(qty) - 1]})"
     found = said.find(rf"{number}\s?{re.escape(row['requestedUom'])}")
+    pack = rf"{re.escape(line.requestedUom or '')}\s?(?:당|에)\s?$"
+    if line.requestedUom and any(re.search(pack, before) for before, _ in found):
+        return True
     return any(
         # "10개로 줄여 줘"는 바꿀 수량을 그대로 말한 것이다.
         not re.match(r"\s?(?:으?로|까지)(?![가-힣])", after)
@@ -916,7 +963,7 @@ def _specs(specs: dict | None) -> list[dict]:
     return (specs or {}).get("specList") or []
 
 
-def _number(value: str) -> str:
+def _number(value: str | Decimal) -> str:
     """DB의 "20.000"을 "20"으로 적는다."""
     return f"{Decimal(value).normalize():f}"
 

@@ -4,6 +4,7 @@ import asyncio
 import json
 import time
 from datetime import datetime, timedelta
+from decimal import Decimal
 
 import httpx
 import pytest
@@ -68,7 +69,7 @@ class Backend:
         self.saves, self.lines, self.deleted = [], [dict(line) for line in lines], deleted
         self.unconfirmed = {}
         # ERP 품목 목록, 또는 조회 조건을 받아 응답을 정하는 함수
-        self.erp, self.searches = erp, []
+        self.erp, self.searches, self.conversions = erp, [], []
 
     def search(self, request):
         """품목명은 띄어쓰기와 대소문자를 빼고 일부만 맞아도, 품목코드는 똑같을 때만 찾는다."""
@@ -87,9 +88,33 @@ class Backend:
         result = ("NONE", "SINGLE", "MULTIPLE")[min(len(items), 2)]
         return httpx.Response(200, json={"data": {"result": result, "items": items}})
 
+    def convert(self, request):
+        """단위의 글자가 ERP와 똑같을 때만 바꾸고, 주문 단위의 소수는 거절한다. 초안은 바꾸지 않는다."""
+        line_id, sent = request.url.path.split("/")[-2], request.headers
+        assert sent["X-Pr-Line-Id"] == line_id
+        assert (sent["X-Agent-Id"], sent["X-Pr-Id"]) == ("intake", "draft-1")
+        body = json.loads(request.content)
+        self.conversions.append((line_id, body))
+        line = next(row for row in self.lines if row["purchaseRequestLineId"] == line_id)
+        item = next(row for row in self.erp if row["itemCode"] == body["itemCode"])
+        asked, unit, pack = line["requestedUom"], item["orderUnit"], item.get("packageRule") or {}
+        factor = (
+            "1.000" if asked == unit else pack.get("qty") if asked == pack.get("unit") else None
+        )
+        total = factor and Decimal(line["requestedQty"]) * Decimal(factor)
+        if not factor or total % 1:
+            return httpx.Response(422, json={"error": {"code": "CONVERSION_UNKNOWN"}})
+        evidence = {"kind": "ERP_PACK", "fromUnit": asked, "toUnit": unit}
+        evidence |= {"itemCode": item["itemCode"], "conversionFactor": factor}
+        data = {"erpQty": f"{total:.3f}", "erpUom": unit, "conversionEvidence": evidence}
+        return httpx.Response(200, json={"data": data})
+
     def __call__(self, request):
         if request.url.path == "/tools/v1/erp/items":
             return self.search(request)
+        if request.url.path.endswith("/uom-conversion"):
+            assert request.method == "POST"
+            return self.convert(request)
         assert request.url.path == "/tools/v1/purchase-requests/draft-1/draft"
         sent = request.headers
         assert (sent["X-Agent-Id"], sent["X-Pr-Id"], sent["X-Stage"]) == (
@@ -317,7 +342,9 @@ def test_new_request_is_saved_and_only_missing_values_are_asked(ask):
         "2. 장갑\n"
         "   확인 필요: 규격(크기), 수량, 단위, 희망 입고일\n"
         "확인이 필요한 내용은 이어서 말씀해 주세요.\n"
-        "1번 품목: ERP에서 1건을 찾았습니다. 아래에서 맞는 품목을 골라 주세요."
+        "1번 품목: ERP에서 1건을 찾았습니다. 아래에서 맞는 품목을 골라 주세요. "
+        "요청하신 수량(1000개)을 ERP 주문 단위(EA)로 정확히 바꾸지 못했습니다. "
+        "전체 수량을 EA 단위까지 붙여 다시 말씀해 주세요."
     )
     assert events[3][1] == {"purchaseRequestId": "draft-1", "versionNo": 2}
     assert events[4][1] == {
