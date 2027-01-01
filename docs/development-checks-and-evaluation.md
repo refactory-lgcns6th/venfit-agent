@@ -37,6 +37,7 @@
 | `python -m pytest -q tests/test_requester_chat.py` | 요청자 채팅의 분류 전 권한 확인, 의도별 `intent` 이벤트와 답변 순서, 한 경로의 실패 격리, 빈 초안 판단, 되묻는 후보와 용역 제외 동의 이벤트. 고정 모델을 쓰며 실제 분류 정확도는 확인하지 않는다. |
 | `python -m pytest -q tests/test_draft_changes.py` | 이어서 말한 내용으로 초안을 고치고 품목을 더하는 T-03 본문·헤더, 말하지 않은 값 유지, 대상이나 값이 불분명할 때 저장 0회, 삭제한 번호 건너뛰기, 그사이 바뀐 초안과 저장 실패 안내. 고정 모델과 모의 백엔드를 쓰며 실제 추출 정확도는 확인하지 않는다. |
 | `python -m pytest -q tests/test_intake.py` | 채팅으로 말한 새 요청을 초안에 저장(T-03)하는 본문·헤더, 원문에 없거나 어림잡은 값의 되묻기, 저장 실패·응답 유실 안내, 용역 제외 동의 전 저장 0회. 고정 모델과 모의 백엔드를 쓰며 실제 추출 정확도는 확인하지 않는다. |
+| `python -m pytest -q tests/test_item_choice.py` | 초안 품목을 ERP에서 찾아(T-02) 후보를 보내는 `item.choice`, 말한 규격과 ERP 규격의 비교, 조회 실패와 후보 없음의 구분, 다시 찾기, 동시 조회 수. 고정 모델과 모의 백엔드를 쓰며 실제 ERP 조회는 확인하지 않는다. |
 | `python -m pytest -q tests/test_lookup.py` | 요청자의 실제 조회 도구(T-05, T-23)가 보내는 경로·헤더·검색 조건과 거절·실패 시 답변 차단, 지난 대화 목록과 모델이 고른 건의 되묻기. 백엔드 응답은 대역이다. |
 | `python -m pytest -q tests/test_converter.py` | R-05의 인증, 읽을 수 없는 PDF 422, 변환 중 겹친 요청의 즉시 503과 상태 확인 응답. PDF 변환 의존성 없이 실행 |
 | `python -m pytest -q` | 저장소의 전체 기본 테스트 |

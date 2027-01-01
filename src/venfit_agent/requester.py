@@ -37,7 +37,7 @@ SHARES: dict[Intent, str] = {
     "OUT_OF_SCOPE": "접수하지 않는 일을 해 달라는 말",
     "STATUS": "이미 낸 요청의 상태를 묻거나 지난 요청과 대화를 찾는 말",
     "NEW_REQUEST": "부품이나 소모품을 새로 사 달라는 말",
-    "DRAFT_UPDATE": "초안을 고치거나 채우거나 취소하거나 등록하려는 말",
+    "DRAFT_UPDATE": "초안을 고치거나 채우거나 취소하거나 등록하거나 초안 품목을 ERP에서 찾으려는 말",
 }
 
 TARGET_FOCUS = (
