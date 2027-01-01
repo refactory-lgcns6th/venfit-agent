@@ -66,6 +66,7 @@ class Backend:
     def __init__(self, version=1, save_error=None, read_status=200, lines=(), deleted=()):
         self.version, self.save_error, self.read_status = version, save_error, read_status
         self.saves, self.lines, self.deleted = [], [dict(line) for line in lines], deleted
+        self.unconfirmed = {}
 
     def __call__(self, request):
         assert request.url.path == "/tools/v1/purchase-requests/draft-1/draft"
@@ -127,28 +128,53 @@ class Backend:
         data = {"purchaseRequestId": "draft-1", "versionNo": self.version}
         return httpx.Response(200, json={"data": data})
 
-    @staticmethod
-    def edit(line, sent):
+    def edit(self, line, sent):
         """null은 저장된 값을 지키고, 규격은 이름별로 합치고, 품목이 바뀌면 이전 값을 재확인한다."""
         fields = ("itemName", "requestedQty", "requestedUom", "requestedDeliveryDate")
         new = {name: sent[name] for name in fields if sent[name] is not None}
-        if "itemName" in new:
-            # 같은 값을 다시 보내도 요청자가 확인한 것으로 보지 않는다.
-            amount = [name for name in ("requestedQty", "requestedUom") if line[name]]
-            left = [name for name in amount if new.get(name, line[name]) == line[name]]
-            line["needsReconfirm"] = (["specs"] if line["specs"] else []) + left
-        specs = {s["specName"]: s for s in (line["specs"] or {}).get("specList", [])}
-        known = set(specs)
-        specs |= {s["specName"]: s for s in (sent["specs"] or {}).get("specList", [])}
+        renamed = line["itemName"] and new.get("itemName", line["itemName"]) != line["itemName"]
+        old = {s["specName"]: s for s in (line["specs"] or {}).get("specList", [])}
+        told = {s["specName"]: s for s in (sent["specs"] or {}).get("specList", [])}
+        specs = old | {name: self.merge(old.get(name, {}), s) for name, s in told.items()}
+        again = {*line["needsReconfirm"]}
+        if renamed:
+            again |= {"specs", "requestedQty", "requestedUom"}
+            self.unconfirmed.pop(line["lineNo"], None)
+        if "specs" in again:
+            # 이전 규격은 이름마다 다른 값을 받아야 풀린다. 새 이름의 규격을 더해도 풀리지 않는다.
+            left = self.unconfirmed.get(line["lineNo"]) or {
+                name: set(s) - {"specName"} for name, s in old.items()
+            }
+            for name in left.keys() & told.keys():
+                if specs[name] != old[name]:
+                    left[name] -= set(told[name])
+            left = {name: parts & set(specs[name]) for name, parts in left.items()}
+            left = {name: parts for name, parts in left.items() if parts}
+            self.unconfirmed[line["lineNo"]] = left
+            again -= set() if left else {"specs"}
+        # 같은 값을 다시 보내도 요청자가 확인한 것으로 보지 않는다.
+        again -= {f for f in fields if not line[f] or new.get(f, line[f]) != line[f]}
+        line["needsReconfirm"] = [
+            name for name in ("specs", *fields, "erpItemCode") if name in again
+        ]
         missing = [name for name in line["missingFields"] if name not in new and name != "specs"]
         if "specs" in sent["missingFields"] or (
-            "specs" in line["missingFields"] and set(specs) == known
+            "specs" in line["missingFields"]
+            and (not renamed or not specs)
+            and old.keys() >= specs.keys()
         ):
             missing.insert(0, "specs")
         # 두 목록은 겹치지 않고, 재확인 중인 항목은 누락에서 빠진다.
         missing = [name for name in missing if name not in line["needsReconfirm"]]
         line |= new | {"missingFields": missing}
         line["specs"] = {"category": [], "specList": list(specs.values())} if specs else None
+
+    @staticmethod
+    def merge(old, sent):
+        """말하지 않은 단위와, 범위끼리 합칠 때의 반대쪽 경계는 저장된 값을 지킨다."""
+        bounds = {"minValue", "maxValue"}
+        both = bounds & old.keys() and bounds & sent.keys()
+        return {k: v for k, v in old.items() if k == "unit" or both and k in bounds} | sent
 
 
 @pytest.fixture

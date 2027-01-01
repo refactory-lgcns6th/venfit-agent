@@ -324,7 +324,10 @@ def test_replacing_the_item_asks_to_check_the_old_values(update):
     assert (row["itemName"], row["missingFields"]) == ("너트", ["specs"])
     assert "확인 필요: 규격(재질)" in result.answer and "바꾸지 않은" not in result.answer
     assert "바뀐 품목에 맞는지 확인 필요: 규격, 수량, 단위" in result.answer
-    assert "이전 규격을 그대로" in result.answer and "값(수량, 단위)은" in result.answer
+    assert (
+        "이전 규격이 필요 없거나 그대로 쓰려면" in result.answer
+        and "값(수량, 단위)은" in result.answer
+    )
     # 누락과 재확인을 모두 화면에 되묻고, 같은 항목은 한 번만 적는다.
     fields = ["specs", "requestedQty", "requestedUom"]
     assert result.artifacts[1].data["fields"] == fields
@@ -333,7 +336,39 @@ def test_replacing_the_item_asks_to_check_the_old_values(update):
 def test_only_the_values_left_to_check_are_guided(update):
     said = change([1], "볼트 말고 면장갑 20켤레로", name="면장갑", **qty("20", "켤레"))
     result, _ = update("볼트 말고 면장갑 20켤레로 바꿔 줘", [said])
-    assert "이전 규격을 그대로" in result.answer and "고치기" not in result.answer
+    assert (
+        "이전 규격이 필요 없거나 그대로 쓰려면" in result.answer and "고치기" not in result.answer
+    )
+
+
+SWAP = "볼트 말고 면장갑 20켤레로 바꿔 줘"
+GUIDE = "먼저 새 품목으로 추가해 달라고 말씀하신 뒤 기존 품목을 초안에서 삭제"
+
+
+def test_an_old_spec_the_new_item_does_not_need_can_be_left_behind(update):
+    """면장갑에는 볼트의 길이가 필요 없다. 안내대로 새 품목으로 추가하면 재확인이 남지 않는다."""
+    said = change([1], "볼트 말고 면장갑 20켤레로", name="면장갑", **qty("20", "켤레"))
+    result, backend = update(SWAP, [said], draft(BOLT))
+    assert GUIDE in result.answer
+
+    size = change([1], "크기는 L이요", specs=[spec("크기", "L")])
+    result, _ = update("크기는 L이요", [size], backend, version=4)
+    assert backend.lines[0]["needsReconfirm"] == ["specs"] and GUIDE in result.answer
+
+    text = "면장갑 20켤레, 크기 L을 새 품목으로 추가해 줘"
+    new = change([], text, name="면장갑", specs=[spec("크기", "L")], **qty("20", "켤레"))
+    result, _ = update(text, [new], backend, version=5)
+    added = backend.lines[1]
+    assert [one["specName"] for one in added["specs"]["specList"]] == ["크기"]
+    assert (added["lineNo"], added["needsReconfirm"]) == (2, []) and GUIDE not in result.answer
+
+
+def test_a_new_value_for_the_old_spec_needs_no_more_checking(update):
+    nut = change([1], "볼트 말고 너트 20봉으로", name="너트", **qty("20", "봉"))
+    _, backend = update("볼트 말고 너트 20봉으로 바꿔 줘", [nut], draft(BOLT))
+    length = change([1], "길이 5mm로", specs=[spec("길이", "5", "mm")])
+    result, _ = update("길이 5mm로", [length], backend, version=4)
+    assert backend.lines[0]["needsReconfirm"] == [] and GUIDE not in result.answer
 
 
 def test_item_code_to_choose_again_is_not_guided_as_an_old_value(update):
