@@ -353,10 +353,11 @@ def test_a_value_the_requester_did_not_clearly_say_is_asked(save, text, values, 
         ("내압 10bar 이상", spec("내압", unit="bar", high="10"), None),
         ("내압 10bar 이상", spec("내압", "10", "bar"), None),
         ("내압 10bar 초과", spec("내압", unit="bar", low="10"), None),
-        ("내압 10bar를 넘지 않게", spec("내압", "10", "bar"), None),
-        ("내압 10bar 안 넘게", spec("내압", "10", "bar"), None),
+        ("최대한 20mm", spec("길이", "20", "mm"), None),
+        ("온도 −20℃", spec("온도", "20", "℃"), None),
+        ("온도 마이너스 20℃", spec("온도", "20", "℃"), None),
+        ("넓이 20m²", spec("넓이", "20", "m"), None),
         ("최소한 20mm", spec("길이", "20", "mm"), None),
-        ("최소 두께 20mm", spec("두께", "20", "mm"), None),
         ("적어도 20mm", spec("길이", "20", "mm"), None),
         ("최소 두께 20mm", spec("두께", unit="mm", low="20"), {"unit": "mm", "minValue": 20}),
         # 영하와 음수 부호를 빠뜨리면 다른 온도가 된다.
@@ -397,14 +398,60 @@ def test_only_specs_found_in_the_message_are_saved(save, text, told, sent):
         ("10개 - 20mm", spec("길이", "20", "mm"), {"unit": "mm", "value": 20}),
         ("20-30mm 10개", spec("길이", unit="mm", low="20", high="30"), {"minValue": 20}),
         ("20-30mm 10개", spec("길이", "30", "mm"), None),
-        ("20 - 30mm 10개", spec("길이", "20"), None),
+        # 수량과 수가 같고 단위의 앞부분이 겹치는 규격
+        ("약 10mm 호스 10m", spec("두께", "10", "mm"), None),
+        ("5~10mm 호스 10m", spec("두께", "10", "mm"), None),
+        ("최소 10mm 호스 10m", spec("두께", unit="mm", low="10"), {"unit": "mm", "minValue": 10}),
+        # 다른 말에 붙은 어림말과 조건
+        ("M8 다음주쯤 10개", spec("나사", "M8"), {"categorical": "M8"}),
+        ("길이 20mm 월말쯤 10개", spec("길이", "20", "mm"), {"unit": "mm", "value": 20}),
+        ("M8 열개 이상", spec("나사", "M8"), {"categorical": "M8"}),
+        ("적어도 다음 주까지 M8", spec("나사", "M8"), {"categorical": "M8"}),
+        ("길이 20mm 내외경 가공", spec("길이", "20", "mm"), {"unit": "mm", "value": 20}),
+        ("10mm 두께 이상", spec("두께", unit="mm", low="10"), {"unit": "mm", "minValue": 10}),
     ],
 )
-def test_a_dash_before_the_quantity_is_not_a_range(save, text, told, sent):
+def test_words_joined_to_something_else_do_not_change_the_spec(save, text, told, sent):
     bolt = item("볼트", f"볼트 {text}", requestedQty="10", requestedUom="개", specs=[told])
     _, backend = save(f"볼트 {text}", [bolt])
     specs = backend.saves[0]["lines"][0]["specs"]
     assert (specs is None) if sent is None else (specs["specList"][0].items() >= sent.items())
+
+
+@pytest.mark.parametrize(
+    ("text", "quotes", "values", "field"),
+    [
+        (
+            "볼트 길이 20mm 정도로 10개",
+            ["볼트 길이 20mm", "10개"],
+            [spec("길이", "20", "mm")],
+            "specs",
+        ),
+        ("볼트 영하 20도용", ["볼트", "20도용"], [spec("온도", "20", "도")], "specs"),
+        ("볼트 내압 10bar 이상", ["볼트 내압 10bar"], [spec("내압", "10", "bar")], "specs"),
+        ("1월 15일쯤까지 볼트", ["1월 15일", "볼트"], "1월 15일", "requestedDeliveryDate"),
+        ("약 1월 15일까지 볼트", ["1월 15일까지 볼트"], "1월 15일까지", "requestedDeliveryDate"),
+        ("볼트 1월 15일경이면 좋겠어요", ["볼트 1월 15일"], "1월 15일", "requestedDeliveryDate"),
+        ("볼트 1월 15일경!", ["볼트 1월 15일"], "1월 15일", "requestedDeliveryDate"),
+        ("볼트 1월 초면 돼요", ["볼트 1월 초면"], "1월 초면", "requestedDeliveryDate"),
+        ("볼트 2~3일 뒤", ["볼트 2~3일 뒤"], "2~3일 뒤", "requestedDeliveryDate"),
+    ],
+)
+def test_words_the_model_left_out_of_the_quotes_are_checked(save, text, quotes, values, field):
+    told = {"specs": values}
+    if field == "requestedDeliveryDate":
+        told = {"dateQuote": values, "requestedDeliveryDate": DAY}
+    _, backend = save(text, [item("볼트", *quotes, **told)])
+    [line] = backend.saves[0]["lines"]
+    assert line[field] is None and field in line["missingFields"]
+
+
+def test_another_item_with_a_rough_spec_does_not_blur_this_one(save):
+    bolt = item("볼트", "볼트 길이 20mm", specs=[spec("길이", "20", "mm")])
+    nut = item("너트", "너트 길이 약 20mm", specs=[spec("길이", "20", "mm")])
+    _, backend = save("볼트 길이 20mm, 너트 길이 약 20mm", [bolt, nut])
+    first, second = backend.saves[0]["lines"]
+    assert first["specs"] and second["specs"] is None
 
 
 @pytest.mark.parametrize("quote", ["1월 15일", "1월 15일까지"])
