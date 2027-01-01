@@ -621,7 +621,7 @@ def configured(tools, recommend, monkeypatch):
     build.cache_clear()
     monkeypatch.setattr(runs, "recommendation_steps", build)
     fixed = FixedChatModel(reply=recommend_reply)
-    monkeypatch.setattr(runs, "local_anthropic_model", lambda **_: fixed)
+    monkeypatch.setattr(runs, "chat_model", lambda **_: fixed)
     monkeypatch.setenv("TERM_EMBEDDING_MODEL_ID", "amazon.titan-embed-text-v2:0")
     tools.compare = 200, {"data": {"candidates": [LISTED]}}
 

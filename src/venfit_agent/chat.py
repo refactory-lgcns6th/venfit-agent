@@ -15,7 +15,7 @@ from .clients.backend import ToolClient
 from .consent import EVENT as CONSENT_EVENT
 from .consent import splitter
 from .harness import ExecutionHarness, RunContext, RunResult
-from .harness.model import local_anthropic_model
+from .harness.model import chat_model
 from .harness.permissions import PermissionDeniedError, role_permissions
 from .intake import ASK_EVENT, DRAFT_EVENT, Intake, change_extractor, extractor
 from .intent import classifier, classify
@@ -86,7 +86,7 @@ class RequesterExecution:
 def _requester(
     client: ToolClient,
 ) -> tuple[AgentGraph, ExecutionHarness, ExecutionHarness, Intake]:
-    model = local_anthropic_model()
+    model = chat_model()
     harness = ExecutionHarness(model, requester_tools(client), lookup_permissions=role_permissions)
     intake = Intake(
         extractor(model, role_permissions), change_extractor(model, role_permissions), client

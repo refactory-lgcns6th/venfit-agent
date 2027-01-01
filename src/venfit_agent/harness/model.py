@@ -1,9 +1,15 @@
-"""Explicit local model setup. The server and offline tests never load a developer's .env."""
+"""Which model each environment calls. The server and offline tests never load a .env."""
 
 import os
 
 from langchain.chat_models import init_chat_model
 from langchain_core.language_models import BaseChatModel
+
+# The model behind the inference profile. Its ARN does not say, and the pod may not look it up.
+BEDROCK_MODEL = "anthropic.claude-haiku-5-5"
+# Left out, Bedrock takes the model's 128K and holds that much of the quota for every request.
+# Includes thinking. An answer that is cut off fails, so keep it well above the longest one.
+BEDROCK_MAX_TOKENS = 16_000
 
 
 class LocalModelConfigError(ValueError):
@@ -11,6 +17,30 @@ class LocalModelConfigError(ValueError):
 
     def __init__(self, *names: str):
         super().__init__(f".env에서 다음 설정을 확인해 주세요. {', '.join(names)}")
+
+
+def chat_model(*, timeout: float = 60) -> BaseChatModel:
+    """Anthropic on a laptop, Bedrock on AWS. A missing or unknown provider is an error."""
+    if os.getenv("LLM_PROVIDER") == "bedrock":
+        return _bedrock_model(timeout)
+    return local_anthropic_model(timeout=timeout)
+
+
+def _bedrock_model(timeout: float) -> BaseChatModel:
+    """LLM_MODEL_DEFAULT is the ARN of the inference profile, which also splits the bill."""
+    model_id = os.getenv("LLM_MODEL_DEFAULT", "").strip()
+    if not model_id:
+        raise LocalModelConfigError("LLM_MODEL_DEFAULT")
+    from langchain_aws import ChatBedrockConverse  # Here, so that a laptop runs without it.
+
+    return ChatBedrockConverse(
+        model_id=model_id,
+        provider="anthropic",
+        base_model_id=BEDROCK_MODEL,
+        max_tokens=BEDROCK_MAX_TOKENS,
+        # As with Anthropic, each attempt must pass through the harness.
+        client=bedrock_client(read_timeout=timeout, attempts=1),
+    )
 
 
 def local_anthropic_model(*, upper: bool = False, timeout: float = 60) -> BaseChatModel:
@@ -30,11 +60,11 @@ def local_anthropic_model(*, upper: bool = False, timeout: float = 60) -> BaseCh
     return init_chat_model(model_id, model_provider="anthropic", max_retries=0, timeout=timeout)
 
 
-def bedrock_client():
-    """The pod's role signs the calls. Titan embeddings are only allowed in the Seoul region."""
+def bedrock_client(*, read_timeout: float = 5, attempts: int = 3):
+    """The pod's role signs the calls. It may only call Bedrock through the Seoul region."""
     import boto3  # Here, so that a laptop runs without it.
     from botocore.config import Config
 
-    retries = {"mode": "standard", "total_max_attempts": 3}
-    config = Config(connect_timeout=3, read_timeout=5, retries=retries)
+    retries = {"mode": "standard", "total_max_attempts": attempts}
+    config = Config(connect_timeout=3, read_timeout=read_timeout, retries=retries)
     return boto3.client("bedrock-runtime", region_name="ap-northeast-2", config=config)
