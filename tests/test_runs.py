@@ -551,7 +551,8 @@ class SilentModel(FixedChatModel):
 def test_legal_review_reports_why_there_is_no_review(
     tools, legal_run, monkeypatch, setup, status, reason
 ):
-    monkeypatch.setattr(legal_review, "TIMEOUT", 1)
+    if reason == "TIME_LIMIT":  # The others must not depend on how fast this computer is.
+        monkeypatch.setattr(legal_review, "TIMEOUT", 1)
     run = legal_run(**setup)
     with TestClient(app) as client:
         assert post(client, run).status_code == 202

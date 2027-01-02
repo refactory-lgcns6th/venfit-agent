@@ -505,9 +505,14 @@ def test_one_model_call_that_takes_too_long_is_stopped_too(run, monkeypatch, sil
 
 
 def test_time_limit_does_not_cut_a_save(run, monkeypatch):
-    monkeypatch.setattr(legal_review, "TIMEOUT", 1)
-    monkeypatch.setattr("venfit_agent.clients.backend.FINISH_RETRY_DELAYS", (1.2,))
-    outcome, seen = run(save=lambda n: error(503) if n == 1 else None)
+    def save(n):
+        if n == 1:  # Move the clock past the limit, so the speed of this computer does not matter.
+            loop, limit = asyncio.get_running_loop(), legal_review.TIMEOUT
+            monkeypatch.setattr(loop, "time", lambda: time.monotonic() + limit)
+            return error(503)
+
+    monkeypatch.setattr("venfit_agent.clients.backend.FINISH_RETRY_DELAYS", (0.01,))
+    outcome, seen = run(save=save)
     assert outcome == Outcome("CAUTION", requires_risk_ack=False)
     assert len(seen.saves) == 2
 
