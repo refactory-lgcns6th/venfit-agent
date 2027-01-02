@@ -9,6 +9,7 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Literal
+from uuid import uuid4
 
 from langchain_core.language_models import BaseChatModel
 from pydantic import BaseModel, model_validator
@@ -16,6 +17,7 @@ from pydantic import BaseModel, model_validator
 from .clients.backend import ToolClient
 from .consent import NUMERALS, Line, _amount, _is_said, _plain, _raw
 from .harness import ExecutionHarness, RunContext, RunResult
+from .harness.middleware import MAX_TOOL_CALLS
 from .harness.permissions import PermissionDeniedError, PermissionLookup
 from .harness.progress import start_call
 from .harness.state import RunState, ToolArtifact, ToolError
@@ -273,8 +275,12 @@ class Intake:
             return _not_saved(result, state, saved)
         artifacts, found = [ToolArtifact(DRAFT_EVENT, saved)], [NOT_SEARCHED]
         # T-03 응답에 품목행 ID가 없어 T-38로 읽는다. 읽지 못해도 저장 결과는 알린다.
-        if draft := await self._read(state):
-            found, choices = await self._find(state, filter(_is_ready, draft.lines))
+        draft = await self._read(state)
+        if isinstance(draft, _Draft):
+            searched = await self._find(state, draft, filter(_is_ready, draft.lines))
+            if isinstance(searched, str):
+                return _not_saved(result, state, searched)
+            found, choices = searched
             artifacts += _questions(draft.lines) + choices
         shown = [text for row, unclear in rows for text in _show(row, unclear)]
         answer = ["말씀하신 품목을 초안에 저장했습니다. 아직 등록되지 않았습니다.", *shown]
@@ -300,8 +306,10 @@ class Intake:
             return replace(await self.changes.failure_result(state, exc), scope=scope)
         draft = await self._read(state)
         result = RunResult(scope, "DONE", tuple(state.calls), (), path=state.path)
-        if draft is None or draft.versionNo != version:
-            return _not_saved(result, state, "VERSION_MISMATCH" if draft else "TOOL_ERROR")
+        if isinstance(draft, str):
+            return _not_saved(result, state, draft)
+        if draft.versionNo != version:
+            return _not_saved(result, state, "VERSION_MISMATCH")
         asked = _asked(now, text, 초안=[_brief(line) for line in draft.lines])
         result = replace(await self.changes.run_agent(state, asked), scope=scope)
         if result.status != "DONE":
@@ -312,7 +320,10 @@ class Intake:
             # 모델이 없는 번호를 적으면 무시한다. 품목명이 없으면 찾을 수 없다.
             asked = [x for x in draft.lines if x.lineNo in told.findItems and x.itemName]
             if asked:
-                found, choices = await self._find(state, asked, again=told.findItems)
+                searched = await self._find(state, draft, asked, again=told.findItems)
+                if isinstance(searched, str):
+                    return _not_saved(result, state, searched)
+                found, choices = searched
                 # item.choice에는 초안 ID가 없어 화면이 앞선 draft.updated로 초안을 안다.
                 shown = {"purchaseRequestId": scope.purchase_request_id, "versionNo": version}
                 return replace(
@@ -367,6 +378,7 @@ class Intake:
             return _not_saved(result, state, saved)
         unclear |= {row["lineNo"] + skip: names for row, names in added}
         after = await self._read(state)
+        after = after if isinstance(after, _Draft) else None
         numbers = {row["lineNo"] for row in rows}
         changed = [line for line in after.lines if line.lineNo in numbers] if after else []
         answer = ["말씀하신 내용을 초안에 반영했습니다. 아직 등록되지 않았습니다."]
@@ -376,7 +388,10 @@ class Intake:
         if after:
             wanted = [x for x in changed if _is_ready(x) and x.lineNo not in told.findItems]
             wanted += [x for x in after.lines if x.lineNo in told.findItems and x.itemName]
-            found, choices = await self._find(state, wanted, again=told.findItems)
+            searched = await self._find(state, after, wanted, again=told.findItems)
+            if isinstance(searched, str):
+                return _not_saved(result, state, searched)
+            found, choices = searched
         else:
             answer.append("바뀐 내용은 초안에서 확인해 주세요.")
         asks = _questions(changed)
@@ -397,7 +412,7 @@ class Intake:
         # 기존 품목행을 고치면 그중 하나를 헤더에도 적는다.
         target = next(filter(None, (line.get("purchaseRequestLineId") for line in lines)), None)
         scope = state.scope.model_copy(update={"purchase_request_line_id": target})
-        record = start_call(state, "T-03", content=payload)
+        record = _start(state, "T-03", payload)
         try:
             response = await self.client.request(
                 scope, "PUT", path, payload=payload, if_match=version
@@ -412,51 +427,89 @@ class Intake:
                     for name, reason in (("lineNo", "LINE_NO_USED"), ("specs", "SPEC_CONFLICT")):
                         if name in str(exc.details):
                             return reason
-                return "PERMISSION_DENIED" if exc.status in {403, 404} else "TOOL_ERROR"
+                return _reason(exc)
             # 답을 못 받았거나 읽지 못하면 백엔드가 저장을 마쳤을 수도 있다.
             return "SAVE_UNKNOWN"
         record("OK", output=saved)
         return saved
 
-    async def _read(self, state: RunState) -> _Draft | None:
+    async def _read(self, state: RunState) -> _Draft | str:
+        """초안, 또는 읽지 못한 이유."""
         path = f"/purchase-requests/{state.scope.purchase_request_id}/draft"
-        record = start_call(state, "T-38")
+        record = _start(state, "T-38")
         try:
             response = await self.client.request(state.scope, "GET", path)
             draft = _Draft.model_validate(response["data"])
         except Exception as exc:
             _warn(state, "draft read", exc, record)
-            return None
+            return _reason(exc)
         record("OK", output=response["data"])
         return draft
 
     async def _find(
-        self, state: RunState, lines: Iterable[_DraftLine], again: Collection[int] = ()
-    ) -> tuple[list[str], list[ToolArtifact]]:
+        self,
+        state: RunState,
+        draft: _Draft,
+        lines: Iterable[_DraftLine],
+        again: Collection[int] = (),
+    ) -> tuple[list[str], list[ToolArtifact]] | str:
         """품목마다 안내할 글과 화면에 보여 줄 ERP 후보. 후보가 하나여도 고르는 일은 요청자가 한다.
 
         again은 다시 찾아 달라고 한 품목의 번호다. 이때는 규격이 달라 보이는 후보도 빼지 않는다.
+        도중에 권한을 잃으면 앞서 찾은 것도 보여 주지 않도록 그 이유만 돌려준다.
         """
         limit, lines = asyncio.Semaphore(SEARCHES_AT_ONCE), list(lines)
 
-        async def find(line: _DraftLine) -> tuple[str, ToolArtifact]:
+        async def search(line: _DraftLine) -> list[dict] | str:
             async with limit:
-                items = await self._search_line(state, line, line.lineNo in again)
-                if isinstance(items, str):
-                    result, items, told = items, [], NOT_FOUND[items]
-                else:
-                    items, told = _narrow(line, items, line.lineNo in again)
-                    result = _result(len(items))
-                # 후보가 여럿이면 포장 단위가 서로 달라 고르기 전에는 알려 줄 수량이 없다.
-                if len(items) == 1 and line.requestedQty and line.requestedUom:
-                    told += await self._preview(state, line, items[0])
-            data = {"purchaseRequestLineId": line.purchaseRequestLineId, "result": result}
-            return f"{line.lineNo}번 품목: {told}", ToolArtifact(
-                ITEM_EVENT, data | {"items": items}
-            )
+                return await self._search_line(state, line, line.lineNo in again)
 
-        found = await asyncio.gather(*map(find, lines))
-        return [told for told, _ in found], [choice for _, choice in found]
+        searched = await asyncio.gather(*map(search, lines))
+        if "PERMISSION_DENIED" in searched:
+            return "PERMISSION_DENIED"
+        told, choices, single = {}, [], []
+        for line, items in zip(lines, searched, strict=True):
+            if isinstance(items, str):
+                result = "LOOKUP_FAILED" if items == "LIMIT" else items
+                items, told[line.lineNo] = [], NOT_FOUND[items]
+            else:
+                items, told[line.lineNo] = _narrow(line, items, line.lineNo in again)
+                result = _result(len(items))
+            # 후보가 여럿이면 포장 단위가 서로 달라 고르기 전에는 알려 줄 수량이 없다.
+            if len(items) == 1 and line.requestedQty and line.requestedUom:
+                single.append((line, items[0]))
+            data = {"purchaseRequestLineId": line.purchaseRequestLineId, "result": result}
+            choices.append(ToolArtifact(ITEM_EVENT, data | {"items": items}))
+        amounts = await self._preview_all(state, draft.versionNo, single)
+        if isinstance(amounts, str):
+            return amounts
+        for (line, _), amount in zip(single, amounts, strict=True):
+            told[line.lineNo] += amount and f" {amount}"
+        return [f"{number}번 품목: {text}" for number, text in told.items()], choices
+
+    async def _preview_all(
+        self, state: RunState, version: int, picks: list[tuple[_DraftLine, dict]]
+    ) -> list[str] | str:
+        """품목마다 덧붙일 ERP 주문 수량. 그사이 초안이 바뀌었으면 앞서 읽은 수량과 맞지 않아 보여 주지 않는다."""
+        limit = asyncio.Semaphore(SEARCHES_AT_ONCE)
+
+        async def preview(line: _DraftLine, item: dict) -> str:
+            async with limit:
+                return await self._preview(state, line, item)
+
+        # 한 번은 끝에 초안을 확인할 몫으로 남긴다.
+        room = max(MAX_TOOL_CALLS - len(state.call_ids) - 1, 0)
+        amounts = await asyncio.gather(*(preview(*pick) for pick in picks[:room]))
+        if "PERMISSION_DENIED" in amounts:
+            return "PERMISSION_DENIED"
+        plain = {"", NOT_CONVERTED}
+        if set(amounts) - plain:
+            now = await self._read(state)
+            if now == "PERMISSION_DENIED":
+                return now
+            if isinstance(now, str) or now.versionNo != version:
+                amounts = [text if text in plain else DRAFT_MOVED for text in amounts]
+        return amounts + [PREVIEW_LIMIT] * len(picks[room:])
 
     async def _search_line(
         self, state: RunState, line: _DraftLine, again: bool
@@ -477,14 +530,17 @@ class Intake:
 
     async def _search(self, state: RunState, query: dict) -> list[dict] | str:
         """ERP 품목, 또는 조회하지 못한 이유. 조회 실패를 후보 없음으로 답하지 않는다."""
-        record = start_call(state, "T-02", content=query)
+        if len(state.call_ids) >= MAX_TOOL_CALLS:
+            return "LIMIT"
+        record = _start(state, "T-02", query)
         try:
             response = await self.client.request(state.scope, "GET", "/erp/items", params=query)
             found = _ErpItems.model_validate(response["data"]).model_dump()
         except Exception as exc:
             _warn(state, "ERP item search", exc, record)
-            denied = isinstance(exc, ToolError) and exc.status == 403
-            return "FORBIDDEN" if denied else "LOOKUP_FAILED"
+            status = exc.status if isinstance(exc, ToolError) else None
+            # 403은 ERP 조회 권한만 없을 수 있어 품목마다 알리고, 404는 실행 권한을 잃은 것이라 멈춘다.
+            return {403: "FORBIDDEN", 404: "PERMISSION_DENIED"}.get(status, "LOOKUP_FAILED")
         record("OK", output=found)
         return found["items"]
 
@@ -496,7 +552,7 @@ class Intake:
         path = f"/purchase-request-lines/{line.purchaseRequestLineId}/uom-conversion"
         payload = {"itemCode": item["itemCode"]}
         asked, unit = f"{_number(line.requestedQty)}{line.requestedUom}", item["orderUnit"]
-        record = start_call(state, "T-27", content=payload)
+        record = _start(state, "T-27", payload)
         try:
             response = await self.client.request(scope, "POST", path, payload=payload)
             found = _Conversion.model_validate(response["data"])
@@ -504,16 +560,17 @@ class Intake:
             _warn(state, "unit conversion", exc, record)
             if isinstance(exc, ToolError) and exc.code == "CONVERSION_UNKNOWN":
                 return (
-                    f" 요청하신 수량({asked})을 ERP 주문 단위({unit})로 정확히 바꾸지 못했습니다. "
+                    f"요청하신 수량({asked})을 ERP 주문 단위({unit})로 정확히 바꾸지 못했습니다. "
                     f"전체 수량을 {unit} 단위까지 붙여 다시 말씀해 주세요."
                 )
-            return f" {NOT_CONVERTED}"
+            denied = _reason(exc) == "PERMISSION_DENIED"
+            return "PERMISSION_DENIED" if denied else NOT_CONVERTED
         record("OK", output=response["data"])
         if found.erpUom == line.requestedUom:
             return ""
         factor = _number(found.conversionEvidence.conversionFactor)
         return (
-            f" 이 품목을 고르면 ERP 주문 수량은 {_number(found.erpQty)} {found.erpUom}입니다"
+            f"이 품목을 고르면 ERP 주문 수량은 {_number(found.erpQty)} {found.erpUom}입니다"
             f"(요청 {asked}, 1{line.requestedUom} = {factor} {found.erpUom})."
         )
 
@@ -522,6 +579,18 @@ def _state(scope: RunContext) -> RunState:
     """앞선 답변과 섞이지 않게 이번 실행의 기록을 따로 둔다. path에 적힌 두 역할의 권한은 하네스가 확인한다."""
     scope = scope.model_copy(update={"agent_id": "intake"})
     return RunState(scope, frozenset(), path=("requester", "intake"))
+
+
+def _start(state: RunState, name: str, content: object = None) -> Callable:
+    """도구 호출을 한도에 세고 기록을 시작한다. 여러 품목을 함께 조회해도 넘지 않게 보내기 전에 센다."""
+    state.call_ids.add(uuid4().hex)
+    return start_call(state, name, content=content)
+
+
+def _reason(exc: Exception) -> str:
+    """백엔드는 권한이 없거나 회수되면 403이나 404로 거절한다."""
+    denied = isinstance(exc, ToolError) and exc.status in {403, 404}
+    return "PERMISSION_DENIED" if denied else "TOOL_ERROR"
 
 
 def _asked(now: datetime, text: str, **given: object) -> str:
@@ -639,10 +708,20 @@ NOT_FOUND = {
     "NONE": "ERP에서 찾지 못했습니다. 품목명을 바꾼 뒤 품목을 다시 찾아 달라고 말씀해 주세요.",
     "LOOKUP_FAILED": "ERP 품목을 조회하지 못했습니다. ERP에 없다는 뜻은 아니니 "
     "잠시 뒤 품목을 다시 찾아 달라고 말씀해 주세요.",
+    "LIMIT": "한 번에 조회할 수 있는 횟수를 넘어 아직 찾지 못했습니다. "
+    "이 품목의 번호를 붙여 다시 찾아 달라고 말씀해 주세요.",
     "FORBIDDEN": "ERP 품목을 조회할 권한이 없습니다. ERP 담당자에게 확인해 주세요.",
 }
 BUTTON = "품목 삭제와 초안 취소·등록은 채팅으로 처리하지 않습니다. 초안에 있는 버튼을 눌러 주세요."
 NOT_CONVERTED = "ERP 주문 단위로 바꾼 수량은 확인하지 못했습니다. 품목을 고르면 다시 계산합니다."
+PREVIEW_LIMIT = (
+    "한 번에 조회할 수 있는 횟수를 넘어 ERP 주문 수량은 확인하지 못했습니다. "
+    "품목을 고르면 다시 계산합니다."
+)
+DRAFT_MOVED = (
+    "그사이 초안이 바뀌었을 수 있어 ERP 주문 수량은 보여 드리지 않습니다. "
+    "초안을 확인하고 품목을 다시 찾아 달라고 말씀해 주세요."
+)
 NOT_SAVED_REASONS = {
     "VERSION_MISMATCH": "그사이 초안이 바뀌어 저장하지 않았습니다. 초안을 확인하고 다시 말씀해 주세요.",
     "DRAFT_NOT_EDITABLE": "지금은 고칠 수 없는 구매요청이라 저장하지 않았습니다.",
