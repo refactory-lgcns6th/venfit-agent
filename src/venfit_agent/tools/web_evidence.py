@@ -409,11 +409,11 @@ def is_whole(text: str, start: int, end: int, name: str, parts: bool) -> bool:
     return squash(name) in map(squash, written)
 
 
-def stated(text: str, names: Sequence[str], strict: bool = False) -> set[str]:
+def stated(text: str, names: Sequence[str], vendor: str = "") -> set[str]:
     """Every value the text gives under one of the names, in any of the forms is_whole() takes.
 
-    UNREAD stands for a column of a table. strict also takes "구분 | 제조사 | 가온정밀" for one,
-    because it looks like the heads "모델 | 제조사 | 비고".
+    UNREAD stands for a column of a table. A name next to another head, as in "제조사 | 비고", looks
+    like a name and its value. With the vendor it is known by the vendor standing below it.
     """
     wanted = set(map(squash, names))
 
@@ -431,14 +431,22 @@ def stated(text: str, names: Sequence[str], strict: bool = False) -> set[str]:
         numbered = {
             i for cells, _ in rows if in_table for i, cell in enumerate(cells) if DIGIT.search(cell)
         }
-        for cells, below in rows:
+        # Where the vendor is in the rows below. Merged cells before a place keep its distance from
+        # the end of the row, and those after it keep its distance from the start.
+        start, end, places = len(text), -1, []
+        for cells, _ in reversed(rows):
+            places.append((start, end))
+            at = next((i for i, c in enumerate(cells) if vendor and vendor in company(c)), None)
+            if at is not None:
+                start, end = min(start, at), max(end, len(cells) - at - 1)
+        for (cells, below), (start, end) in zip(rows, reversed(places), strict=True):
             for i, (cell, after) in enumerate(zip(cells, [*cells[1:], ""], strict=True)):
                 label, _, value = cell.replace("=", ":").partition(":")
                 if value.strip():
                     values += [value] if named(label) else []
                 elif named(cell):
                     left = len(cells) - i - 1
-                    if i and (left % 2 == 0 or not after.strip() or (strict and i % 2)):
+                    if in_table and (start <= i or end >= left or (i and not after.strip())):
                         # Its values are below, where merged cells move them.
                         values.append(UNREAD)
                         continue
@@ -446,7 +454,8 @@ def stated(text: str, names: Sequence[str], strict: bool = False) -> set[str]:
                         # Not names and values in pairs, but one value for each model.
                         values += [value.strip() or "-" for value in cells[i + 1 :]]
                         break
-                    values.append(below if not in_table and "\t" not in below else after)
+                    # A name alone above a table is its title.
+                    values.append(after if in_table else UNREAD if "\t" in below else below)
     values = (value.strip().rstrip(".").rstrip() for value in values)
     return {value for value in values if value and not ONLY_ELSEWHERE.fullmatch(value)}
 
@@ -565,19 +574,15 @@ def disputed(
         if is_vendors(page, listing, homepage)
         and has_product(signs := page["text"].translate(SAME_SIGN), listing)
     ]
-    strict = item == SUPPLY
-    values = {squash(value) for text in texts for value in stated(text, LABELS[item], strict)}
-    if len(values) > 1 or UNREAD in values:
-        return True
-    if item != SUPPLY:
-        return False
+    values = {squash(value) for text in texts for value in stated(text, LABELS[item])}
+    if item != SUPPLY or len(values) > 1:
+        return len(values) > 1
     vendor, told = company(listing.vendor_name), {proof.name for proof in proofs}
+    if any(not told.issuperset(re.split("[,/·]", value)) for value in values):
+        return True
     for role, names in ROLES.items():
-        companies = {company(name) for text in texts for name in stated(text, names, strict)}
-        kinds = [value for value in values if any(squash(w) in value for w in (role, *names))]
-        if role not in told and (
-            kinds or UNREAD in companies or any(vendor in name for name in companies)
-        ):
+        companies = {company(name) for text in texts for name in stated(text, names, vendor)}
+        if role not in told and any(vendor in name or name == UNREAD for name in companies):
             return True
         # A maker can sell through others, but a product has one maker.
         if role == "제조" and role in told and companies - {vendor}:

@@ -3,6 +3,7 @@
 import json
 import time
 from dataclasses import replace
+from itertools import product
 from uuid import UUID
 
 import httpx
@@ -497,44 +498,83 @@ TABLES = [
 ]
 
 
-# The name is the head of a column, so the values are in the rows below.
-HEADS = [
-    "모델\t압력\t{0}\nVV-200\t10\t{1}\nVV-100\t10\t{1}",
-    "모델\t압력\t{0}\t\nVV-200\t10\t{1}\t\nVV-100\t10\t{1}\t",
-    "모델\t{0}\nVV-200\t{1}\nVV-100\t{1}",
-    "모델\t{0}\t비고\nVV-200\t{1}\t-\nVV-100\t{1}\t-",
-    "모델\t{0}\t압력\t비고\nVV-200\t{1}\t10\t-\nVV-100\t{1}\t10\t-",
-    "모델\t{0}\t압력\t유체\t비고\nVV-200\t{1}\t10\t물\t-\nVV-100\t{1}\t10\t물\t-",
-    "모델\t압력\t{0}\t유체\t비고\nVV-200\t10\t{1}\t물\t-\nVV-100\t10\t{1}\t물\t-",
-    # Merged cells stand only in the first of their rows.
-    "구분\t모델\t{0}\n밸브\tVV-200\t{1}\nVV-100\t{1}",
-    "모델\t{0}\nVV-100\t나래기공\n{1}",
+# One page says "told", and the other has the "head" over a column with "below" in one of its rows.
+COLUMNS = [
+    ("소재", "소재", "SUS304L", "재질", "황동"),
+    ("소재", "소재", "SUS304L", "소재:", "SUS304L/PTFE"),
+    ("적용 분야", "용도", "반도체용", "용도", "식품용"),
+    ("공급 형태", "제조사", "가온정밀", "제조사", "나래기공"),
+    ("공급 형태", "제조사", "가온정밀", "총판", "가온정밀"),
+    ("공급 형태", "제조사", "가온정밀", "공급 형태", "유통"),
+    ("공급 형태", "제조사", "가온정밀", "공급 형태", "총판"),
+    ("공급 형태", "총판", "가온정밀", "제조사", "가온정밀"),
+    ("공급 형태", "총판", "가온정밀", "공급 형태", "제조, 유통"),
+    ("공급 형태", "공급 형태", "유통", "제조원", "(주)가온정밀"),
 ]
 
 
-@pytest.mark.parametrize("one_page", [True, False])
-@pytest.mark.parametrize("table", HEADS)
+def tables(head, below):
+    """The column in each place of a table with 2 to 6 columns, with and without merged cells."""
+    columns = [
+        ("구분", "밸브"),
+        ("모델", "VV-100"),
+        ("압력", "10"),
+        ("제조국", "한국"),
+        ("비고", "-"),
+    ]
+    for size, turn in product(range(1, 6), (1, -1)):
+        others = columns[:size][::turn]
+        for place in range(size + 1):
+            heads, cells = zip(*others[:place], (head, below), *others[place:], strict=True)
+            # A cell merged over rows or columns stands only in the first of them.
+            shapes = [(heads, cells[n:]) for n in range(place + 1)]
+            shapes += [(heads[n:], cells) for n in range(1, place + 1)]
+            shapes += [(heads, cells[: n + 1]) for n in range(place, size)]
+            for top, row in shapes:
+                if len(row) == 1:
+                    continue  # A line of its own, which looks like any other text.
+                for rows in ((top, row), (top, ["다산"] * (size + 1), row)):
+                    yield "\n".join(map("\t".join, rows))
+                    if len(top) > 1:  # Else it looks like a name with an empty value.
+                        yield "".join("\t".join(cells) + "\t\n" for cells in rows)
+
+
+@pytest.mark.parametrize(("item", "name", "value", "head", "below"), COLUMNS)
+def test_column_of_any_table_is_a_conflict(item, name, value, head, below):
+    code, row = web_evidence.ITEMS[item], f"{name}: {value}"
+    listing = replace(GAON, items=(code,))
+    claim = web_evidence.Fact(**fact(item, value, f"VV-100\n{row}"))
+    missed = []
+    for table in tables(head, below):
+        texts = {URL: f"가온정밀 VV-100\n{row}\n", OTHER: f"가온정밀 VV-100\n{table}\n"}
+        read = {u: {"url": u, "storageRef": "s", "text": text} for u, text in texts.items()}
+        proofs = web_evidence.check_item(claim, listing, read, None)
+        assert isinstance(proofs, list)
+        if not web_evidence.disputed(code, proofs, listing, read, None):
+            missed.append(table)
+    assert missed == []
+
+
 @pytest.mark.parametrize(
-    ("item", "row", "value", "head", "below"),
+    ("row", "table", "saved"),
     [
-        ("소재", "소재: SUS304L", "SUS304L", "재질", "황동"),
-        ("소재", "소재: SUS304L", "SUS304L", "소재:", "SUS304L"),
-        ("적용 분야", "용도: 반도체용", "반도체용", "용도", "식품용"),
-        ("공급 형태", "제조사: 가온정밀", "가온정밀", "제조사", "나래기공"),
-        ("공급 형태", "제조사: 가온정밀", "가온정밀", "총판", "가온정밀"),
-        ("공급 형태", "제조사: 가온정밀", "가온정밀", "공급 형태", "유통"),
-        ("공급 형태", "총판: 가온정밀", "가온정밀", "제조사", "가온정밀"),
-        ("공급 형태", "공급 형태: 유통", "유통", "제조원", "가온정밀"),
+        ("제조사: 가온정밀", "제조사\t가온정밀\n제조국\t한국", ["제조"]),
+        ("제조사: 가온정밀", "공급 형태\t제조\n제조사\t가온정밀", ["제조"]),
+        ("제조사: 가온정밀", "공급 형태\t제조\n제조국\t한국", ["제조"]),
+        ("제조사: 가온정밀", "구분\t제조사\t가온정밀\n원산지\t한국", ["제조"]),
+        ("제조사: 가온정밀", "규격\t25A\t제조사\t가온정밀\n원산지\t한국\t압력\t10", ["제조"]),
+        ("제조사: 가온정밀", "제조사\t가온정밀\n총판\t나래기공", ["제조"]),
+        ("총판: 가온정밀", "제조사\t나래기공\n총판\t가온정밀", ["유통"]),
+        ("총판: 가온정밀", "제조사\t나래기공\t총판\t가온정밀\n원산지\t한국\t압력\t10", ["유통"]),
+        ("제조사: 가온정밀", "공급 형태\t수입", "CONFLICT"),
+        # The vendor is also in another column, in a row above.
+        ("총판: 가온정밀", "제조사\t비고\n다산\t가온정밀 취급\n가온정밀\t-", "CONFLICT"),
     ],
 )
-def test_column_with_a_head_is_a_conflict(run, item, row, value, head, below, table, one_page):  # noqa: F811
-    table = table.format(head, below)
-    texts = [f"{row}\n\n{table}"] if one_page else [row, table]
-    pages = {
-        url: f"가온정밀 VV-100\n{text}\n" for url, text in zip([URL, OTHER], texts, strict=False)
-    }
-    claim = fact(item, value, f"VV-100\n{row}")
-    assert found(run, web_evidence.ITEMS[item], pages, claim) == "CONFLICT"
+def test_role_with_its_value_beside_it_is_read(run, row, table, saved):  # noqa: F811
+    pages = {URL: f"가온정밀 VV-100\n{row}\n", OTHER: f"가온정밀 VV-100\n{table}\n"}
+    claim = fact("공급 형태", "가온정밀", f"VV-100\n{row}")
+    assert found(run, "supply_kind", pages, claim) == saved
 
 
 @pytest.mark.parametrize(
@@ -644,6 +684,8 @@ def test_stated_kind_must_agree_with_the_maker(run):  # noqa: F811
     assert found(run, "supply_kind", page, claim) == "CONFLICT"
     page = "가온정밀 VV-100\n공급 형태: 제조\nVV-200\n공급 형태: 유통\n"
     assert found(run, "supply_kind", page, claim) == "CONFLICT"
+    other = fact("공급 형태", "유통", "공급 형태: 유통")
+    assert found(run, "supply_kind", page, claim, other) == "CONFLICT"
 
 
 def test_roles_proven_on_different_pages_are_not_joined(run):  # noqa: F811
@@ -698,6 +740,7 @@ def test_spec_named_like_an_item_is_kept_apart(run):  # noqa: F811
         "VV-100\t",
         "1, ",
         "x\t소재\n",
+        "소재\nx\ty\n",
         "소재: 상세 참조" + " " * 50_000 + "x\n",
     ],
 )
