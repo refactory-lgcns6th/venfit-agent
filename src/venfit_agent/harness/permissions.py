@@ -55,6 +55,8 @@ class ToolPolicy:
 
     def candidates(self, scope: RunContext, requested: Collection[str]) -> frozenset[str]:
         """권한을 조회하기 전에 등록 여부, 역할, 품목행만으로 좁힌 도구."""
+        if not requested:  # A code workflow has no role to look up.
+            return frozenset()
         candidates = self.registered.intersection(AGENTS[scope.agent_id].read_tools, requested)
         if scope.purchase_request_line_id is None:
             candidates = candidates.difference(LINE_TOOLS)

@@ -17,6 +17,7 @@ from .harness.state import ToolError
 from .log import current_trace
 from .service import ApiError, ErrorResponse, verify_caller
 from .tools import (
+    final_review,
     followup_mail,
     item_search,
     legal_review,
@@ -210,6 +211,18 @@ async def review_legal(run: RunRequest, tools: ToolClient, caller: dict[str, str
 
 
 @lru_cache
+def review_writer() -> ExecutionHarness:
+    return final_review.writer(chat_model(timeout=rfq_mail.TIMEOUT))
+
+
+async def prepare_review(run: RunRequest, tools: ToolClient, caller: dict[str, str]) -> None:
+    asked = INPUTS[run.task].model_validate(run.input)
+    await final_review.prepare_review(
+        review_writer(), tools, scope_of(caller), str(asked.quoteComparisonId)
+    )
+
+
+@lru_cache
 def recommendation_steps(embedding_model: str) -> Steps:
     embed = embedder(embedding_model)
     return Steps.build(chat_model(timeout=item_search.TIMEOUT), embed)
@@ -238,6 +251,7 @@ WORK = {
     "NEGO_TARGET": ("negotiation", "COMPARE", propose_targets),
     "NEGOTIATION_DRAFT": ("negotiation", "COMPARE", write_negotiation),
     "LEGAL_REVIEW": ("negotiation", "COMPARE", review_legal),
+    "FINAL_REVIEW": ("handoff", "ERP_TRANSFER", prepare_review),
 }
 
 

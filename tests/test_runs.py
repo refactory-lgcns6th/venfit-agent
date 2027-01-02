@@ -23,6 +23,7 @@ from venfit_agent.main import app
 from venfit_agent.service import verify_caller
 from venfit_agent.tools import (
     embedding,
+    final_review,
     followup_mail,
     item_search,
     legal_review,
@@ -481,6 +482,32 @@ def test_nego_target_proposes_for_every_vendor_then_reports_done(tools, monkeypa
     assert len(paths) == 2 + 2 * len(VENDORS)
     for _, headers, _ in tools.calls:
         assert (headers["X-Agent-Id"], headers["X-Stage"]) == ("negotiation", "COMPARE")
+    assert tools.finishes() == [{"status": "DONE", "reason": None}]
+
+
+def test_final_review_reads_the_table_and_saves_the_reasons(tools, monkeypatch):
+    run = body(task="FINAL_REVIEW", input=INPUTS["FINAL_REVIEW"])
+    model = FixedChatModel(reply=lambda _: AIMessage(content='{"text": "비교할 업체가 없습니다."}'))
+    monkeypatch.setattr(runs, "review_writer", lambda: final_review.writer(model))
+    line = f"/purchase-request-lines/{run['purchaseRequestLineId']}"
+    row = {
+        "rfqVendorId": ID,
+        "quoteId": ID,
+        "itemMatch": {"matched": True},
+        "inclusion": "INCLUDED",
+        "finalAmount": "87000.00",
+        "expectedArrivalDate": "2027-01-20",
+    }
+    tools.reads[f"{line}/comparisons"] = 200, {"quoteComparisonId": ID, "rows": [row]}
+    with TestClient(app) as client:
+        assert post(client, run).status_code == 202
+    assert [path for path, _, _ in tools.calls] == [
+        f"{line}/comparisons",
+        f"{line}/final-reviews",
+        f"/runs/{run['taskRunId']}/finish",
+    ]
+    for _, headers, _ in tools.calls:
+        assert (headers["X-Agent-Id"], headers["X-Stage"]) == ("handoff", "ERP_TRANSFER")
     assert tools.finishes() == [{"status": "DONE", "reason": None}]
 
 
