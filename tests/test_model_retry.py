@@ -121,9 +121,39 @@ def test_bedrock_recovers(aws):  # noqa: F811
 
 
 @pytest.mark.parametrize(
-    ("status", "attempts"), [(429, 3), (529, 3), (None, 3), (400, 1), (401, 1), (404, 1)]
+    ("asked_to_wait", "waited"),
+    [
+        ("10", [10, 10]),
+        ("2", [2, 5]),  # Shorter than the second wait of the harness.
+        ("54", [54]),  # The second one would pass the limit of 60 seconds.
+        ("90", []),
+        ("inf", []),
+        ("nan", [1.25, 5]),
+        ("-5", [1.25, 5]),
+        ("soon", [1.25, 5]),
+    ],
 )
-def test_anthropic_errors(monkeypatch, status, attempts):
+def test_wait_the_server_asks_for(aws, waits, monkeypatch, asked_to_wait, waited):  # noqa: F811
+    monkeypatch.setattr(middleware, "uniform", lambda *ends: 1.25)
+    now = [0.0]
+    sleep = middleware.asyncio.sleep
+
+    async def pass_time(seconds):
+        now[0] += seconds
+        await sleep(seconds)
+
+    monkeypatch.setattr(middleware.asyncio, "sleep", pass_time)
+    clock = asyncio.BaseEventLoop.time
+    monkeypatch.setattr(asyncio.BaseEventLoop, "time", lambda loop: clock(loop) + now[0])
+    fake = aws(lambda body: 529)
+    fake.error_headers["Retry-After"] = asked_to_wait
+    result = run(ExecutionHarness(chat_model()))
+    assert result.reason == "MODEL_ERROR"
+    assert waits == waited and len(fake.sent) == len(waited) + 1
+
+
+def anthropic_answers(monkeypatch, status, headers=(), details=None):
+    """Ask a server that always fails so. Returns the result and how often it was asked."""
     monkeypatch.setenv("LLM_PROVIDER", "anthropic")
     monkeypatch.setenv("LLM_MODEL_DEFAULT", "test-model")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-only")
@@ -135,9 +165,10 @@ def test_anthropic_errors(monkeypatch, status, attempts):
         await reader.readexactly(int(size.split(b":")[1]))
         asked.append(status)
         if status:  # None hangs up without an answer.
-            body = json.dumps({"type": "error", "error": {"type": "x", "message": "x"}})
+            error = {"type": "x", "message": "x", "details": details}
+            body = json.dumps({"type": "error", "error": error})
             lines = [f"HTTP/1.1 {status} x", "content-type: application/json", "connection: close"]
-            lines += [f"content-length: {len(body)}", "", body]
+            lines += [*headers, f"content-length: {len(body)}", "", body]
             writer.write("\r\n".join(lines).encode())
             await writer.drain()
         writer.close()
@@ -148,9 +179,34 @@ def test_anthropic_errors(monkeypatch, status, attempts):
             monkeypatch.setenv("ANTHROPIC_BASE_URL", f"http://127.0.0.1:{port}")
             return await ExecutionHarness(chat_model()).run(SCOPE, "합성 질문")
 
-    result = asyncio.run(call())
+    return asyncio.run(call()), len(asked)
+
+
+@pytest.mark.parametrize(
+    ("status", "attempts"), [(429, 3), (529, 3), (None, 3), (400, 1), (401, 1), (404, 1)]
+)
+def test_anthropic_errors(monkeypatch, status, attempts):
+    result, asked = anthropic_answers(monkeypatch, status)
     assert result.reason == "MODEL_ERROR"
-    assert len(asked) == len(result.calls) == attempts
+    assert asked == len(result.calls) == attempts
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "details", "waited"),
+    [
+        (429, ["Retry-After: 10"], None, [10, 10]),
+        (500, ["X-Should-Retry: false", "Retry-After: 10"], None, []),
+        (409, ["X-Should-Retry: true"], None, [1.25, 5]),
+        # The spend limit of the month comes as a 429 too.
+        (429, [], {"error_code": "enforced_spend_limit_reached"}, []),
+        (429, [], {"error_code": "ramp_limit_exceeded"}, [1.25, 5]),
+    ],
+)
+def test_anthropic_says_whether_and_when(monkeypatch, waits, status, headers, details, waited):
+    monkeypatch.setattr(middleware, "uniform", lambda *ends: 1.25)
+    result, asked = anthropic_answers(monkeypatch, status, headers, details)
+    assert result.reason == "MODEL_ERROR"
+    assert waits == waited and asked == len(waited) + 1
 
 
 def test_no_attempt_starts_without_time_left(waits):
