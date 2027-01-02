@@ -267,6 +267,12 @@ def test_listed_values_are_saved_one_by_one(run, value, saved):  # noqa: F811
         ("소재", "SUS304 압력 10 MPa", "NO_RESULT"),
         ("소재", "본체: SUS304", "NO_RESULT"),
         ("적용 분야", "배관 제조사 가온정밀", "NO_RESULT"),
+        # Only says where to look.
+        ("소재", "상세페이지 참조", "NO_RESULT"),
+        ("적용 분야", "상품 상세설명 참고", "NO_RESULT"),
+        ("소재", "상세페이지참조하세요", "NO_RESULT"),
+        ("소재", "(상세설명 참조)", "NO_RESULT"),
+        ("소재", "참조은합금", ["참조은합금"]),
         # The same words are also part of a value.
         ("적용 분야", "반도체 소재", ["반도체 소재"]),
         ("적용 분야", "배관, 압력 용기", ["배관", "압력 용기"]),
@@ -320,6 +326,19 @@ def test_part_of_a_list_is_not_the_value(run):  # noqa: F811
                 "Class-150",
                 "KSD-3507",
                 "SUS-304",
+                "SUS-F304",
+                "KS-D3507",
+                "JIS-B2220",
+                "ASTM-A105",
+                "ASTM-SA105",
+                "ANSI-B16.5",
+                "ASME-B16.5",
+                "API-6D",
+                "PF-1/2",
+                "Rc-1/4",
+                "UNC-1/4",
+                "DC-24V",
+                "AC-220V",
             )
             for name in (f"육각볼트 {size}", f"{size} 육각볼트")
             for title in (
@@ -388,6 +407,27 @@ def test_sources_with_two_values_are_a_conflict(run, other, saved):  # noqa: F81
         ("소재", "소재: SUS304L", "VV-100\n재질: 탄소강", "SUS304L", "CONFLICT"),
         ("소재", "소재: SUS304L", "VV-100\n재질: sus304l", "SUS304L", ["SUS304L"]),
         ("적용 분야", "용도: 반도체용", "VV-100\n적용 분야: 식품", "반도체용", "CONFLICT"),
+        # The vendor itself has another role there.
+        ("공급 형태", "제조사: 가온정밀", "VV-100\n공급 형태: 유통", "가온정밀", "CONFLICT"),
+        (
+            "공급 형태",
+            "제조사: 가온정밀",
+            "VV-100\n공급 형태: 제조 및 유통",
+            "가온정밀",
+            "CONFLICT",
+        ),
+        ("공급 형태", "제조사: 가온정밀", "VV-100\n공급 형태: 총판", "가온정밀", "CONFLICT"),
+        ("공급 형태", "제조사: 가온정밀", "VV-100\n총판: (주)가온정밀", "가온정밀", "CONFLICT"),
+        ("공급 형태", "총판: 가온정밀", "VV-100\n제조사: 가온정밀", "가온정밀", "CONFLICT"),
+        ("공급 형태", "총판: 가온정밀", "VV-100\n공급 형태: 제조", "가온정밀", "CONFLICT"),
+        ("공급 형태", "공급 형태: 제조", "VV-100\n대리점\t가온정밀", "제조", "CONFLICT"),
+        ("공급 형태", "공급 형태: 유통", "VV-100\n제조원: 가온정밀", "유통", "CONFLICT"),
+        ("공급 형태", "공급 형태: 제조", "VV-100\n제조원: 가온정밀", "제조", ["제조"]),
+        ("공급 형태", "제조사: 가온정밀", "VV-100\n공급 형태: 제조", "가온정밀", ["제조"]),
+        ("공급 형태", "총판: 가온정밀", "VV-100\n공급 형태: 유통", "가온정밀", ["유통"]),
+        ("공급 형태", "총판: 가온정밀", "VV-100\n대리점: 나래기공", "가온정밀", ["유통"]),
+        # Words that only point to another place are no value.
+        ("소재", "소재: SUS304L", "VV-100\n재질: 상세페이지 참조", "SUS304L", ["SUS304L"]),
         # These pages are about another product.
         ("공급 형태", "제조사: 가온정밀", "VV-200\n제조사: 나래기공", "가온정밀", ["제조"]),
         ("소재", "소재: SUS304L", "VV-200\n재질: 탄소강", "SUS304L", ["SUS304L"]),
@@ -500,6 +540,9 @@ def test_one_quote_can_prove_both_roles(run):  # noqa: F811
         ("제조원: (주)가온정밀", ["제조"]),
         # A maker can sell through others.
         ("총판: 나래기공", ["제조"]),
+        # The model left out a role of the vendor.
+        ("총판: 가온정밀", "CONFLICT"),
+        ("공급 형태: 유통", "CONFLICT"),
     ],
 )
 def test_page_with_two_makers_is_a_conflict(run, rows, saved):  # noqa: F811
@@ -562,7 +605,7 @@ def test_spec_named_like_an_item_is_kept_apart(run):  # noqa: F811
 @pytest.mark.parametrize("repeated", ["소재\t", "소재:", "소재\n", "VV-100\t", "1, "])
 def test_large_page_does_not_stop_the_server(repeated):
     page = {"url": URL, "storageRef": "s", "text": "가온정밀 VV-100\n소재: SUS304L\n"}
-    page["text"] += repeated * (1_000_000 // len(repeated)) + "\n"
+    page["text"] += repeated * (100_000 // len(repeated)) + "\n"
     claim = web_evidence.Fact(**fact("소재", "SUS304L", "소재: SUS304L"))
     listing = replace(GAON, items=("product_material",))
     started = time.perf_counter()

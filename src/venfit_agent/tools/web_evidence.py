@@ -81,14 +81,18 @@ SAME_SIGN = {code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)} | str.maketr
 DIGIT = re.compile(r"\d")
 COMPANY = re.compile(r"㈜|\(주\)|주식회사|\(유\)|유한회사|\s")
 # A code that names one product, as in "VV-100". Sizes and grades such as "M10" or "SUS-304" do not.
-# shortcut: a model without "-" is no model here, so its page needs the whole name of the product;
-# take the model from the backend when a listing carries one.
+# shortcut: a model without "-" is no model here, so its page needs the whole name of the product,
+# and a size or a grade missing below counts as a model; take the model from the backend when a
+# listing carries one.
 MODEL = re.compile(
-    r"(?!(?:SUS|STS|SS|SM|SCM|SCS|STK|SPPS?|STPG|SGP|FCD?|AL|PVC|PE|PP|EPDM|NBR|DN|PN|NPS|SCH"
-    r"|CL|CLASS|TYPE|GRADE|SIZE|NO|IP|NPT|PT|KS[A-Z]?|JIS[A-Z]?|ISO|DIN|EN|BS|ANSI|AISI|ASTM)-?\d)"
+    r"(?!(?:SUS|STS|SS|SM|SCM|SCS|SKD|STK|SPPS?|STPG|SGP|FCD?|AL|PVC|PE|PP|PA|EPDM|NBR|DN|PN|NPS"
+    r"|SCH|CL|CLASS|TYPE|GRADE|SIZE|NO|IP|AC|DC|NPT|PT|PF|RC|UNC|UNF|KS[A-Z]?|JIS[A-Z]?|ISO|DIN|EN"
+    r"|BS|ANSI|AISI|ASTM|ASME|API|AWWA|UL)(?:-[A-Z]{0,3})?\d)"
     r"(?=(?:\d*[A-Z]){2})[0-9A-Z]+-[0-9A-Z]*\d",
     re.I,
 )
+# "상세페이지 참조" under a name only says where to look.
+ELSEWHERE = re.compile(r"참[조고](?:$|[\W하바요])")
 # Between the name of a product and other words, as in "상품명: 볼 밸브 | 쇼핑몰".
 TITLE_ENDS = re.compile(r"[\n\t|:>]|\s[-/]\s")
 
@@ -428,7 +432,8 @@ def stated(text: str, names: Sequence[str]) -> set[str]:
                         values += [value.strip() or "-" for value in cells[i + 1 :]]
                         break
                     values.append(below if not in_table and "\t" not in below else after)
-    return {value for value in (v.strip().rstrip(".").rstrip() for v in values) if value}
+    values = (value.strip().rstrip(".").rstrip() for value in values)
+    return {value for value in values if value and not ELSEWHERE.search(value)}
 
 
 def has_product(text: str, listing: Listing) -> bool:
@@ -509,6 +514,8 @@ def check_item(
     item = ITEMS[fact.item]
     if problem := misplaced(fact, listing, read, homepage):
         return problem
+    if ELSEWHERE.search(fact.value):
+        return "value가 값이 아니라 다른 곳을 보라는 안내다."
     text = read[fact.url]["text"]
     if not has_product(text.translate(SAME_SIGN), listing):
         return "페이지에 찾는 상품의 모델명이나 상품명 전체가 없다."
@@ -543,11 +550,19 @@ def disputed(
         if is_vendors(page, listing, homepage)
         and has_product(signs := page["text"].translate(SAME_SIGN), listing)
     ]
-    if len({squash(value) for text in texts for value in stated(text, LABELS[item])}) > 1:
-        return True
-    makers = {company(name) for text in texts for name in stated(text, ROLES["제조"])}
-    made = any(proof.name == "제조" for proof in proofs)
-    return made and bool(makers - {company(listing.vendor_name)})
+    values = {squash(value) for text in texts for value in stated(text, LABELS[item])}
+    if item != SUPPLY or len(values) > 1:
+        return len(values) > 1
+    vendor, told = company(listing.vendor_name), {proof.name for proof in proofs}
+    for role, names in ROLES.items():
+        companies = {company(name) for text in texts for name in stated(text, names)}
+        kinds = [value for value in values if any(squash(w) in value for w in (role, *names))]
+        if role not in told and (kinds or vendor in companies):
+            return True
+        # A maker can sell through others, but a product has one maker.
+        if role == "제조" and role in told and companies - {vendor}:
+            return True
+    return False
 
 
 def prove(claim: Claim | Fact, text: str, names: Sequence[str]) -> Proof | str:
