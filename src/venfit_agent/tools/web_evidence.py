@@ -9,6 +9,7 @@ import logging
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
+from itertools import groupby
 from typing import Literal
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
@@ -76,9 +77,19 @@ NUMBERING = re.compile(r"(?:[\W_①-⑳Ⅰ-Ⅻ]|(?:\d+|[가나다라마바사아
 SAME_SIGN = {code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)} | str.maketrans(
     "∼〜˜−–—―‐‑‒⁄∕✕✖╳≦≧∙⋅ㆍ・", "~~~-------//×××≤≥····"
 )
+DIGIT = re.compile(r"\d")
 COMPANY = re.compile(r"㈜|\(주\)|주식회사|\(유\)|유한회사|\s")
-# Between listed values, but not in "AL6061,6063" or inside parentheses.
-LISTED = re.compile(r"(?:(?<!\d)[,，、]|[,，、](?!\d))(?![^()]*\))")
+# A code that names one product, as in "VV-100". Sizes and grades such as "M10" or "SUS-304" do not.
+# shortcut: a model without "-" is no model here, so its page needs the whole name of the product;
+# take the model from the backend when a listing carries one.
+MODEL = re.compile(
+    r"(?!(?:SUS|STS|SS|SM|SCM|SCS|STK|SPPS?|STPG|SGP|FCD?|AL|PVC|PE|PP|EPDM|NBR|DN|PN|NPS|SCH"
+    r"|CL|CLASS|TYPE|GRADE|SIZE|NO|IP|NPT|PT|KS[A-Z]?|JIS[A-Z]?|ISO|DIN|EN|BS|ANSI|AISI|ASTM)-?\d)"
+    r"(?=(?:\d*[A-Z]){2})[0-9A-Z]+-[0-9A-Z]*\d",
+    re.I,
+)
+# Between the name of a product and other words, as in "상품명: 볼 밸브 | 쇼핑몰".
+TITLE_ENDS = re.compile(r"[\n\t|:>]|\s[-/]\s")
 
 
 @dataclass(frozen=True)
@@ -211,7 +222,7 @@ items에는 읽은 페이지에서 확인한 "찾을 항목"만 넣는다. "찾�
 - 공급 형태: "공급 형태"로 적힌 값이나, {", ".join(ROLES["제조"] + ROLES["유통"])}로 적힌
   이 업체의 이름. "제조사: 가온정밀"이면 value는 "가온정밀"이다. 둘 이상이면 각각 넣는다.
   다른 업체의 이름이나, 제조업체라고 소개하는 문장은 넣지 않는다.
-찾을 상품의 모델명이 적힌 페이지만 쓴다.
+items에는 찾을 상품의 모델명이나 상품명 전체가 적힌 페이지만 쓴다.
 
 이름이 찾을 규격과 같은 항목의 값만 쓴다. "두께"를 찾을 때 "코팅 두께"의 값은 넣지 않는다.
 같은 업체의 같은 상품에 적힌 값만 쓴다. 다른 모델, 옵션, 예정이거나 문의가 필요한 값은 넣지 않는다.
@@ -396,33 +407,58 @@ def stated(text: str, names: Sequence[str]) -> set[str]:
 
     values = []
     lines = text.split("\n")
-    for line, below in zip(lines, [*lines[1:], ""], strict=True):
-        cells = line.split("\t")
-        for cell, after in zip(cells, [*cells[1:], ""], strict=True):
-            label, _, value = cell.replace("=", ":").partition(":")
-            if value.strip():
-                values += [value] if named(label) else []
-            elif named(cell):
-                values.append(below if len(cells) == 1 and "\t" not in below else after)
+    for in_table, group in groupby(
+        zip(lines, [*lines[1:], ""], strict=True), lambda p: "\t" in p[0]
+    ):
+        rows = [(line.split("\t"), below) for line, below in group]
+        # A name has no digit, so a column with one holds values, as under "VV-200".
+        numbered = {
+            i for cells, _ in rows if in_table for i, cell in enumerate(cells) if DIGIT.search(cell)
+        }
+        for cells, below in rows:
+            for i, (cell, after) in enumerate(zip(cells, [*cells[1:], ""], strict=True)):
+                label, _, value = cell.replace("=", ":").partition(":")
+                if value.strip():
+                    values += [value] if named(label) else []
+                elif named(cell):
+                    left = len(cells) - i - 1
+                    if left > 1 and (left % 2 == 0 or i + 2 in numbered):
+                        # Not names and values in pairs, but one value for each model.
+                        values += [value.strip() or "-" for value in cells[i + 1 :]]
+                        break
+                    values.append(below if not in_table and "\t" not in below else after)
     return {value for value in (v.strip().rstrip(".").rstrip() for v in values) if value}
 
 
-def has_product(text: str, item_name: str) -> bool:
-    """The page names every model of the listing, or its whole name when that has no model."""
-    words = re.split(r"[\s(),\[\]]+", item_name.translate(SAME_SIGN))
-    if not (models := [word for word in words if re.search(r"\d", word)]):
-        return squash(item_name) in squash(text)
+def has_product(text: str, listing: Listing) -> bool:
+    """The page names the model of the listing and its sizes, or has its whole name on its own."""
+    words = re.split(r"[\s(),\[\]]+", listing.item_name.translate(SAME_SIGN))
+    if not any(map(MODEL.match, words)):
+        vendor = company(listing.vendor_name)
+
+        def bare(name: str) -> str:
+            return re.sub(r"[(),\[\]]", "", company(name).replace(vendor, ""))
+
+        return bare(listing.item_name) in map(bare, set(TITLE_ENDS.split(text)))
     return all(
         re.search(
             rf"(?<![0-9a-z])(?<![0-9a-z][-._]){re.escape(model)}(?![-._]?[0-9a-z])", text, re.I
         )
-        for model in models
+        for model in words
+        if DIGIT.search(model)
     )
 
 
 def listed(value: str) -> list[str]:
     """The values of one row, each once, as the page spells them."""
-    return list(dict.fromkeys(filter(None, map(str.strip, LISTED.split(value)))))
+    signs, start, depth, values = value.translate(SAME_SIGN), 0, 0, []
+    for i, sign in enumerate(signs):
+        depth = max(0, depth + (sign in "([{") - (sign in ")]}"))
+        # Not in "AL6061,6063" or inside parentheses.
+        if sign in ",、" and not depth and not re.match(r"\d.\d", signs[max(0, i - 1) :]):
+            values.append(value[start:i])
+            start = i + 1
+    return list(dict.fromkeys(filter(None, map(str.strip, [*values, value[start:]]))))
 
 
 def company(name: str) -> str:
@@ -468,16 +504,14 @@ def check(claim: Claim, listing: Listing, read: dict[str, dict], homepage: str |
 def check_item(
     fact: Fact, listing: Listing, read: dict[str, dict], homepage: str | None
 ) -> list[Proof] | str:
-    """The proofs, CONFLICT when the page also says otherwise, or what is wrong."""
+    """The proofs, or what is wrong in words the model can act on."""
     item = ITEMS[fact.item]
     if problem := misplaced(fact, listing, read, homepage):
         return problem
     text = read[fact.url]["text"]
-    signs = text.translate(SAME_SIGN)
-    if not has_product(signs, listing.item_name):
-        return "페이지에 찾는 상품의 모델명이 없다."
-    vendor = company(listing.vendor_name)
-    if item == SUPPLY and company(fact.value) == vendor:
+    if not has_product(text.translate(SAME_SIGN), listing):
+        return "페이지에 찾는 상품의 모델명이나 상품명 전체가 없다."
+    if item == SUPPLY and company(fact.value) == company(listing.vendor_name):
         proofs = {role: prove(fact, text, names) for role, names in ROLES.items()}
         roles = [role for role, proof in proofs.items() if isinstance(proof, Proof)]
         proof = proofs[roles[0] if roles else "제조"]
@@ -493,13 +527,26 @@ def check_item(
             return "공급 형태의 value는 제조나 유통, 또는 이 업체의 이름이어야 한다."
     if isinstance(proof, str):
         return proof
-    if len({squash(value) for value in stated(signs, LABELS[item])}) > 1:
-        return "CONFLICT"
     if item != SUPPLY:
         return [replace(proof, item=item)]
-    if "제조" in roles and {company(name) for name in stated(signs, ROLES["제조"])} - {vendor}:
-        return "CONFLICT"
     return [replace(proof, name=role, value=role, item=item) for role in roles]
+
+
+def disputed(
+    item: str, proofs: list[Proof], listing: Listing, read: dict[str, dict], homepage: str | None
+) -> bool:
+    """Whether the pages about the product also say otherwise. The model may not have told."""
+    texts = [
+        signs
+        for page in read.values()
+        if is_vendors(page, listing, homepage)
+        and has_product(signs := page["text"].translate(SAME_SIGN), listing)
+    ]
+    if len({squash(value) for text in texts for value in stated(text, LABELS[item])}) > 1:
+        return True
+    makers = {company(name) for text in texts for name in stated(text, ROLES["제조"])}
+    made = any(proof.name == "제조" for proof in proofs)
+    return made and bool(makers - {company(listing.vendor_name)})
 
 
 def prove(claim: Claim | Fact, text: str, names: Sequence[str]) -> Proof | str:
@@ -602,7 +649,6 @@ async def research(
         question["공식 홈페이지"] = homepage
         state.artifacts.append(ToolArtifact("T-09", {"results": [{"url": homepage}]}))
     proofs: list[Proof] = []
-    disputed: set[str] = set()
     reason = None
     try:
         async with (
@@ -630,9 +676,7 @@ async def research(
                 ]
                 for fact in answer.items:
                     told = check_item(fact, listing, pages(state), homepage)
-                    if told == "CONFLICT":
-                        disputed.add(ITEMS[fact.item])
-                    elif isinstance(told, str):
+                    if isinstance(told, str):
                         wrong.append({"항목": fact.item, "url": fact.url, "이유": told})
                     else:
                         proofs += told
@@ -644,12 +688,12 @@ async def research(
     found: dict[str, Evidence | str] = {}
     for item in listing.items:
         proven = [proof for proof in proofs if proof.item == item]
-        if item in disputed:
-            found[item] = "CONFLICT"
-        elif proven:
-            found[item] = settle(item, proven, pages(state))
-        else:
+        if not proven:
             found[item] = reason or why_nothing(state)
+        elif item != SPEC and disputed(item, proven, listing, pages(state), homepage):
+            found[item] = "CONFLICT"
+        else:
+            found[item] = settle(item, proven, pages(state))
     return found
 
 
@@ -701,6 +745,7 @@ async def save(client: ToolClient, state: RunState, reserved: Reservation, found
             "POST",
             f"/vendors/{found.listing.vendor_id}/observations",
             payload=payload,
+            idempotency_key=uuid4(),
         )
         evidence_id = response["data"].get("evidenceId")
     except Exception as exc:
