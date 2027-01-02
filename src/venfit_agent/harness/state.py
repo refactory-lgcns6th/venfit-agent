@@ -17,7 +17,8 @@ class RunContext(
     actor_id: str | None = None
     task_run_id: str
     trace_id: str
-    agent_id: AgentId
+    # handoff is the ERP transfer workflow. Code runs it, so it has no role in AGENTS.
+    agent_id: AgentId | Literal["handoff"]
     stage: str | None = None
     channel: Literal["REQUESTER", "BUYER"] | None = None
     conversation_id: str | None = None
