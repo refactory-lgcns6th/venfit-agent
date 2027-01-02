@@ -98,6 +98,8 @@ ONLY_ELSEWHERE = re.compile(
     r"\W*(?:(?:상품|제품|상세|페이지|설명|정보|이미지)[을를]?\W*)+참[조고]"
     r"(?:\s*(?:하세요|해\s*주세요|바랍니다|바람|요망))?\W*"
 )
+# What stated() gives for a value it does not read.
+UNREAD = "?"
 # Between the name of a product and other words, as in "상품명: 볼 밸브 | 쇼핑몰".
 TITLE_ENDS = re.compile(r"[\n\t|:>]|\s[-/]\s")
 
@@ -407,8 +409,12 @@ def is_whole(text: str, start: int, end: int, name: str, parts: bool) -> bool:
     return squash(name) in map(squash, written)
 
 
-def stated(text: str, names: Sequence[str]) -> set[str]:
-    """Every value the text gives under one of the names, in any of the forms is_whole() takes."""
+def stated(text: str, names: Sequence[str], strict: bool = False) -> set[str]:
+    """Every value the text gives under one of the names, in any of the forms is_whole() takes.
+
+    UNREAD stands for a column of a table. strict also takes "구분 | 제조사 | 가온정밀" for one,
+    because it looks like the heads "모델 | 제조사 | 비고".
+    """
     wanted = set(map(squash, names))
 
     def named(words: str) -> bool:
@@ -425,17 +431,17 @@ def stated(text: str, names: Sequence[str]) -> set[str]:
         numbered = {
             i for cells, _ in rows if in_table for i, cell in enumerate(cells) if DIGIT.search(cell)
         }
-        columns = set()
         for cells, below in rows:
-            values += [cells[i] for i in columns if i < len(cells)]
             for i, (cell, after) in enumerate(zip(cells, [*cells[1:], ""], strict=True)):
                 label, _, value = cell.replace("=", ":").partition(":")
                 if value.strip():
                     values += [value] if named(label) else []
                 elif named(cell):
                     left = len(cells) - i - 1
-                    if i and not after.strip():
-                        columns.add(i)  # The last name of a row, so its values are below.
+                    if i and (left % 2 == 0 or not after.strip() or (strict and i % 2)):
+                        # Its values are below, where merged cells move them.
+                        values.append(UNREAD)
+                        continue
                     if left > 1 and (left % 2 == 0 or i + 2 in numbered):
                         # Not names and values in pairs, but one value for each model.
                         values += [value.strip() or "-" for value in cells[i + 1 :]]
@@ -559,14 +565,19 @@ def disputed(
         if is_vendors(page, listing, homepage)
         and has_product(signs := page["text"].translate(SAME_SIGN), listing)
     ]
-    values = {squash(value) for text in texts for value in stated(text, LABELS[item])}
-    if item != SUPPLY or len(values) > 1:
-        return len(values) > 1
+    strict = item == SUPPLY
+    values = {squash(value) for text in texts for value in stated(text, LABELS[item], strict)}
+    if len(values) > 1 or UNREAD in values:
+        return True
+    if item != SUPPLY:
+        return False
     vendor, told = company(listing.vendor_name), {proof.name for proof in proofs}
     for role, names in ROLES.items():
-        companies = {company(name) for text in texts for name in stated(text, names)}
+        companies = {company(name) for text in texts for name in stated(text, names, strict)}
         kinds = [value for value in values if any(squash(w) in value for w in (role, *names))]
-        if role not in told and (kinds or any(vendor in name for name in companies)):
+        if role not in told and (
+            kinds or UNREAD in companies or any(vendor in name for name in companies)
+        ):
             return True
         # A maker can sell through others, but a product has one maker.
         if role == "제조" and role in told and companies - {vendor}:

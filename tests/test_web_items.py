@@ -497,35 +497,55 @@ TABLES = [
 ]
 
 
-# One row for each model, and the item is the last column.
+# The name is the head of a column, so the values are in the rows below.
+HEADS = [
+    "모델\t압력\t{0}\nVV-200\t10\t{1}\nVV-100\t10\t{1}",
+    "모델\t압력\t{0}\t\nVV-200\t10\t{1}\t\nVV-100\t10\t{1}\t",
+    "모델\t{0}\nVV-200\t{1}\nVV-100\t{1}",
+    "모델\t{0}\t비고\nVV-200\t{1}\t-\nVV-100\t{1}\t-",
+    "모델\t{0}\t압력\t비고\nVV-200\t{1}\t10\t-\nVV-100\t{1}\t10\t-",
+    "모델\t{0}\t압력\t유체\t비고\nVV-200\t{1}\t10\t물\t-\nVV-100\t{1}\t10\t물\t-",
+    "모델\t압력\t{0}\t유체\t비고\nVV-200\t10\t{1}\t물\t-\nVV-100\t10\t{1}\t물\t-",
+    # Merged cells stand only in the first of their rows.
+    "구분\t모델\t{0}\n밸브\tVV-200\t{1}\nVV-100\t{1}",
+    "모델\t{0}\nVV-100\t나래기공\n{1}",
+]
+
+
 @pytest.mark.parametrize("one_page", [True, False])
-@pytest.mark.parametrize("end", ["", "\t"])
+@pytest.mark.parametrize("table", HEADS)
 @pytest.mark.parametrize(
-    ("item", "name", "value", "other", "saved"),
+    ("item", "row", "value", "head", "below"),
     [
-        ("소재", "재질", "SUS304L", "황동", ["SUS304L"]),
-        ("적용 분야", "용도", "반도체용", "식품용", ["반도체용"]),
-        ("공급 형태", "제조사", "가온정밀", "나래기공", ["제조"]),
+        ("소재", "소재: SUS304L", "SUS304L", "재질", "황동"),
+        ("소재", "소재: SUS304L", "SUS304L", "소재:", "SUS304L"),
+        ("적용 분야", "용도: 반도체용", "반도체용", "용도", "식품용"),
+        ("공급 형태", "제조사: 가온정밀", "가온정밀", "제조사", "나래기공"),
+        ("공급 형태", "제조사: 가온정밀", "가온정밀", "총판", "가온정밀"),
+        ("공급 형태", "제조사: 가온정밀", "가온정밀", "공급 형태", "유통"),
+        ("공급 형태", "총판: 가온정밀", "가온정밀", "제조사", "가온정밀"),
+        ("공급 형태", "공급 형태: 유통", "유통", "제조원", "가온정밀"),
     ],
 )
-def test_last_column_of_a_table_is_compared(run, item, name, value, other, saved, end, one_page):  # noqa: F811
-    row = f"{name}: {value}"
-    for below, result in (((value, value), saved), ((other, value), "CONFLICT")):
-        lines = [f"모델\t압력\t{name}", f"VV-200\t10\t{below[1]}", f"VV-100\t10\t{below[0]}"]
-        table = "\n".join(line + end for line in lines)
-        texts = [f"{row}\n\n{table}"] if one_page else [row, table]
-        pages = {
-            url: f"가온정밀 VV-100\n{text}\n"
-            for url, text in zip([URL, OTHER], texts, strict=False)
-        }
-        claim = fact(item, value, f"VV-100\n{row}")
-        assert found(run, web_evidence.ITEMS[item], pages, claim) == result
+def test_column_with_a_head_is_a_conflict(run, item, row, value, head, below, table, one_page):  # noqa: F811
+    table = table.format(head, below)
+    texts = [f"{row}\n\n{table}"] if one_page else [row, table]
+    pages = {
+        url: f"가온정밀 VV-100\n{text}\n" for url, text in zip([URL, OTHER], texts, strict=False)
+    }
+    claim = fact(item, value, f"VV-100\n{row}")
+    assert found(run, web_evidence.ITEMS[item], pages, claim) == "CONFLICT"
 
 
 @pytest.mark.parametrize(
-    "rows", ["재질\t\n압력\t10", "규격\t25A\t재질\tSUS304L\n원산지\t한국\t압력\t10"]
+    "rows",
+    [
+        "재질\t\n압력\t10",
+        "규격\t25A\t재질\tSUS304L\n원산지\t한국\t압력\t10",
+        "기본 정보\t재질\tSUS304L\n압력\t10",
+    ],
 )
-def test_name_with_its_value_beside_it_is_no_column(run, rows):  # noqa: F811
+def test_name_with_its_value_beside_it_is_no_head(run, rows):  # noqa: F811
     page = f"가온정밀 VV-100\n소재: SUS304L\n\n{rows}\n"
     claim = fact("소재", "SUS304L", "소재: SUS304L")
     assert found(run, "product_material", page, claim) == ["SUS304L"]
