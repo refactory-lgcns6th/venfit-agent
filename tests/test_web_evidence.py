@@ -537,7 +537,9 @@ def test_slow_research_keeps_what_was_proven(run, monkeypatch, limit):
     assert run(Backend(), None, model=model).results[0].reason == "LIMIT_REACHED"
 
 
-def test_one_failed_listing_does_not_stop_the_others(run):
+def test_one_failed_listing_does_not_stop_the_others(run, monkeypatch):
+    monkeypatch.setattr(client_module, "FINISH_RETRY_DELAYS", (0,))
+
     def reply(messages):
         if "나래기공" in messages[1].text:
             raise TimeoutError
@@ -552,7 +554,7 @@ def test_one_failed_listing_does_not_stop_the_others(run):
     backend.save_error["102"] = fail(503)
     first, second = run(backend, by_url(MATERIAL), NARAE, GAON).results
     assert not first.saved and second.saved
-    assert len(backend.sent("/vendors/102/observations")) == 1
+    assert len(backend.sent("/vendors/102/observations")) == 2
 
 
 def test_lost_permission_stops_the_collection(run):

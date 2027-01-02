@@ -48,7 +48,8 @@ ROLES = {
 }
 HOMEPAGE = "official_homepage"
 TOOLS = frozenset({"T-11", "T-12"})
-# Seconds. The backend gives a reserved vendor to another run after 10 minutes.
+# Seconds. The backend gives a reserved vendor to another run after 10 minutes. Saves that are sent
+# again can end later: they are still taken, but the vendor may be researched twice.
 DEADLINE = 540
 # Seconds for one listing, without the wait for a model slot.
 TIMEOUT = 180
@@ -739,12 +740,11 @@ async def save(client: ToolClient, state: RunState, reserved: Reservation, found
         payload |= {"result": "UNRESOLVED", "unresolvedReason": found.reason}
     record = start_call(state, "T-30", content=payload)
     try:
-        # Never sent again: the backend takes one result for a reserved listing.
-        response = await client.request(
+        # One key for every attempt, so a lost answer comes back instead of a second result.
+        response = await client.save(
             state.scope,
-            "POST",
             f"/vendors/{found.listing.vendor_id}/observations",
-            payload=payload,
+            payload,
             idempotency_key=uuid4(),
         )
         evidence_id = response["data"].get("evidenceId")

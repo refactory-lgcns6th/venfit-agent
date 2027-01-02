@@ -5,8 +5,10 @@ import time
 from dataclasses import replace
 from uuid import UUID
 
+import httpx
 import pytest
 
+from venfit_agent.clients import backend as client_module
 from venfit_agent.tools import web_evidence
 
 from .test_web_evidence import (
@@ -129,7 +131,8 @@ def test_waiting_items_are_told(run):  # noqa: F811
     assert run(backend, told(*FACTS), ALL).waiting == [replace(GAON, items=("supply_kind",))]
 
 
-def test_missing_or_unsaved_item_does_not_stop_the_others(run):  # noqa: F811
+def test_missing_or_unsaved_item_does_not_stop_the_others(run, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(client_module, "FINISH_RETRY_DELAYS", (0,))
     backend = Items({URL: FULL})
     backend.refused = ("product_application",)
     collected = run(backend, told(*FACTS[:2], specs=[MATERIAL]), ALL)
@@ -141,6 +144,43 @@ def test_missing_or_unsaved_item_does_not_stop_the_others(run):  # noqa: F811
     }
     assert backend.saved["supply_kind"]["unresolvedReason"] == "NO_RESULT"
     assert "metaVersion" not in backend.saved["supply_kind"]
+
+
+@pytest.mark.parametrize("lost", ["503", "timeout"])
+def test_lost_save_answer_is_asked_again_with_the_same_key(run, monkeypatch, lost):  # noqa: F811
+    monkeypatch.setattr(client_module, "FINISH_RETRY_DELAYS", (0,))
+    backend, sent = Items({URL: FULL}), {}
+    real = backend.answer
+
+    def answer_late(path, headers, body):
+        if not path.endswith("/observations"):
+            return real(path, headers, body)
+        tries = sent.setdefault(body["metaCode"], [])
+        tries.append((headers["Idempotency-Key"], body))
+        if len(tries) > 1:
+            return {"data": {"vendorMetaId": "m", "evidenceId": "first"}}
+        real(path, headers, body)  # Saved, but the answer does not arrive.
+        if lost == "timeout":
+            raise httpx.ReadTimeout("")
+        return fail(503)
+
+    backend.answer = answer_late
+    results = run(backend, told(*FACTS, specs=[MATERIAL]), ALL).results
+    assert all(result.saved and result.evidence_id == "first" for result in results)
+    assert sent.keys() == set(ITEMS)
+    assert all(len(tries) == 2 and tries[0] == tries[1] for tries in sent.values())
+    assert len({tries[0][0] for tries in sent.values()}) == len(ITEMS)
+
+
+def test_refused_save_is_not_sent_again(run):  # noqa: F811
+    backend, real = Items({URL: FULL}), Items.answer
+    backend.answer = lambda path, *rest: (
+        fail(409, "ACTION_NOT_ALLOWED")
+        if path.endswith("/observations")
+        else real(backend, path, *rest)
+    )
+    [result] = run(backend, told(*FACTS), replace(GAON, items=("supply_kind",))).results
+    assert not result.saved and len(backend.sent("/vendors/101/observations")) == 1
 
 
 def test_used_up_reservations_are_a_reason_for_every_item(run):  # noqa: F811
