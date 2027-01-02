@@ -164,7 +164,18 @@ def test_no_ranked_vendor_still_prepares_the_review(run):
     assert saved == [{"basisQuoteComparisonId": "cmp-1", "explanations": []}]
 
 
-@pytest.mark.parametrize("bad", ["3일 빠릅니다.", "최종 1순위입니다.", "첫 순위입니다.", " \n"])
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "3일 빠릅니다.",
+        "최종 1순위입니다.",
+        "첫 순위입니다.",
+        "첫 번째로 좋습니다.",
+        "일등입니다.",
+        "일위입니다.",
+        " \n",
+    ],
+)
 def test_number_or_rank_is_rewritten_once(run, bad):
     error, asked, saved = run(ROWS[1:], lambda q: FAST if "다시 쓰는 이유" in q else bad)
     assert error is None and len(asked) == 2

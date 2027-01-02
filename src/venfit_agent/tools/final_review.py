@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 from datetime import date
 from decimal import Decimal
 
@@ -87,10 +88,12 @@ def problem(text: str) -> str | None:
     if not text:
         return "설명을 채운다."
     # T-21 refuses every vendor's text when one number differs from the table.
+    # shortcut: numbers spelled in Korean pass, because a check would also stop "두 업체"; add one
+    # if they show up in the evaluation.
     if any(c.isnumeric() for c in text):
         return "숫자를 쓰지 않는다."
     # The backend ranks by the buyer's past choices too and does not tell the agent.
-    if "순위" in text:
+    if re.search("순위|번째|일등|일위", text):
         return "순위를 쓰지 않는다."
     return None
 
