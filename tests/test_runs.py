@@ -23,6 +23,7 @@ from venfit_agent.main import app
 from venfit_agent.service import verify_caller
 from venfit_agent.tools import (
     embedding,
+    followup_mail,
     item_search,
     legal_review,
     negotiation_mail,
@@ -427,6 +428,35 @@ def test_rfq_draft_names_the_vendors_when_only_some_were_stopped(tools, rfq_draf
     assert saved_vendors(tools) == [good]
     reason = f"{missing} HTTP_404, {slow} TIME_LIMIT"
     assert tools.finishes() == [{"status": "FAILED", "reason": reason}]
+
+
+@pytest.mark.parametrize(
+    ("task", "stage", "kind", "line"),
+    [
+        ("REMINDER_DRAFT", "REPLY", "REMINDER_MAIL", "- 회신 기한: 2099-01-08 18:00 (한국 시간)"),
+        ("NOTICE_DRAFT", "RFQ", "NOTICE_MAIL", "- 사유: 요청 취소"),
+    ],
+)
+def test_followup_reads_the_rfq_and_saves_one_draft(tools, monkeypatch, task, stage, kind, line):
+    model = FixedChatModel(reply=lambda _: AIMessage(content=json.dumps(MAIL)))
+    writer = "reminder_writer" if task == "REMINDER_DRAFT" else "notice_writer"
+    harness = getattr(followup_mail, writer)(model)
+    monkeypatch.setattr(runs, writer, lambda: harness)
+    vendor = RFQ["vendors"][0] | {"replyDeadline": "2099-01-08T09:00:00Z"}
+    tools.rfq = RFQ | {"vendors": [vendor]}
+    tools.compare = 200, {"data": {"draftId": ID}}
+    run = body(task=task, input=INPUTS[task])
+    with TestClient(app) as client:
+        assert post(client, run).status_code == 202
+    assert [path for path, _, _ in tools.calls] == [
+        f"/rfq-vendors/{ID}/rfq",
+        "/mail-drafts",
+        f"/runs/{run['taskRunId']}/finish",
+    ]
+    for _, headers, _ in tools.calls:
+        assert (headers["X-Agent-Id"], headers["X-Stage"]) == ("quotation", stage)
+    assert tools.calls[1][2]["kind"] == kind and line in tools.calls[1][2]["body"]
+    assert tools.finishes() == [{"status": "DONE", "reason": None}]
 
 
 def test_nego_target_proposes_for_every_vendor_then_reports_done(tools, monkeypatch):

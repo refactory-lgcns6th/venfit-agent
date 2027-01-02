@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from datetime import date, timedelta, timezone
 from decimal import Decimal
@@ -221,10 +221,17 @@ def no_draft(vendor_id: str, exc: Exception) -> Draft:
 
 
 async def draft_mails(
-    harness: ExecutionHarness, tools: ToolClient, scope: RunContext, rfqs: dict[str, dict]
+    harness: ExecutionHarness,
+    tools: ToolClient,
+    scope: RunContext,
+    rfqs: dict[str, dict],
+    kind: str = "RFQ_MAIL",
+    form: type[Input] = Rfq,
+    write: Callable[..., str] = body,
 ) -> list[Draft]:
-    """Save one draft per vendor. rfqs maps each rfqVendorId to its T-35 data."""
-    ready: dict[str, Rfq] = {}
+    """Save one draft per vendor. rfqs maps each rfqVendorId to its T-35 data, form is the part
+    of it the mail needs, and write(mail, rfq) makes the body."""
+    ready: dict[str, Input] = {}
     failed: dict[str, str] = {}
     names: set[str] = set()
     for vendor_id, data in rfqs.items():
@@ -232,7 +239,7 @@ async def draft_mails(
             case {"vendors": [{"vendorName": str(name)}]}:
                 names.add(name)
         try:
-            rfq = Rfq.model_validate(data)
+            rfq = form.model_validate(data)
         except ValidationError as exc:
             failed[vendor_id] = missing_values(exc)
             continue
@@ -254,10 +261,10 @@ async def draft_mails(
                 "POST",
                 "/mail-drafts",
                 payload={
-                    "kind": "RFQ_MAIL",
+                    "kind": kind,
                     "rfqVendorId": vendor_id,
                     "subject": flat(mail.subject),
-                    "body": body(mail, rfq),
+                    "body": write(mail, rfq),
                     "attachments": [],
                 },
             )
@@ -279,9 +286,15 @@ def raise_failed(failed: list[Draft]) -> None:
 
 
 async def draft_rfqs(
-    harness: ExecutionHarness, tools: ToolClient, scope: RunContext, vendor_ids: list[str]
+    harness: ExecutionHarness,
+    tools: ToolClient,
+    scope: RunContext,
+    vendor_ids: list[str],
+    *mail: object,
 ) -> None:
-    """Read each vendor's RFQ and save its draft. Saved drafts stay when another vendor fails."""
+    """Read each vendor's RFQ and save its draft. Saved drafts stay when another vendor fails.
+
+    mail is the kind, form and write of draft_mails for a mail other than the first RFQ."""
     vendor_ids = list(dict.fromkeys(vendor_ids))
     paths = (f"/rfq-vendors/{vendor_id}/rfq" for vendor_id in vendor_ids)
     found = await asyncio.gather(
@@ -293,5 +306,6 @@ async def draft_rfqs(
             failed.append(no_draft(vendor_id, answer))
         else:
             rfqs[vendor_id] = answer["data"]
-    failed += [d for d in await draft_mails(harness, tools, scope, rfqs) if d.status != "DONE"]
+    drafts = await draft_mails(harness, tools, scope, rfqs, *mail)
+    failed += [d for d in drafts if d.status != "DONE"]
     raise_failed(failed)

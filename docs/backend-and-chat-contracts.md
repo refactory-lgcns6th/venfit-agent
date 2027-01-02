@@ -48,12 +48,12 @@ R-01은 SSE를 열기 전에 [현재 도구 권한](agent-roles-and-boundaries.m
 
 R-05 `POST /convert`는 에이전트가 아니라 [PDF 변환 서버](../src/venfit_agent/converter.py)가 받는다. PDF 원본(`application/pdf`)을 보내면 `{markdown, scanned}`를 반환한다. 서비스 계정 토큰을 확인하고, 변환 중이면 바로 503, 읽을 수 없거나 한도를 넘은 PDF는 422로 거절하고 이유를 `error.message`에 적는다.
 
-[작업 실행 경로](../src/venfit_agent/runs.py)는 R-02를 받으면 작업이 끝나기 전에 202를 반환하고, 같은 프로세스에서 실행한 뒤 T-34로 결과를 알린다. 지금은 `VENDOR_RECOMMEND`(T-28, T-07), `RFQ_DRAFT`(T-35, T-14), `QUOTE_COMPARE`(T-17), `REINQUIRY_DRAFT`(T-35, T-14), `NEGO_TARGET`(T-17, T-29, T-18), `NEGOTIATION_DRAFT`(T-36, T-37, T-35, T-17, T-14), `LEGAL_REVIEW`(T-36, T-37, T-17, T-19, T-20)를 실행하며 나머지 작업은 422로 거절한다.
+[작업 실행 경로](../src/venfit_agent/runs.py)는 R-02를 받으면 작업이 끝나기 전에 202를 반환하고, 같은 프로세스에서 실행한 뒤 T-34로 결과를 알린다. 지금은 `VENDOR_RECOMMEND`(T-28, T-07), `RFQ_DRAFT`(T-35, T-14), `REMINDER_DRAFT`(T-35, T-14), `NOTICE_DRAFT`(T-35, T-14), `QUOTE_COMPARE`(T-17), `REINQUIRY_DRAFT`(T-35, T-14), `NEGO_TARGET`(T-17, T-29, T-18), `NEGOTIATION_DRAFT`(T-36, T-37, T-35, T-17, T-14), `LEGAL_REVIEW`(T-36, T-37, T-17, T-19, T-20)를 실행하며 나머지 작업은 422로 거절한다.
 
 - **중복:** 같은 `taskRunId`를 다시 받으면 실행 중이거나 끝난 업무를 다시 시작하지 않는다. 기록은 프로세스 메모리에만 있어 다른 파드나 재시작 뒤에는 막지 못한다.
 - **재개:** 체크포인트가 없어 실행 중이 아닌 작업의 `resume=true`는 `409 NOT_RESUMABLE`로 거절한다.
 - **종료 보고:** 성공은 `DONE`, 실패는 `FAILED`와 백엔드 오류 코드를 보낸다. 하네스가 정책·형식 위반으로 멈춘 실행은 `STOPPED`와 그 사유를 보낸다. 연결 오류와 5xx는 약 30초에 걸쳐 최대 5회 보낸다. 그래도 실패한 작업은 같은 요청이 다시 오면 처음부터 다시 실행한다. 백엔드는 202를 받지 못한 요청만 다시 보내므로, 이미 접수된 작업은 `RUNNING`으로 남을 수 있다. 서버를 종료하면 10초까지 기다리고, 끝내지 못한 작업은 `FAILED`(`SERVER_SHUTDOWN`)로 알린다.
-- **도구 헤더:** `X-Pr-Id`는 R-02의 `purchaseRequestId`, `X-Stage`는 작업 이름으로 정한다. 업체 추천은 `RECOMMEND`, 견적요청 초안은 `RFQ`, 견적 비교와 협상 목표 제안, 협상 메일 초안, 법률 검토는 `COMPARE`, 재문의 초안은 `REPLY`다.
+- **도구 헤더:** `X-Pr-Id`는 R-02의 `purchaseRequestId`, `X-Stage`는 작업 이름으로 정한다. 업체 추천은 `RECOMMEND`, 견적요청 초안과 통지 초안은 `RFQ`, 견적 비교와 협상 목표 제안, 협상 메일 초안, 법률 검토는 `COMPARE`, 재문의 초안과 독촉 초안은 `REPLY`다.
 - **업체 추천:** [추천 실행](../src/venfit_agent/tools/recommendation.py)은 아래 순서로 평가하고 T-13으로 저장한다. 1~4의 업체 조회와 규격 대조는 [후보 업체 선정](../src/venfit_agent/tools/candidates.py)에 있다.
   1. 평가 조건(T-28)을 읽고 [품목 찾기](../src/venfit_agent/tools/item_search.py)를 실행한다. 모델이 품목명(R-02의 `itemName`)을 여러 검색어로 늘리고, T-07이 찾은 상품에서 같은 품목만 고른다. 검색어는 품목명을 합쳐 7개까지 보내고, 상품은 60개씩 나눠 묻는다. 모델에는 품목명과 상품명만 보낸다.
   2. 영업 중이고 같은 품목의 상품이 있는 업체만 ERP 거래 상태(T-08)를 조회한다. 조회에 실패하거나 15초 안에 답이 없으면 그 업체만 한 번 더 조회한다.
@@ -71,6 +71,10 @@ R-05 `POST /convert`는 에이전트가 아니라 [PDF 변환 서버](../src/ven
   - `bedrock`(AWS): 서울 리전의 Titan Text Embeddings V2를 `InvokeModel`로 부른다. 글마다 한 번씩, 동시에 10개까지 부르고 일시 오류는 두 번까지 다시 시도한다. 그래도 실패하면 오류 이름을 사유로 `FAILED`가 된다.
   - 비었거나 다른 값: 가짜 벡터로 넘어가지 않고 조회 전에 `FAILED`(`LocalModelConfigError`)로 끝낸다.
 - **견적요청 초안:** [작성 코드](../src/venfit_agent/tools/rfq_mail.py)는 업체마다 견적요청을 조회해 초안을 하나씩 저장한다. 한 업체가 실패해도 나머지 초안은 저장하고, 작업은 `FAILED`와 업체별 사유로 끝낸다. 실패가 모두 같은 이유의 중단이면 `STOPPED`로 끝낸다. 메일 작성 제한 시간 110초는 업체마다 모델을 부를 차례가 온 뒤부터 센다. 모델은 동시에 3개까지 부르므로 업체가 많으면 작업 전체는 더 걸릴 수 있다. T-35는 모의 응답으로만 확인했다(refactory-lgcns6th/venfit-backend#204).
+- **독촉·통지 초안:** [작성 코드](../src/venfit_agent/tools/followup_mail.py)는 견적요청 초안과 같은 방식으로 업체마다 조회하고 저장하며, 실패와 제한 시간도 똑같이 처리한다. 모델은 제목, 인사말, 맺음말만 쓴다.
+  - **독촉(`REMINDER_DRAFT`):** 코드가 품목, 수량, 그 업체의 회신 기한을 적는다. 기한이 지났으면 모델을 부르지 않고 그 업체만 실패로 끝낸다. 독촉할 업체와 횟수는 백엔드가 정한다.
+  - **통지(`NOTICE_DRAFT`):** 코드가 품목, 수량, 담당자가 입력한 사유를 적는다. 사유는 고치지 않고 본문에 넣으며 모델에는 보내지 않는다.
+  - 모의 응답으로만 확인했다.
 - **재문의 초안:** [작성 코드](../src/venfit_agent/tools/reinquiry_mail.py)는 담당자가 고른 항목만 묻는다. 모델은 제목, 인사말, 맺음말만 쓰고 품목, 수량, 물을 항목은 코드가 적는다. 백엔드가 회신을 앞 견적과 합치지 않으므로 전체 견적서를 다시 요청한다. 모델이 110초 안에 쓰지 못하면 `STOPPED`(`TIME_LIMIT`)로 끝낸다. T-14 저장은 다시 보내지 않는다.
 - **협상 목표 제안:** [제안 코드](../src/venfit_agent/tools/negotiation_target.py)는 비교표를 한 번 조회하고, 업체마다 T-29의 범위 안에서 목표 금액을 골라 T-18로 저장한다. 모델은 금액만 고르고, 범위를 두 번 벗어나면 금액을 비운다. 범위가 없거나 최소와 최대가 같으면 모델을 부르지 않는다. 목표 납기는 `LEAD_TIME` 날짜를 옮기되 한국 날짜로 오늘까지인 값은 비운다. 모델에는 금액만 보내고 업체 이름은 보내지 않는다. 비교표가 요청의 `quoteComparisonId`와 다르면 `FAILED`(`REVIEW_VERSION_STALE`)로 끝낸다. T-18은 같은 제안에 기존 판을 돌려주므로 저장 응답이 끊기면 같은 내용을 다시 보낸다. 일부 업체의 실패와 모델 제한 시간은 견적요청 초안과 같게 처리한다. 모의 응답으로만 확인했다.
 - **협상 메일 초안:** [작성 코드](../src/venfit_agent/tools/negotiation_mail.py)는 T-36의 초안이 요청한 목표에 연결되어 있고, 그 목표가 T-37의 최신 판이면서 승인됐을 때만 쓴다. 아니면 모델을 부르지 않고 `FAILED`(`TARGET_NOT_APPROVED`)로 끝낸다. 모델은 제목, 인사말, 맺음말만 쓰고 품목, 수량, 희망 금액, 희망 납기는 코드가 적는다. 현재 견적(T-17)이 목표 금액 이하이면 희망 금액을 적지 않는다. 현재 견적을 모르거나 비교에 포함되지 않은 견적(`INCLUDED`가 아님)이면 적는다. 납기만 협의하는 메일이 가격 인하 요청으로 분류되지 않게 하기 위해서다. 다른 업체의 이름과 견적은 모델과 본문에 넣지 않는다. 제한 시간과 T-14 저장은 재문의 초안과 같게 처리한다. T-35, T-36, T-37은 모의 응답으로만 확인했다(refactory-lgcns6th/venfit-backend#204).
