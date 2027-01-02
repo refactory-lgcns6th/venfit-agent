@@ -446,7 +446,8 @@ def stated(text: str, names: Sequence[str], vendor: str = "") -> set[str]:
                     values += [value] if named(label) else []
                 elif named(cell):
                     left = len(cells) - i - 1
-                    if in_table and (start <= i or end >= left or (i and not after.strip())):
+                    head = (start <= i or end >= left) and company(after) != vendor
+                    if in_table and (head or (i and not after.strip())):
                         # Its values are below, where merged cells move them.
                         values.append(UNREAD)
                         continue

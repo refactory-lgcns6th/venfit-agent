@@ -569,6 +569,28 @@ def test_column_of_any_table_is_a_conflict(item, name, value, head, below):
         ("제조사: 가온정밀", "공급 형태\t수입", "CONFLICT"),
         # The vendor is also in another column, in a row above.
         ("총판: 가온정밀", "제조사\t비고\n다산\t가온정밀 취급\n가온정밀\t-", "CONFLICT"),
+        (
+            "총판: 가온정밀",
+            "구분\t제조사\t비고\n밸브\t다산\t가온정밀 취급\n밸브\t가온정밀",
+            "CONFLICT",
+        ),
+        (
+            "총판: 가온정밀",
+            "제조사\t비고\n밸브\t다산\t가온정밀 취급\n밸브\t가온정밀\t-",
+            "CONFLICT",
+        ),
+        ("총판: 가온정밀", "제조사\t비고\n가온정밀 (대한민국)\t-", "CONFLICT"),
+        # The vendor is beside the name and also in a row below.
+        (
+            "제조사: 가온정밀",
+            "제조국\t한국\t제조사\t가온정밀\nA/S 책임자\t가온정밀\t전화\t02-000-0000",
+            ["제조"],
+        ),
+        (
+            "제조사: 가온정밀",
+            "제조사\t(주)가온정밀\nA/S 책임자\t가온정밀\t전화\t02-000-0000",
+            ["제조"],
+        ),
     ],
 )
 def test_role_with_its_value_beside_it_is_read(run, row, table, saved):  # noqa: F811
