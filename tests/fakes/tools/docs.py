@@ -293,8 +293,10 @@ TOOLS = {
         "수집한 근거 저장",
         "찾았으면 `FOUND`와 항목 정의의 버전, 값, 출처, 발췌를 보내고, 못 찾았으면 `UNRESOLVED`와 "
         "`unresolvedReason`을 보냄. 발췌는 원문에 그대로 있어야 함. "
-        "`callNo`와 모델·사업장은 T-10에서 받은 값과 같아야 함.",
+        "`callNo`와 모델·사업장은 T-10에서 받은 값과 같아야 함. "
+        "항목마다 새 `Idempotency-Key`를 쓰고, 같은 요청을 다시 보낼 때만 같은 키를 씀.",
         {
+            "IDEMPOTENCY_CONFLICT": "같은 키로 다른 내용을 보냄",
             "EVIDENCE_REQUIRED": "`FOUND`인데 값, 출처, 발췌가 없거나 원문과 다름",
             "VALIDATION_FAILED": f"{INVALID}. `FOUND`인데 `metaVersion`이 없거나 `UNRESOLVED`인데 "
             "사유가 없을 때도 같음",

@@ -324,7 +324,15 @@ class Observation(Body):
 
 
 @router.post("/vendors/{vendorId}/observations", name="T-30")
-def observe(ctx: Context, vendor_id: Vendor, body: Observation):
+def observe(
+    ctx: Context, vendor_id: Vendor, body: Observation, idempotency_key: Annotated[UUID, Header()]
+):
+    key = str(idempotency_key)
+    request = {"run": ctx.run, "vendor": vendor_id, "body": body.model_dump(mode="json")}
+    if saved := ctx.get("observe_key", key):
+        if saved["request"] != request:
+            fail(409, "IDEMPOTENCY_CONFLICT")
+        return saved["result"]
     run_id = evaluation_id(ctx)
     if str(body.eval_run_id) != run_id or not any(
         target["vendorId"] == vendor_id
@@ -358,6 +366,7 @@ def observe(ctx: Context, vendor_id: Vendor, body: Observation):
         fail(422, "VALIDATION_FAILED")
     data.update(vendorId=vendor_id, collectionOrigin="CUSTOMER")
     ctx.put("observation", result["vendorMetaId"], data)
+    ctx.put("observe_key", key, {"request": request, "result": result})
     return result
 
 

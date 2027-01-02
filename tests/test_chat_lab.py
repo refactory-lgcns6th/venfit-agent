@@ -739,19 +739,32 @@ def test_collects_web_evidence_with_the_product_function(api):
     events = ask(api, url, COLLECT)
     assert "웹 페이지 읽기 중" in {e.get("text") for e in events}
     [_, reply] = api.get(url).json()["messages"]
+    source = "    출처: https://vendor-1.example.invalid/products/vv-100"
     assert reply["text"].splitlines() == [
         "근거 수집 1회째입니다. 남은 횟수는 2회입니다.",
         "• 가온정밀 볼 밸브 VV-100",
         "  재질: SUS304",
         "  최고 사용 압력: 1.0 MPa",
-        "  출처: https://vendor-1.example.invalid/products/vv-100",
+        source,
+        "  공급 형태: 제조",
+        source,
+        "  소재: SUS304",
+        source,
+        "  적용 분야: 식품, 공조",
+        source,
         "• 나래기공 볼 밸브 NV-20",
-        "  미확인: 찾은 값 없음",
+        "  규격 미확인: 찾은 값 없음",
+        # The vendor's page calls it a maker, but not of this product.
+        "  공급 형태 미확인: 찾은 값 없음",
+        "  소재 미확인: 찾은 값 없음",
+        "  적용 분야 미확인: 찾은 값 없음",
     ]
     log = reply["lab"]
     assert (log["intent"], log["status"]) == ("COLLECT", "DONE")
     names = [call["name"] for call in log["calls"]]
-    assert names[0] == "T-10" and names.count("T-30") == 2
+    assert names.count("T-10") == 1 and names.count("T-30") == 8
+    pages = [call for call in log["calls"] if call["name"] == "T-12"]
+    assert len(pages) == 4
     assert {call["agent_id"] for call in log["calls"] if call["name"] == "T-30"} == {"metadata"}
 
     # What was found is not researched again, and each new call uses up a reservation.
@@ -760,7 +773,7 @@ def test_collects_web_evidence_with_the_product_function(api):
     assert "2회째" in again and "가온정밀" not in again and "나래기공" in again
     ask(api, url, COLLECT)
     ask(api, url, COLLECT)
-    assert "미확인: 조사 한도 도달" in api.get(url).json()["messages"][-1]["text"]
+    assert "소재 미확인: 조사 한도 도달" in api.get(url).json()["messages"][-1]["text"]
 
 
 def test_failed_collection_shows_the_code(api):

@@ -31,6 +31,10 @@ def collect(client, key, payload=TARGETS):
     return client.post(COLLECT, headers=h, json=payload)
 
 
+def observe(client, body, h, key=None):
+    return client.post(OBSERVE, json=body, headers=h | {"Idempotency-Key": key or str(uuid4())})
+
+
 def test_candidates_are_scoped_and_search_does_not_assign_eligibility(client):
     response = client.post(
         API + "/terms/resolve", json={"text": "밸브", "limit": 1}, headers=headers("quotation")
@@ -110,15 +114,12 @@ def test_scoped_observation_checks_source_and_expiry(client):
         "snippet": found["snippet"],
         "validUntil": "2027-02-28",
     }
-    wrong = client.post(OBSERVE, json=body | {"snippet": "위조된 발췌"}, headers=h)
+    wrong = observe(client, body | {"snippet": "위조된 발췌"}, h)
     assert wrong.json()["error"]["code"] == "EVIDENCE_REQUIRED"
-    assert (
-        client.post(OBSERVE, json=body | {"metaCode": "business_status"}, headers=h).status_code
-        >= 400
-    )
-    assert client.post(OBSERVE, json=body | {"validUntil": "2020-01-01"}, headers=h).is_success
+    assert observe(client, body | {"metaCode": "business_status"}, h).status_code >= 400
+    assert observe(client, body | {"validUntil": "2020-01-01"}, h).is_success
     assert not values()
-    evidence = client.post(OBSERVE, json=body, headers=h).json()["data"]["evidenceId"]
+    evidence = observe(client, body, h).json()["data"]["evidenceId"]
     assert values()[0]["evidenceRefs"] == [evidence]
     assert values()[0]["collectionOrigin"] == "CUSTOMER"
     query["siteRef"] = "plant-2"
@@ -156,10 +157,16 @@ def test_spec_research_is_limited_to_the_reserved_product(client):
         "snippet": "재질: SUS304",
     }
     for change in ({"productModelRef": "listing_item:2"}, {"callNo": 2}):
-        assert client.post(OBSERVE, json=body | change, headers=h).status_code == 404
+        assert observe(client, body | change, h).status_code == 404
     for bad in ({"result": "UNRESOLVED", "unresolvedReason": "UNKNOWN"}, {"metaVersion": None}):
-        assert client.post(OBSERVE, json=body | bad, headers=h).status_code == 422
-    assert client.post(OBSERVE, json=body, headers=h).is_success
+        assert observe(client, body | bad, h).status_code == 422
+    key = str(uuid4())
+    saved = observe(client, body, h, key)
+    assert saved.is_success
+    assert observe(client, body, h, key).json()["data"] == saved.json()["data"]
+    changed = observe(client, body | {"snippet": "재질"}, h, key)
+    assert changed.json()["error"]["code"] == "IDEMPOTENCY_CONFLICT"
+    assert client.post(OBSERVE, json=body, headers=h).status_code == 422
 
     query = {"metaCodes": "product_spec", "productModelRef": "listing_item:1"}
     [fact] = client.get(META, params=query, headers=headers("recommendation")).json()["data"][

@@ -6,6 +6,7 @@ import re
 from contextlib import nullcontext
 from dataclasses import asdict, replace
 from functools import partial
+from itertools import groupby
 from pathlib import Path
 from time import time_ns
 from typing import Literal
@@ -38,9 +39,9 @@ from venfit_agent.orchestration import AgentGraph
 from venfit_agent.requester import ROUTES, SHARES, run_turn
 from venfit_agent.roles import AGENTS
 from venfit_agent.service import ApiError, Bearer, install_errors
-from venfit_agent.tools import negotiation_mail
+from venfit_agent.tools import negotiation_mail, web_evidence
 from venfit_agent.tools.rfq_mail import draft_mails, no_draft, writer
-from venfit_agent.tools.web_evidence import Listing, collect, researcher
+from venfit_agent.tools.web_evidence import SPEC, Listing, collect, researcher
 
 from .fakes.backend import FakeBackend, FakePermissions, FakeReservations
 from .fakes.chat import FixedChatModel
@@ -60,10 +61,12 @@ SERVICE = re.compile(r"(?:설치|수리|용역|외주)\S*(?:\s해\s?줘)?")
 LINE = re.compile(r"(?<!\d)10\s*(?:번|행)|\bline-10\b", re.IGNORECASE)
 COLLECT = re.compile(r"(?:근거|규격)\S*\s?(?:수집|찾아)")
 SPECS = ("재질", "최고 사용 압력")
+COLLECTED = (SPEC, *web_evidence.ITEMS.values())
 LISTINGS = [
-    Listing("vendor-1", "가온정밀", "볼 밸브 VV-100", "listing_item:1", SPECS),
-    Listing("vendor-2", "나래기공", "볼 밸브 NV-20", "listing_item:2", SPECS),
+    Listing("vendor-1", "가온정밀", "볼 밸브 VV-100", "listing_item:1", SPECS, COLLECTED),
+    Listing("vendor-2", "나래기공", "볼 밸브 NV-20", "listing_item:2", SPECS, COLLECTED),
 ]
+ITEM_NAMES = {SPEC: "규격"} | {code: name for name, code in web_evidence.ITEMS.items()}
 REASONS = {
     "NOT_TRIED": "조사하지 못함",
     "NO_RESULT": "찾은 값 없음",
@@ -254,22 +257,46 @@ def buyer_reply(question: str, http=False) -> AIMessage:
 
 
 def mock_research(messages) -> AIMessage:
-    """검색하고 첫 결과를 읽은 뒤, 찾을 규격 이름으로 시작하는 줄을 옮긴다."""
+    """검색에서 나온 업체의 페이지를 모두 읽고, 찾을 이름으로 시작하는 줄을 옮긴다."""
     asked, last = json.loads(messages[1].text), messages[-1]
     if not isinstance(last, ToolMessage):
-        call = {"name": "T-11", "args": {"query": f"{asked['업체']} {asked['상품']}"}}
-    elif last.name == "T-11" and (found := json.loads(last.text)["results"]):
-        call = {"name": "T-12", "args": {"url": found[0]["url"]}}
-    else:
-        url = next((c["args"].get("url") for c in messages[-2].tool_calls), None)
-        specs = [
-            {"specName": name, "value": value.strip(), "url": url, "snippet": line}
-            for line in last.text.splitlines()
-            for name, colon, value in [line.partition(":")]
-            if colon and name in asked["찾을 규격"]
+        calls = [{"name": "T-11", "args": {"query": f"{asked['업체']} {asked['상품']}"}}]
+    elif last.name == "T-11":
+        hits = json.loads(last.text)["results"]
+        calls = [
+            {"name": "T-12", "args": {"url": hit["url"]}}
+            for hit in hits
+            if asked["업체"] in hit["snippet"]
         ]
-        return AIMessage(json.dumps({"specs": specs, "ambiguous": False}, ensure_ascii=False))
-    return AIMessage(content="", tool_calls=[call | {"id": uuid4().hex}])
+    else:
+        calls = []
+    if calls:
+        return AIMessage(content="", tool_calls=[call | {"id": uuid4().hex} for call in calls])
+    urls = {
+        call["id"]: call["args"].get("url")
+        for message in messages
+        if isinstance(message, AIMessage)
+        for call in message.tool_calls
+    }
+    rows = [
+        (name, {"value": value.strip(), "url": urls[message.tool_call_id], "snippet": line})
+        for message in messages
+        if isinstance(message, ToolMessage) and message.name == "T-12"
+        for line in message.text.splitlines()
+        for name, colon, value in [line.partition(":")]
+        if colon
+    ]
+    items = {"재질": "소재", "적용 분야": "적용 분야", "제조사": "공급 형태"}
+    answer = {
+        "specs": [{"specName": n} | row for n, row in rows if n in asked.get("찾을 규격", ())],
+        "items": [
+            {"item": items[n]} | row
+            for n, row in rows
+            if items.get(n) in asked.get("찾을 항목", ())
+        ],
+        "ambiguous": False,
+    }
+    return AIMessage(json.dumps(answer, ensure_ascii=False))
 
 
 async def run_collect(execution: ChatExecution, model, backend) -> RunResult:
@@ -288,15 +315,20 @@ async def run_collect(execution: ChatExecution, model, backend) -> RunResult:
         if found.call_no
         else "새로 조사한 상품이 없습니다."
     ]
-    for result in found.results:
-        lines.append(f"• {result.listing.vendor_name} {result.listing.item_name}")
-        if evidence := result.evidence:
-            lines += [f"  {name}: {value}" for name, value in evidence.values.items()]
-            lines.append(f"  출처: {evidence.url}")
-        else:
-            lines.append(f"  미확인: {REASONS[result.reason]}")
-        if not result.saved and found.call_no:
-            lines.append("  저장되지 않음")
+    for listing, results in groupby(found.results, key=lambda result: result.listing):
+        lines.append(f"• {listing.vendor_name} {listing.item_name}")
+        for result in results:
+            name = ITEM_NAMES[result.item]
+            if not (evidence := result.evidence):
+                lines.append(f"  {name} 미확인: {REASONS[result.reason]}")
+            elif result.item == SPEC:
+                lines += [f"  {spec}: {value}" for spec, value in evidence.values.items()]
+            else:
+                lines.append(f"  {name}: {', '.join(evidence.values.values())}")
+            if evidence:
+                lines.append(f"    출처: {evidence.url}")
+            if not result.saved and found.call_no:
+                lines.append("    저장되지 않음")
     return RunResult(
         execution.scope,
         "DONE",

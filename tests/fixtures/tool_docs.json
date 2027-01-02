@@ -659,6 +659,7 @@
   "T-30_observe": {
     "agent": "metadata",
     "params": {
+      "Idempotency-Key": "22222222-2222-4222-8222-222222222222",
       "vendorId": "vendor-2"
     },
     "body": {
