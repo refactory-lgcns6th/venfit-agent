@@ -497,6 +497,40 @@ TABLES = [
 ]
 
 
+# One row for each model, and the item is the last column.
+@pytest.mark.parametrize("one_page", [True, False])
+@pytest.mark.parametrize("end", ["", "\t"])
+@pytest.mark.parametrize(
+    ("item", "name", "value", "other", "saved"),
+    [
+        ("소재", "재질", "SUS304L", "황동", ["SUS304L"]),
+        ("적용 분야", "용도", "반도체용", "식품용", ["반도체용"]),
+        ("공급 형태", "제조사", "가온정밀", "나래기공", ["제조"]),
+    ],
+)
+def test_last_column_of_a_table_is_compared(run, item, name, value, other, saved, end, one_page):  # noqa: F811
+    row = f"{name}: {value}"
+    for below, result in (((value, value), saved), ((other, value), "CONFLICT")):
+        lines = [f"모델\t압력\t{name}", f"VV-200\t10\t{below[1]}", f"VV-100\t10\t{below[0]}"]
+        table = "\n".join(line + end for line in lines)
+        texts = [f"{row}\n\n{table}"] if one_page else [row, table]
+        pages = {
+            url: f"가온정밀 VV-100\n{text}\n"
+            for url, text in zip([URL, OTHER], texts, strict=False)
+        }
+        claim = fact(item, value, f"VV-100\n{row}")
+        assert found(run, web_evidence.ITEMS[item], pages, claim) == result
+
+
+@pytest.mark.parametrize(
+    "rows", ["재질\t\n압력\t10", "규격\t25A\t재질\tSUS304L\n원산지\t한국\t압력\t10"]
+)
+def test_name_with_its_value_beside_it_is_no_column(run, rows):  # noqa: F811
+    page = f"가온정밀 VV-100\n소재: SUS304L\n\n{rows}\n"
+    claim = fact("소재", "SUS304L", "소재: SUS304L")
+    assert found(run, "product_material", page, claim) == ["SUS304L"]
+
+
 @pytest.mark.parametrize(("rows", "paired"), TABLES)
 @pytest.mark.parametrize(
     ("item", "name", "value", "saved"),
@@ -637,7 +671,15 @@ def test_spec_named_like_an_item_is_kept_apart(run):  # noqa: F811
 
 @pytest.mark.parametrize(
     "repeated",
-    ["소재\t", "소재:", "소재\n", "VV-100\t", "1, ", "소재: 상세 참조" + " " * 50_000 + "x\n"],
+    [
+        "소재\t",
+        "소재:",
+        "소재\n",
+        "VV-100\t",
+        "1, ",
+        "x\t소재\n",
+        "소재: 상세 참조" + " " * 50_000 + "x\n",
+    ],
 )
 def test_large_page_does_not_stop_the_server(repeated):
     page = {"url": URL, "storageRef": "s", "text": "가온정밀 VV-100\n소재: SUS304L\n"}

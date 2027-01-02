@@ -425,13 +425,17 @@ def stated(text: str, names: Sequence[str]) -> set[str]:
         numbered = {
             i for cells, _ in rows if in_table for i, cell in enumerate(cells) if DIGIT.search(cell)
         }
+        columns = set()
         for cells, below in rows:
+            values += [cells[i] for i in columns if i < len(cells)]
             for i, (cell, after) in enumerate(zip(cells, [*cells[1:], ""], strict=True)):
                 label, _, value = cell.replace("=", ":").partition(":")
                 if value.strip():
                     values += [value] if named(label) else []
                 elif named(cell):
                     left = len(cells) - i - 1
+                    if i and not after.strip():
+                        columns.add(i)  # The last name of a row, so its values are below.
                     if left > 1 and (left % 2 == 0 or i + 2 in numbered):
                         # Not names and values in pairs, but one value for each model.
                         values += [value.strip() or "-" for value in cells[i + 1 :]]
