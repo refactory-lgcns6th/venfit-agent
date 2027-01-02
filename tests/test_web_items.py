@@ -376,6 +376,8 @@ def test_page_must_name_the_product(run, title, item_name, saved):  # noqa: F811
         ("VV-200\n소재: 황동", "CONFLICT"),
         ("재질\t황동", "CONFLICT"),
         ("Material\n황동", "CONFLICT"),
+        ("소재(%): 황동", "CONFLICT"),
+        ("2) 재질(%)\t황동", "CONFLICT"),
         ("재질: sus304l", ["SUS304L"]),
         ("재질: SUS304L.", ["SUS304L"]),
         ("코팅 소재: 황동", ["SUS304L"]),
@@ -502,6 +504,7 @@ TABLES = [
 COLUMNS = [
     ("소재", "소재", "SUS304L", "재질", "황동"),
     ("소재", "소재", "SUS304L", "소재:", "SUS304L/PTFE"),
+    ("소재", "소재", "SUS304L", "1. 소재(%)", "황동"),
     ("적용 분야", "용도", "반도체용", "용도", "식품용"),
     ("공급 형태", "제조사", "가온정밀", "제조사", "나래기공"),
     ("공급 형태", "제조사", "가온정밀", "총판", "가온정밀"),
@@ -678,6 +681,28 @@ def test_one_quote_can_prove_both_roles(run):  # noqa: F811
     rows = "제조사: 가온정밀\n총판: 가온정밀"
     page = f"VV-100\n{rows}\n"
     assert found(run, "supply_kind", page, fact("공급 형태", "가온정밀", rows)) == ["제조", "유통"]
+
+
+def test_each_role_keeps_its_own_words(run):  # noqa: F811
+    """The model quotes only the name of the vendor, which stands in both rows."""
+    claim = fact("공급 형태", "가온정밀", "가온정밀")
+    for between, saved in (
+        ("원산지: 한국\n", ["제조", "유통"]),
+        ("배관용 밸브\n" * 200, "CONFLICT"),
+    ):
+        page = f"VV-100\n제조사: 가온정밀\n{between}총판: 가온정밀\n"
+        backend = Items({URL: page})
+        run(backend, told(claim), replace(GAON, items=("supply_kind",)))
+        body = backend.saved["supply_kind"]
+        assert (body.get("value") or body["unresolvedReason"]) == saved
+        if "value" in body:
+            assert body["snippet"] == page.removeprefix("VV-100\n").strip()
+
+
+def test_first_column_under_a_name_with_a_unit_is_not_taken(run):  # noqa: F811
+    page = "가온정밀 VV-100\n모델\tVV-200\tVV-100\n소재(%)\t면 60, 폴리 40\t면 100\n"
+    claim = fact("소재", "면 60, 폴리 40", "소재(%)\t면 60, 폴리 40\t면 100")
+    assert found(run, "product_material", page, claim) == "CONFLICT"
 
 
 @pytest.mark.parametrize(

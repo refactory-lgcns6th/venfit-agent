@@ -373,6 +373,20 @@ def has_parts(text: str, name: str) -> bool:
     return len(marks) > 1
 
 
+def labels(words: str, parts: bool = False) -> set[str]:
+    """The names a label stands for: without its number, and without its unit unless that is a part.
+
+    Any other word makes it another spec, as in "코팅 두께", "OD" or "재질(옵션)".
+    """
+    words = words.strip().rstrip(":=").rstrip()
+    written = {words, words[NUMBERING.match(words).end() :]}
+    for name in tuple(written):
+        bare, _, unit = name.removesuffix(")").rpartition("(")
+        if name.endswith(")") and find_unit(unit) and not parts:
+            written.add(bare)
+    return set(map(squash, written))
+
+
 def is_whole(text: str, start: int, end: int, name: str, parts: bool) -> bool:
     """Whether start:end is all that a line or a table cell says about the spec.
 
@@ -399,14 +413,7 @@ def is_whole(text: str, start: int, end: int, name: str, parts: bool) -> bool:
         label = text[:line].removesuffix("\n").rpartition("\n")[2]
         if "\t" in label or rest[1] == "\t":
             return False
-    # Any other word makes it another spec, as in "코팅 두께", "OD" or "재질(옵션)".
-    label = label.strip().rstrip(":=").rstrip()
-    written = {label, label[NUMBERING.match(label).end() :]}
-    for words in tuple(written):
-        bare, _, unit = words.removesuffix(")").rpartition("(")
-        if words.endswith(")") and find_unit(unit) and not parts:
-            written.add(bare)
-    return squash(name) in map(squash, written)
+    return squash(name) in labels(label, parts)
 
 
 def stated(text: str, names: Sequence[str], vendor: str = "") -> set[str]:
@@ -418,8 +425,7 @@ def stated(text: str, names: Sequence[str], vendor: str = "") -> set[str]:
     wanted = set(map(squash, names))
 
     def named(words: str) -> bool:
-        words = words.strip().rstrip(":=").rstrip()
-        return squash(words[NUMBERING.match(words).end() :]) in wanted
+        return not wanted.isdisjoint(labels(words))
 
     values = []
     lines = text.split("\n")
@@ -546,18 +552,21 @@ def check_item(
         return "페이지에 찾는 상품의 모델명이나 상품명 전체가 없다."
     if item == SUPPLY and company(fact.value) == company(listing.vendor_name):
         proofs = {role: prove(fact, text, names) for role, names in ROLES.items()}
-        roles = [role for role, proof in proofs.items() if isinstance(proof, Proof)]
-        proof = proofs[roles[0] if roles else "제조"]
-    else:
-        # After other words, the name of another item starts that item, as in "SUS304 용도 배관".
-        names = {*listing.spec_names, *sum([*LABELS.values(), *ROLES.values()], ())}
-        others = "|".join(re.escape(name) for name in names if re.search("[가-힣]", name))
-        if re.search(rf"[^\s,/·]\s+(?:{others})\s+\S", fact.value.translate(SAME_SIGN)):
-            return "value에 다른 항목이 섞여 있다. 한 줄에 여러 항목이 이어져 있으면 뺀다."
-        proof = prove(fact, text, LABELS[item])
-        roles = [r.strip() for r in re.split("[,/·]", fact.value.translate(SAME_SIGN))]
-        if item == SUPPLY and not ROLES.keys() >= set(roles):
-            return "공급 형태의 value는 제조나 유통, 또는 이 업체의 이름이어야 한다."
+        # Each role has its own words on the page, also when the model quotes only the vendor.
+        return [
+            replace(proof, name=role, value=role, item=item)
+            for role, proof in proofs.items()
+            if isinstance(proof, Proof)
+        ] or proofs["제조"]
+    # After other words, the name of another item starts that item, as in "SUS304 용도 배관".
+    names = {*listing.spec_names, *sum([*LABELS.values(), *ROLES.values()], ())}
+    others = "|".join(re.escape(name) for name in names if re.search("[가-힣]", name))
+    if re.search(rf"[^\s,/·]\s+(?:{others})\s+\S", fact.value.translate(SAME_SIGN)):
+        return "value에 다른 항목이 섞여 있다. 한 줄에 여러 항목이 이어져 있으면 뺀다."
+    proof = prove(fact, text, LABELS[item])
+    roles = [r.strip() for r in re.split("[,/·]", fact.value.translate(SAME_SIGN))]
+    if item == SUPPLY and not ROLES.keys() >= set(roles):
+        return "공급 형태의 value는 제조나 유통, 또는 이 업체의 이름이어야 한다."
     if isinstance(proof, str):
         return proof
     if item != SUPPLY:
