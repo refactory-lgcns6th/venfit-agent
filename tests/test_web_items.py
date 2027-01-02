@@ -279,6 +279,7 @@ def test_part_of_a_list_is_not_the_value(run):  # noqa: F811
                 "M10 x 30",
                 "Class-150",
                 "KSD-3507",
+                "SUS-304",
             )
             for name in (f"육각볼트 {size}", f"{size} 육각볼트")
             for title in (
