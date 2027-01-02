@@ -24,6 +24,7 @@ from venfit_agent.service import verify_caller
 from venfit_agent.tools import (
     embedding,
     item_search,
+    legal_review,
     negotiation_mail,
     negotiation_target,
     rfq_mail,
@@ -478,6 +479,85 @@ def test_negotiation_draft_reads_the_target_and_saves_one_draft(tools, monkeypat
     for _, headers, _ in tools.calls:
         assert (headers["X-Agent-Id"], headers["X-Stage"]) == ("negotiation", "COMPARE")
     assert tools.finishes() == [{"status": "DONE", "reason": None}]
+
+
+@pytest.fixture
+def legal_run(tools, monkeypatch):
+    """A LEGAL_REVIEW run for a mail that asks for a lower price. reply is the grade."""
+    text = "사유 없이 대금을 깎지 않는다."
+    clause = {"legalChunkId": "c-1", "docTitle": "가상 거래법", "docVersion": "1", "excerpt": text}
+    # The mock answers T-19 and T-20 alike.
+    tools.compare = 200, {"data": {"clauses": [clause], "requiresRiskAck": False}}
+    grade = {
+        "reviewRating": "CAUTION",
+        "reasonText": "인하 사유가 필요합니다.",
+        "revisionSuggestion": "사유를 적습니다.",
+        "missingInfo": [],
+        "refs": [{"legalChunkId": "c-1", "excerpt": text}],
+    }
+
+    def start(reply=grade, model=FixedChatModel, **draft):
+        questions = FixedChatModel(reply=lambda _: AIMessage(content='{"questions": ["쟁점"]}'))
+        grades = model(reply=lambda _: AIMessage(content=json.dumps(reply)))
+        monkeypatch.setattr(runs, "legal_questioner", lambda: legal_review.questioner(questions))
+        monkeypatch.setattr(runs, "legal_reviewer", lambda: legal_review.reviewer(grades))
+        run = body(task="LEGAL_REVIEW", input=INPUTS["LEGAL_REVIEW"])
+        mail = {
+            "kind": "NEGOTIATION_MAIL",
+            "rfqVendorId": ID,
+            "basisDraftVersionId": ID,
+            "versionNo": 1,
+            "payloadHash": "sample",
+            "priceCutRequested": True,
+            "subject": "단가 협의",
+            "body": "단가를 낮춰 주시기 바랍니다.",
+        }
+        table = f"/purchase-request-lines/{run['purchaseRequestLineId']}/comparisons"
+        tools.reads = {
+            f"/mail-drafts/{ID}": (200, mail | draft),
+            f"/rfq-vendors/{ID}/negotiation-targets": (200, {"versions": []}),
+            table: (200, {"quoteComparisonId": ID, "basisQty": "1.000", "rows": []}),
+        }
+        return run
+
+    return start
+
+
+def test_legal_review_reads_the_mail_and_amounts_then_saves_one_review(tools, legal_run):
+    run = legal_run()
+    with TestClient(app) as client:
+        assert post(client, run).status_code == 202
+    saved, finish = f"/mail-drafts/{ID}/legal-reviews", f"/runs/{run['taskRunId']}/finish"
+    assert [path for path, _, _ in tools.calls] == [*tools.reads, "/legal/search", saved, finish]
+    for _, headers, _ in tools.calls:
+        assert (headers["X-Agent-Id"], headers["X-Stage"]) == ("negotiation", "COMPARE")
+    assert tools.calls[-2][2]["reviewRating"] == "CAUTION"
+    assert tools.finishes() == [{"status": "DONE", "reason": None}]
+
+
+class SilentModel(FixedChatModel):
+    async def _agenerate(self, *args, **kwargs):
+        await asyncio.Event().wait()
+
+
+@pytest.mark.parametrize(
+    ("setup", "status", "reason"),
+    [
+        ({"versionNo": 2}, "FAILED", "VERSION_MISMATCH"),
+        ({"reply": {"reviewRating": "SAFE"}}, "STOPPED", "VALIDATION_FAILED"),
+        ({"model": SilentModel}, "STOPPED", "TIME_LIMIT"),
+    ],
+)
+def test_legal_review_reports_why_there_is_no_review(
+    tools, legal_run, monkeypatch, setup, status, reason
+):
+    if reason == "TIME_LIMIT":  # The others must not depend on how fast this computer is.
+        monkeypatch.setattr(legal_review, "TIMEOUT", 1)
+    run = legal_run(**setup)
+    with TestClient(app) as client:
+        assert post(client, run).status_code == 202
+    assert tools.finishes() == [{"status": status, "reason": reason}]
+    assert not [path for path, _, _ in tools.calls if path.endswith("/legal-reviews")]
 
 
 SPEC = {"specName": "호칭경", "value": "50", "unit": "A"}

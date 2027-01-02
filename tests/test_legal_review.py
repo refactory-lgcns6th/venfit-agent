@@ -1,10 +1,11 @@
-"""Legal review of a price-cut mail, with a fixed model and mock T-36, T-19 and T-20."""
+"""Legal review of a price-cut mail, with a fixed model and mock tools."""
 
 import asyncio
 import json
 import logging
 import time
 from decimal import Decimal
+from functools import partial
 from types import SimpleNamespace
 
 import httpx
@@ -13,6 +14,7 @@ from langchain_core.messages import AIMessage
 
 from venfit_agent.clients.backend import ToolClient
 from venfit_agent.harness import RunContext
+from venfit_agent.tools import legal_review
 from venfit_agent.tools.legal_review import (
     QUESTION_INSTRUCTIONS,
     REVIEW_INSTRUCTIONS,
@@ -38,6 +40,8 @@ SCOPE = RunContext(
 MAIL = {
     "draftId": "d-1",
     "kind": "NEGOTIATION_MAIL",
+    "rfqVendorId": "rv-1",
+    "basisDraftVersionId": "t-2",
     "versionNo": 3,
     "payloadHash": "hash-3",
     "subject": "가상볼트 단가 협의",
@@ -77,6 +81,14 @@ def ok(data):
     return httpx.Response(200, json={"data": data})
 
 
+def quote(vendor_id, amount, inclusion="INCLUDED"):
+    return {"rfqVendorId": vendor_id, "finalAmount": amount, "inclusion": inclusion}
+
+
+def comparison(*rows):
+    return {"quoteComparisonId": "cmp-1", "basisQty": "1.000", "rows": list(rows)}
+
+
 def error(status, code=None):
     return httpx.Response(status, json={"error": {"code": code}} if code else None)
 
@@ -92,9 +104,28 @@ def run(tmp_path):
         grade=lambda asked: GOOD,
         search=lambda n: [CUT, TALK],
         save=lambda n: None,
-        **amounts,
+        current=None,
+        target=None,
+        targets=None,
+        table=None,
+        model=FixedChatModel,
     ):
-        seen = SimpleNamespace(questions=[], reviews=[], searches=[], saves=[])
+        """targets and table replace the T-37 and T-17 answers made from target and current."""
+        seen = SimpleNamespace(reads=[], questions=[], reviews=[], searches=[], saves=[])
+        reads = {
+            "/mail-drafts/d-1": mail,
+            "/rfq-vendors/rv-1/negotiation-targets": targets
+            or {
+                "versions": [
+                    {
+                        "draftVersionId": "t-2",
+                        "targetAmount": None if target is None else str(target),
+                    }
+                ]
+            },
+            "/purchase-request-lines/line-10/comparisons": table
+            or comparison(quote("rv-1", None if current is None else str(current))),
+        }
 
         def answer(messages):
             system, asked = messages[0].text, json.loads(messages[1].text)
@@ -113,8 +144,10 @@ def run(tmp_path):
             assert request.headers["X-Pr-Id"] == "pr-1"
             assert request.headers["X-Pr-Line-Id"] == "line-10"
             match request.method, request.url.path.removeprefix("/tools/v1"):
-                case "GET", "/mail-drafts/d-1":
-                    return mail if isinstance(mail, httpx.Response) else ok(mail)
+                case "GET", path:
+                    seen.reads.append(path)
+                    found = reads[path]
+                    return found if isinstance(found, httpx.Response) else ok(found)
                 case "POST", "/legal/search":
                     seen.searches.append(json.loads(request.content))
                     found = search(len(seen.searches))
@@ -128,17 +161,16 @@ def run(tmp_path):
             raise AssertionError(request.url.path)
 
         tools = ToolClient("http://backend:8081/tools/v1", token, httpx.MockTransport(backend))
-        model = FixedChatModel(reply=answer)
+        fixed = model(reply=answer)
         outcome = asyncio.run(
             review_mail(
-                questioner(model),
-                reviewer(model),
+                questioner(fixed),
+                reviewer(fixed),
                 tools,
                 SCOPE,
                 draft_id="d-1",
                 version_no=3,
                 payload_hash="hash-3",
-                **amounts,
             )
         )
         return outcome, seen
@@ -163,6 +195,7 @@ def run(tmp_path):
 def test_other_mail_stops_before_the_model(run, change, reason):
     outcome, seen = run(mail=MAIL | change)
     assert outcome == Outcome(reason=reason)
+    assert seen.reads == ["/mail-drafts/d-1"]
     assert not (seen.questions or seen.reviews or seen.searches or seen.saves)
 
 
@@ -205,7 +238,7 @@ def test_review_is_saved_with_the_clauses_it_cites(run):
     ],
 )
 def test_code_fills_the_facts(run, current, target, rate, shown):
-    _, seen = run(current_amount=current, target_amount=target)
+    _, seen = run(current=current, target=target)
     facts = {
         "거래 단계": "발주 전 견적 협의",
         "인하율": rate or "모름",
@@ -218,6 +251,33 @@ def test_code_fills_the_facts(run, current, target, rate, shown):
     # T-19 embeds the facts with the question, so only known ones go, and never an amount.
     known = {"거래 단계": "발주 전 견적 협의"} | ({"인하율": rate} if rate else {})
     assert [s["facts"] for s in seen.searches] == [known]
+
+
+@pytest.mark.parametrize(
+    ("rows", "current", "rate"),
+    [
+        ([quote("rv-1", "1000000.00")], "1,000,000원", "12.5%"),
+        # Kept in the table, but not a valid quote.
+        ([quote("rv-1", "1000000.00", "HOLD")], "모름", "모름"),
+        ([], "모름", "모름"),
+    ],
+)
+def test_amounts_are_the_vendors_quote_and_the_target_of_this_mail(run, rows, current, rate):
+    versions = [
+        {"draftVersionId": "t-3", "targetAmount": "654321.00"},
+        {"draftVersionId": "t-2", "targetAmount": "875000.00"},
+    ]
+    _, seen = run(
+        targets={"versions": versions}, table=comparison(quote("rv-2", "777777.00"), *rows)
+    )
+    facts = seen.reviews[0]["거래 사실"]
+    assert (facts["현재 금액"], facts["목표 금액"], facts["인하율"]) == (
+        current,
+        "875,000원",
+        rate,
+    )
+    asked = json.dumps([seen.questions, seen.reviews], ensure_ascii=False)
+    assert "777,777" not in asked and "654,321" not in asked
 
 
 BAD = [
@@ -354,24 +414,31 @@ def fail(kind):
 
 
 @pytest.mark.parametrize(
-    ("setup", "reason"),
+    ("setup", "status", "reason"),
     [
-        ({"mail": error(404, "NOT_FOUND")}, "NOT_FOUND"),
-        ({"mail": error(502)}, "HTTP_502"),
-        ({"mail": ok({"draftId": "d-1"})}, "ValidationError"),
-        ({"search": lambda n: [CUT] if n == 1 else error(503, "SEARCH_DOWN")}, "SEARCH_DOWN"),
-        ({"search": fail(httpx.ReadTimeout)}, "ReadTimeout"),
-        ({"search": lambda n: [{"legalChunkId": "c-11"}]}, "ValidationError"),
-        ({"questions": ["", " "]}, "VALIDATION_FAILED"),
-        ({"questions": "문장"}, "VALIDATION_FAILED"),
-        ({"grade": lambda asked: "문장"}, "VALIDATION_FAILED"),
-        ({"grade": lambda asked: GOOD | {"reviewRating": "SAFE"}}, "VALIDATION_FAILED"),
-        ({"grade": fail(RuntimeError)}, "MODEL_ERROR"),
+        ({"mail": error(404, "NOT_FOUND")}, "FAILED", "NOT_FOUND"),
+        ({"mail": error(502)}, "FAILED", "HTTP_502"),
+        ({"mail": ok({"draftId": "d-1"})}, "FAILED", "ValidationError"),
+        ({"targets": error(403, "ACTION_NOT_ALLOWED")}, "FAILED", "ACTION_NOT_ALLOWED"),
+        ({"targets": error(502)}, "FAILED", "HTTP_502"),
+        ({"table": error(404, "NOT_FOUND")}, "FAILED", "NOT_FOUND"),
+        (
+            {"search": lambda n: [CUT] if n == 1 else error(503, "SEARCH_DOWN")},
+            "FAILED",
+            "SEARCH_DOWN",
+        ),
+        ({"search": fail(httpx.ReadTimeout)}, "FAILED", "ReadTimeout"),
+        ({"search": lambda n: [{"legalChunkId": "c-11"}]}, "FAILED", "ValidationError"),
+        ({"questions": ["", " "]}, "STOPPED", "VALIDATION_FAILED"),
+        ({"questions": "문장"}, "STOPPED", "VALIDATION_FAILED"),
+        ({"grade": lambda asked: "문장"}, "STOPPED", "VALIDATION_FAILED"),
+        ({"grade": lambda asked: GOOD | {"reviewRating": "SAFE"}}, "STOPPED", "VALIDATION_FAILED"),
+        ({"grade": fail(RuntimeError)}, "FAILED", "MODEL_ERROR"),
     ],
 )
-def test_failure_is_not_saved_as_undetermined(run, setup, reason):
+def test_failure_is_not_saved_as_undetermined(run, setup, status, reason):
     outcome, seen = run(**({"questions": ["첫째", "둘째"]} | setup))
-    assert outcome == Outcome(reason=reason)
+    assert outcome == Outcome(reason=reason, status=status)
     assert not seen.saves
 
 
@@ -408,9 +475,51 @@ def test_unsaved_review_is_sent_again_without_the_model(run, monkeypatch, broken
     assert outcome == Outcome(reason=reason) and len(seen.saves) == 5
 
 
+class SilentModel(FixedChatModel):
+    async def _agenerate(self, *args, **kwargs):
+        await asyncio.Event().wait()
+
+
+def test_review_that_takes_too_long_is_stopped_and_not_saved(run, monkeypatch):
+    monkeypatch.setattr(legal_review, "TIMEOUT", 0.05)
+    outcome, seen = run(model=SilentModel)
+    assert outcome == Outcome(reason="TIME_LIMIT", status="STOPPED")
+    assert not seen.saves
+
+
+@pytest.mark.parametrize("silent", [QUESTION_INSTRUCTIONS, REVIEW_INSTRUCTIONS])
+def test_one_model_call_that_takes_too_long_is_stopped_too(run, monkeypatch, silent):
+    answer = FixedChatModel._agenerate
+
+    async def answer_or_hang(model, messages, *args, **kwargs):
+        if messages[0].content == silent:
+            await asyncio.Event().wait()
+        return await answer(model, messages, *args, **kwargs)
+
+    monkeypatch.setattr(FixedChatModel, "_agenerate", answer_or_hang)
+    monkeypatch.setattr(legal_review, "CALL_TIMEOUT", 0.2)
+    # As in production, the model has the same limit as the call and the whole review a longer one.
+    outcome, seen = run(model=partial(FixedChatModel, metadata={"time_limit": 0.2}))
+    assert outcome == Outcome(reason="TIME_LIMIT", status="STOPPED")
+    assert not seen.saves
+
+
+def test_time_limit_does_not_cut_a_save(run, monkeypatch):
+    def save(n):
+        if n == 1:  # Move the clock past the limit, so the speed of this computer does not matter.
+            loop, limit = asyncio.get_running_loop(), legal_review.TIMEOUT
+            monkeypatch.setattr(loop, "time", lambda: time.monotonic() + limit)
+            return error(503)
+
+    monkeypatch.setattr("venfit_agent.clients.backend.FINISH_RETRY_DELAYS", (0.01,))
+    outcome, seen = run(save=save)
+    assert outcome == Outcome("CAUTION", requires_risk_ack=False)
+    assert len(seen.saves) == 2
+
+
 def test_mail_and_amounts_stay_out_of_logs_and_repr(run, caplog):
     caplog.set_level(logging.DEBUG)
-    amounts = {"current_amount": Decimal("1234567"), "target_amount": Decimal("1111111")}
+    amounts = {"current": Decimal("1234567"), "target": Decimal("1111111")}
     outcomes = [
         run(**amounts)[0],
         run(**amounts, grade=fail(RuntimeError))[0],

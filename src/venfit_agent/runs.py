@@ -16,7 +16,7 @@ from .harness.model import chat_model
 from .harness.state import ToolError
 from .log import current_trace
 from .service import ApiError, ErrorResponse, verify_caller
-from .tools import item_search, negotiation_mail, negotiation_target, rfq_mail
+from .tools import item_search, legal_review, negotiation_mail, negotiation_target, rfq_mail
 from .tools.embedding import embedder
 from .tools.recommendation import RecommendationFailed, Steps, recommend
 from .tools.reinquiry_mail import QUESTIONS, draft_reinquiry, writer
@@ -154,6 +154,31 @@ async def write_negotiation(run: RunRequest, tools: ToolClient, caller: dict[str
 
 
 @lru_cache
+def legal_questioner() -> ExecutionHarness:
+    return legal_review.questioner(chat_model(timeout=rfq_mail.TIMEOUT))
+
+
+@lru_cache
+def legal_reviewer() -> ExecutionHarness:
+    return legal_review.reviewer(chat_model(timeout=rfq_mail.TIMEOUT))
+
+
+async def review_legal(run: RunRequest, tools: ToolClient, caller: dict[str, str]) -> None:
+    asked = INPUTS[run.task].model_validate(run.input)
+    outcome = await legal_review.review_mail(
+        legal_questioner(),
+        legal_reviewer(),
+        tools,
+        scope_of(caller),
+        draft_id=str(asked.draftId),
+        version_no=asked.versionNo,
+        payload_hash=asked.payloadHash,
+    )
+    if outcome.reason:
+        raise DraftFailed(outcome.reason, outcome.status)
+
+
+@lru_cache
 def recommendation_steps(embedding_model: str) -> Steps:
     embed = embedder(embedding_model)
     return Steps.build(chat_model(timeout=item_search.TIMEOUT), embed)
@@ -179,6 +204,7 @@ WORK = {
     "REINQUIRY_DRAFT": ("quotation", "REPLY", write_reinquiry),
     "NEGO_TARGET": ("negotiation", "COMPARE", propose_targets),
     "NEGOTIATION_DRAFT": ("negotiation", "COMPARE", write_negotiation),
+    "LEGAL_REVIEW": ("negotiation", "COMPARE", review_legal),
 }
 
 

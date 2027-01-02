@@ -1,5 +1,6 @@
 """Review a price-cut mail against the law. The model grades, code checks every citation."""
 
+import asyncio
 import json
 import re
 from dataclasses import dataclass
@@ -11,10 +12,14 @@ from pydantic import BaseModel
 from pydantic.alias_generators import to_camel
 
 from ..clients.backend import ToolClient
-from ..harness import ExecutionHarness, RunContext
+from ..harness import ExecutionHarness, RunContext, RunResult
 from ..harness.state import ToolError
+from .negotiation_target import Comparison
+from .rfq_mail import TIMEOUT as CALL_TIMEOUT
 
 MAX_QUESTIONS = 3
+# Everything before the save. Bedrock may need about 90 seconds to prepare each of the two formats.
+TIMEOUT = 300
 UNKNOWN = "모름"
 Rating = Literal["OK", "CAUTION", "RISK", "UNDETERMINED"]
 
@@ -27,11 +32,24 @@ class MailDraft(Input):
     """The part of T-36 the review needs. An unwritten draft has version 0 and no text."""
 
     kind: str
+    rfq_vendor_id: str
+    basis_draft_version_id: str | None = None
     version_no: int
     payload_hash: str | None
     price_cut_requested: bool
     subject: str | None
     body: str | None
+
+
+class Target(Input):
+    draft_version_id: str
+    target_amount: Decimal | None = None
+
+
+class Targets(Input):
+    """The part of T-37 the review needs."""
+
+    versions: list[Target]
 
 
 class Clause(Input):
@@ -72,6 +90,8 @@ class Outcome:
     rating: Rating | None = None
     requires_risk_ack: bool | None = None
     reason: str | None = None
+    # Only meaningful with a reason.
+    status: Literal["FAILED", "STOPPED"] = "FAILED"
 
 
 QUESTION_INSTRUCTIONS = """\
@@ -199,6 +219,33 @@ def undetermined(reason: str, missing: str) -> Review:
     )
 
 
+async def amounts(
+    tools: ToolClient, scope: RunContext, draft: MailDraft
+) -> tuple[Decimal | None, Decimal | None]:
+    """The vendor's current quote and the target this mail was written from."""
+    path = f"/rfq-vendors/{draft.rfq_vendor_id}/negotiation-targets"
+    found = Targets.model_validate((await tools.request(scope, "GET", path))["data"])
+    path = f"/purchase-request-lines/{scope.purchase_request_line_id}/comparisons"
+    table = Comparison.model_validate((await tools.request(scope, "GET", path))["data"])
+    current = (
+        row.final_amount
+        for row in table.rows
+        if row.rfq_vendor_id == draft.rfq_vendor_id and row.inclusion == "INCLUDED"
+    )
+    target = (
+        version.target_amount
+        for version in found.versions
+        if version.draft_version_id == draft.basis_draft_version_id
+    )
+    return next(current, None), next(target, None)
+
+
+async def ask(harness: ExecutionHarness, scope: RunContext, question: dict) -> RunResult:
+    """The model has the same limit, but the harness would report it as MODEL_ERROR."""
+    async with asyncio.timeout(CALL_TIMEOUT):
+        return await harness.run(scope, json.dumps(question, ensure_ascii=False))
+
+
 async def review_mail(
     questioner: ExecutionHarness,
     reviewer: ExecutionHarness,
@@ -208,59 +255,63 @@ async def review_mail(
     draft_id: str,
     version_no: int,
     payload_hash: str,
-    current_amount: Decimal | None = None,
-    target_amount: Decimal | None = None,
 ) -> Outcome:
     """Save one review of this version. A failure is never saved as UNDETERMINED."""
     path = f"/mail-drafts/{draft_id}"
     try:
-        draft = MailDraft.model_validate((await tools.request(scope, "GET", path))["data"])
-        if (draft.version_no, draft.payload_hash) != (version_no, payload_hash):
-            return Outcome(reason="VERSION_MISMATCH")
-        if draft.kind != "NEGOTIATION_MAIL" or not draft.price_cut_requested:
-            return Outcome(reason="NO_PRICE_CUT_REQUEST")
+        async with reviewer.slots, asyncio.timeout(TIMEOUT):
+            draft = MailDraft.model_validate((await tools.request(scope, "GET", path))["data"])
+            if (draft.version_no, draft.payload_hash) != (version_no, payload_hash):
+                return Outcome(reason="VERSION_MISMATCH")
+            if draft.kind != "NEGOTIATION_MAIL" or not draft.price_cut_requested:
+                return Outcome(reason="NO_PRICE_CUT_REQUEST")
 
-        facts = deal_facts(current_amount, target_amount)
-        question = {"메일": {"제목": draft.subject, "본문": draft.body}, "거래 사실": facts}
-        result = await questioner.run(scope, json.dumps(question, ensure_ascii=False))
-        if result.status != "DONE":
-            return Outcome(reason=result.reason)
-        issues = [q for q in Questions.model_validate_json(result.answer).questions if q.strip()]
-        if not issues:
-            return Outcome(reason="VALIDATION_FAILED")
+            facts = deal_facts(*await amounts(tools, scope, draft))
+            question = {"메일": {"제목": draft.subject, "본문": draft.body}, "거래 사실": facts}
+            result = await ask(questioner, scope, question)
+            if result.status != "DONE":
+                return Outcome(reason=result.reason, status=result.status)
+            issues = [
+                q for q in Questions.model_validate_json(result.answer).questions if q.strip()
+            ]
+            if not issues:
+                return Outcome(reason="VALIDATION_FAILED", status="STOPPED")
 
-        # The backend embeds the facts with the question. Amounts and unknowns are left out as
-        # noise, which is an assumption not yet measured with real embeddings.
-        known = {k: facts[k] for k in ("거래 단계", "인하율") if facts[k] != UNKNOWN}
-        clauses: dict[str, Clause] = {}
-        for issue in issues[:MAX_QUESTIONS]:
-            payload = {"query": issue, "facts": known}
-            found = await tools.request(scope, "POST", "/legal/search", payload=payload)
-            for clause in Found.model_validate(found["data"]).clauses:
-                clauses[clause.legal_chunk_id] = clause
+            # The backend embeds the facts with the question. Amounts and unknowns are left out as
+            # noise, which is an assumption not yet measured with real embeddings.
+            known = {k: facts[k] for k in ("거래 단계", "인하율") if facts[k] != UNKNOWN}
+            clauses: dict[str, Clause] = {}
+            for issue in issues[:MAX_QUESTIONS]:
+                payload = {"query": issue, "facts": known}
+                found = await tools.request(scope, "POST", "/legal/search", payload=payload)
+                for clause in Found.model_validate(found["data"]).clauses:
+                    clauses[clause.legal_chunk_id] = clause
 
-        if clauses:
-            question["조문"] = [c.model_dump(by_alias=True) for c in clauses.values()]
-            for _ in range(2):
-                result = await reviewer.run(scope, json.dumps(question, ensure_ascii=False))
-                if result.status != "DONE":
-                    return Outcome(reason=result.reason)
-                review = Review.model_validate_json(result.answer)
-                wrong = problem(review, clauses)
-                if not wrong:
-                    break
-                question["다시 쓰는 이유"] = wrong
+            if clauses:
+                question["조문"] = [c.model_dump(by_alias=True) for c in clauses.values()]
+                for _ in range(2):
+                    result = await ask(reviewer, scope, question)
+                    if result.status != "DONE":
+                        return Outcome(reason=result.reason, status=result.status)
+                    review = Review.model_validate_json(result.answer)
+                    wrong = problem(review, clauses)
+                    if not wrong:
+                        break
+                    question["다시 쓰는 이유"] = wrong
+                else:
+                    review = undetermined(
+                        "검토 결과의 근거를 법령 자료에서 확인하지 못해 판단하지 않았습니다.",
+                        "검토 결과를 뒷받침하는 법령 근거",
+                    )
             else:
                 review = undetermined(
-                    "검토 결과의 근거를 법령 자료에서 확인하지 못해 판단하지 않았습니다.",
-                    "검토 결과를 뒷받침하는 법령 근거",
+                    "관련된 법령 자료를 찾지 못해 판단하지 않았습니다.",
+                    "메일의 쟁점과 관련된 법령 자료",
                 )
-        else:
-            review = undetermined(
-                "관련된 법령 자료를 찾지 못해 판단하지 않았습니다.",
-                "메일의 쟁점과 관련된 법령 자료",
-            )
+        # Outside the limit, so a saved review is never reported as stopped.
         return await save(tools, scope, path, draft, review)
+    except TimeoutError:
+        return Outcome(reason="TIME_LIMIT", status="STOPPED")
     except ToolError as exc:
         return Outcome(reason=exc.code or f"HTTP_{exc.status}")
     except Exception as exc:  # The message may hold the mail or an amount, so keep only the type.
