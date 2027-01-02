@@ -92,7 +92,12 @@ MODEL = re.compile(
     re.I,
 )
 # "상세페이지 참조" under a name only says where to look.
-ELSEWHERE = re.compile(r"참[조고](?:$|[\W하바요])")
+ELSEWHERE = re.compile(r"참[조고](?:$|[\W하해바요])")
+# Nothing but such words. "황동 (상세페이지 참조)" has a value too.
+ONLY_ELSEWHERE = re.compile(
+    r"\W*(?:(?:상품|제품|상세|페이지|설명|정보|이미지)[을를]?\W*)+참[조고]"
+    r"(?:\s*(?:하세요|해\s*주세요|바랍니다|바람|요망))?\W*"
+)
 # Between the name of a product and other words, as in "상품명: 볼 밸브 | 쇼핑몰".
 TITLE_ENDS = re.compile(r"[\n\t|:>]|\s[-/]\s")
 
@@ -433,7 +438,7 @@ def stated(text: str, names: Sequence[str]) -> set[str]:
                         break
                     values.append(below if not in_table and "\t" not in below else after)
     values = (value.strip().rstrip(".").rstrip() for value in values)
-    return {value for value in values if value and not ELSEWHERE.search(value)}
+    return {value for value in values if value and not ONLY_ELSEWHERE.fullmatch(value)}
 
 
 def has_product(text: str, listing: Listing) -> bool:
@@ -557,7 +562,7 @@ def disputed(
     for role, names in ROLES.items():
         companies = {company(name) for text in texts for name in stated(text, names)}
         kinds = [value for value in values if any(squash(w) in value for w in (role, *names))]
-        if role not in told and (kinds or vendor in companies):
+        if role not in told and (kinds or any(vendor in name for name in companies)):
             return True
         # A maker can sell through others, but a product has one maker.
         if role == "제조" and role in told and companies - {vendor}:

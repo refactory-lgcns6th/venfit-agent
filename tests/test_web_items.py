@@ -271,6 +271,7 @@ def test_listed_values_are_saved_one_by_one(run, value, saved):  # noqa: F811
         ("소재", "상세페이지 참조", "NO_RESULT"),
         ("적용 분야", "상품 상세설명 참고", "NO_RESULT"),
         ("소재", "상세페이지참조하세요", "NO_RESULT"),
+        ("소재", "상세페이지 참조해 주세요", "NO_RESULT"),
         ("소재", "(상세설명 참조)", "NO_RESULT"),
         ("소재", "참조은합금", ["참조은합금"]),
         # The same words are also part of a value.
@@ -427,7 +428,39 @@ def test_sources_with_two_values_are_a_conflict(run, other, saved):  # noqa: F81
         ("공급 형태", "총판: 가온정밀", "VV-100\n공급 형태: 유통", "가온정밀", ["유통"]),
         ("공급 형태", "총판: 가온정밀", "VV-100\n대리점: 나래기공", "가온정밀", ["유통"]),
         # Words that only point to another place are no value.
-        ("소재", "소재: SUS304L", "VV-100\n재질: 상세페이지 참조", "SUS304L", ["SUS304L"]),
+        *[
+            ("소재", "소재: SUS304L", f"VV-100\n재질: {words}", "SUS304L", ["SUS304L"])
+            for words in (
+                "상세페이지 참조",
+                "(상세 설명 참고)",
+                "상품상세참조",
+                "상세페이지를 참조해 주세요.",
+                "제품 이미지 참고 바랍니다",
+            )
+        ],
+        # A value next to such words still counts.
+        *[
+            ("소재", "소재: SUS304L", f"VV-100\n재질: {words}", "SUS304L", "CONFLICT")
+            for words in (
+                "황동 (상세페이지 참조)",
+                "황동, 상세페이지 참조",
+                "상세페이지 참조 (황동)",
+                "상세페이지 참조, 황동",
+            )
+        ],
+        (
+            "공급 형태",
+            "제조사: 가온정밀",
+            "VV-100\n제조사: 나래기공 (상세페이지 참조)",
+            "가온정밀",
+            "CONFLICT",
+        ),
+        # Other words next to the name of the vendor.
+        *[
+            ("공급 형태", f"{told}: 가온정밀", f"VV-100\n{left}: {name}", "가온정밀", "CONFLICT")
+            for told, left in (("총판", "제조사"), ("제조사", "총판"))
+            for name in ("가온정밀 (대한민국)", "(주)가온정밀/한국", "나래기공, 가온정밀")
+        ],
         # These pages are about another product.
         ("공급 형태", "제조사: 가온정밀", "VV-200\n제조사: 나래기공", "가온정밀", ["제조"]),
         ("소재", "소재: SUS304L", "VV-200\n재질: 탄소강", "SUS304L", ["SUS304L"]),
@@ -602,7 +635,10 @@ def test_spec_named_like_an_item_is_kept_apart(run):  # noqa: F811
     assert backend.saved["product_material"]["unresolvedReason"] == "NO_RESULT"
 
 
-@pytest.mark.parametrize("repeated", ["소재\t", "소재:", "소재\n", "VV-100\t", "1, "])
+@pytest.mark.parametrize(
+    "repeated",
+    ["소재\t", "소재:", "소재\n", "VV-100\t", "1, ", "소재: 상세 참조" + " " * 50_000 + "x\n"],
+)
 def test_large_page_does_not_stop_the_server(repeated):
     page = {"url": URL, "storageRef": "s", "text": "가온정밀 VV-100\n소재: SUS304L\n"}
     page["text"] += repeated * (100_000 // len(repeated)) + "\n"
