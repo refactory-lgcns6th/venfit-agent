@@ -16,7 +16,14 @@ from .harness.model import chat_model
 from .harness.state import ToolError
 from .log import current_trace
 from .service import ApiError, ErrorResponse, verify_caller
-from .tools import item_search, legal_review, negotiation_mail, negotiation_target, rfq_mail
+from .tools import (
+    followup_mail,
+    item_search,
+    legal_review,
+    negotiation_mail,
+    negotiation_target,
+    rfq_mail,
+)
 from .tools.embedding import embedder
 from .tools.recommendation import RecommendationFailed, Steps, recommend
 from .tools.reinquiry_mail import QUESTIONS, draft_reinquiry, writer
@@ -112,6 +119,30 @@ async def write_rfqs(run: RunRequest, tools: ToolClient, caller: dict[str, str])
 
 
 @lru_cache
+def reminder_writer() -> ExecutionHarness:
+    return followup_mail.reminder_writer(chat_model(timeout=rfq_mail.TIMEOUT))
+
+
+async def write_reminders(run: RunRequest, tools: ToolClient, caller: dict[str, str]) -> None:
+    vendor_ids = [str(v) for v in INPUTS[run.task].model_validate(run.input).rfqVendorIds]
+    await followup_mail.draft_reminders(reminder_writer(), tools, scope_of(caller), vendor_ids)
+
+
+@lru_cache
+def notice_writer() -> ExecutionHarness:
+    return followup_mail.notice_writer(chat_model(timeout=rfq_mail.TIMEOUT))
+
+
+async def write_notices(run: RunRequest, tools: ToolClient, caller: dict[str, str]) -> None:
+    # T-14 finds the open draft by vendor, so draftIds is not sent.
+    asked = INPUTS[run.task].model_validate(run.input)
+    vendor_ids = [str(v) for v in asked.rfqVendorIds]
+    await followup_mail.draft_notices(
+        notice_writer(), tools, scope_of(caller), vendor_ids, asked.reason
+    )
+
+
+@lru_cache
 def reinquiry_writer() -> ExecutionHarness:
     return writer(chat_model(timeout=rfq_mail.TIMEOUT))
 
@@ -200,6 +231,8 @@ async def recommend_vendors(run: RunRequest, tools: ToolClient, caller: dict[str
 WORK = {
     "VENDOR_RECOMMEND": ("recommendation", "RECOMMEND", recommend_vendors),
     "RFQ_DRAFT": ("quotation", "RFQ", write_rfqs),
+    "REMINDER_DRAFT": ("quotation", "REPLY", write_reminders),
+    "NOTICE_DRAFT": ("quotation", "RFQ", write_notices),
     "QUOTE_COMPARE": ("quotation", "COMPARE", compare_quotes),
     "REINQUIRY_DRAFT": ("quotation", "REPLY", write_reinquiry),
     "NEGO_TARGET": ("negotiation", "COMPARE", propose_targets),
