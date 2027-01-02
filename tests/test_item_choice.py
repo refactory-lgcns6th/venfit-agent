@@ -1,4 +1,4 @@
-"""초안 품목을 ERP에서 찾아 후보를 보여 주는 경로(T-02, item.choice)."""
+"""초안 품목을 ERP에서 찾아 후보와 ERP 주문 수량을 보여 주는 경로(T-02, T-27, item.choice)."""
 
 import asyncio
 import json
@@ -8,13 +8,18 @@ import pytest
 from langchain_core.messages import AIMessage
 
 from venfit_agent.clients.backend import ToolClient
+from venfit_agent.harness.middleware import MAX_TOOL_CALLS
 from venfit_agent.harness.permissions import role_permissions
 from venfit_agent.intake import (
     BUTTON,
     DRAFT_EVENT,
+    DRAFT_MOVED,
     ITEM_EVENT,
+    MORE,
+    NOT_CONVERTED,
     NOT_FOUND,
     NOT_SEARCHED,
+    PREVIEW_LIMIT,
     Intake,
     _is_written,
     change_extractor,
@@ -137,6 +142,246 @@ def test_a_failed_first_search_stops_the_next_one(run):
     backend = draft(line(1, "BT-20", requestedQty="1"), erp=refuse(503))
     _, [choice] = run(backend, TO_20)
     assert choice["result"] == "LOOKUP_FAILED" and len(backend.searches) == 1
+
+
+GASKET = erp("MAT-2", "가스켓", "φ63") | {"packageRule": {"unit": "박스", "qty": "10.000"}}
+
+
+def gasket(number="2", unit="박스", **values):
+    return line(1, "가스켓", requestedQty=f"{number}.000", requestedUom=unit, **values)
+
+
+AGAIN = {"find": [1], "text": "가스켓 다시 찾아 줘"}
+
+
+def test_the_order_quantity_is_shown_before_the_item_is_picked(run):
+    backend = draft(gasket(), erp=[GASKET])
+    result, [choice] = run(backend, **AGAIN)
+    assert "ERP 주문 수량은 20 EA입니다(요청 2박스, 1박스 = 10 EA)." in result.answer
+    assert backend.conversions == [("line-1", {"itemCode": "MAT-2"})]
+    # 미리 보여 주기만 한다. 저장은 요청자가 품목을 고를 때 백엔드가 한다.
+    assert backend.saves == [] and backend.version == 3
+    assert choice["items"] == [{k: v for k, v in GASKET.items() if k != "packageRule"}]
+    assert ("T-27", "OK") in [(call.name, call.status) for call in result.calls]
+
+
+def test_the_new_quantity_is_converted_after_it_is_saved(run):
+    backend = draft(gasket(erpItemCode="MAT-2", missingFields=[]), erp=[GASKET])
+    said = [change([1], "가스켓 3박스로", **qty("3", "박스"))]
+    result, _ = run(backend, said, text="가스켓 3박스로")
+    assert "ERP 주문 수량은 30 EA입니다(요청 3박스, 1박스 = 10 EA)." in result.answer
+
+
+def test_nothing_is_added_when_the_unit_is_already_the_order_unit(run):
+    result, _ = run(draft(gasket("20", "EA"), erp=[GASKET]), **AGAIN)
+    assert result.answer.endswith("맞는 품목을 골라 주세요.")
+    # 보여 줄 수량이 없으면 초안을 다시 읽지 않는다.
+    assert sent(result) == ["T-38", "T-02", "T-27"]
+
+
+@pytest.mark.parametrize(("number", "unit"), [("2", "통"), ("1.5", "EA")])
+def test_an_unknown_conversion_asks_for_the_order_unit(run, number, unit):
+    row = gasket(unit=unit) | {"requestedQty": number}
+    result, [choice] = run(draft(row, erp=[GASKET]), **AGAIN)
+    assert f"요청하신 수량({number}{unit})을 ERP 주문 단위(EA)로 정확히 바꾸지" in result.answer
+    assert "EA 단위까지 붙여" in result.answer and choice["result"] == "SINGLE"
+
+
+@pytest.mark.parametrize(
+    "erp_items,row",
+    [
+        ([GASKET, GASKET | {"itemCode": "MAT-3"}], gasket()),
+        ([], gasket()),
+        ([GASKET], gasket() | {"requestedQty": None}),
+        ([GASKET], gasket(unit=None)),
+    ],
+)
+def test_conversion_waits_for_one_item_and_an_amount(run, erp_items, row):
+    backend = draft(row, erp=erp_items)
+    result, _ = run(backend, **AGAIN)
+    assert backend.conversions == [] and NOT_CONVERTED not in result.answer
+
+
+@pytest.mark.parametrize("reply", [refuse(503, "ERP_UNAVAILABLE"), drop, answer("SINGLE")])
+def test_a_failed_conversion_does_not_hide_the_item(run, reply):
+    backend = draft(gasket(), erp=[GASKET])
+    backend.convert = reply
+    result, [choice] = run(backend, **AGAIN)
+    assert codes(choice) == ["MAT-2"] and result.status == "DONE"
+    assert result.answer.endswith(NOT_CONVERTED) and "EA 단위까지" not in result.answer
+
+
+@pytest.mark.parametrize("reply", [refuse(404, "NOT_FOUND"), refuse(403, "ERP_FORBIDDEN")])
+def test_nothing_found_is_shown_after_access_is_denied(run, reply):
+    """T-02로 찾은 뒤 권한을 잃으면 앞서 찾은 후보도 보내지 않는다."""
+    said = {"lines": [change([1], "가스켓 3박스로", **qty("3", "박스"))], "text": "가스켓 3박스로"}
+    for told in (AGAIN, said):
+        backend = draft(gasket(), line(2, "장갑", requestedQty="1"), erp=[GASKET])
+        backend.convert = reply
+        result, _ = run(backend, **told)
+        assert (result.status, result.reason) == ("STOPPED", "PERMISSION_DENIED")
+        assert result.answer is None and result.artifacts == ()
+    backend = Backend(erp=[GASKET])
+    backend.convert = reply
+    new = [item("가스켓", "가스켓 2박스", **qty("2", "박스"))]
+    result, _ = run(backend, new, text="가스켓 2박스", new=True)
+    assert (result.reason, result.answer, result.artifacts) == ("PERMISSION_DENIED", None, ())
+
+
+def test_a_denied_search_hides_the_items_of_other_lines(run):
+    def reply(query):
+        return refuse(404, "NOT_FOUND")(query) if query["name"] == "장갑" else one(query)
+
+    one = answer("SINGLE", SHORT)
+    result, _ = run(draft(erp=reply), find=[1, 2], text="모두 찾아 줘")
+    assert (result.reason, result.answer, result.artifacts) == ("PERMISSION_DENIED", None, ())
+
+
+def test_access_lost_at_the_last_draft_check_hides_the_items(run):
+    backend = draft(gasket(), erp=[GASKET], read_status=lambda b: 404 if b.conversions else 200)
+    result, _ = run(backend, **AGAIN)
+    assert (result.reason, result.answer, result.artifacts) == ("PERMISSION_DENIED", None, ())
+
+
+@pytest.mark.parametrize("moved", [qty("3.000", "박스"), qty("2.000", "EA"), qty("2.000", "통")])
+def test_an_amount_from_a_draft_changed_meanwhile_is_not_shown(run, moved):
+    """환산은 부를 때의 초안으로 계산하므로 앞서 읽은 수량과 한 문장에 적으면 틀린다."""
+    backend = draft(gasket(), erp=[GASKET])
+
+    def convert(request):
+        if not backend.conversions:
+            backend.lines[0] |= moved
+            backend.version += 1
+        return Backend.convert(backend, request)
+
+    backend.convert = convert
+    result, [choice] = run(backend, **AGAIN)
+    assert result.answer.endswith(DRAFT_MOVED) and codes(choice) == ["MAT-2"]
+    assert "EA" not in result.answer and "2박스" not in result.answer
+
+
+def test_an_amount_is_not_shown_when_the_draft_cannot_be_checked(run):
+    backend = draft(gasket(), erp=[GASKET], read_status=lambda b: 503 if b.conversions else 200)
+    result, [choice] = run(backend, **AGAIN)
+    assert result.answer.endswith(DRAFT_MOVED) and codes(choice) == ["MAT-2"]
+
+
+def gaskets(count):
+    row = {"requestedQty": "2.000", "requestedUom": "박스"}
+    names = {n: f"가스켓 {chr(64 + n)}" for n in range(1, count + 1)}
+    items = [GASKET | {"itemCode": f"G-{n}", "standardName": name} for n, name in names.items()]
+    return draft(*(line(n, name, **row) for n, name in names.items()), erp=items)
+
+
+def sent(result):
+    return [call.name for call in result.calls if call.name.startswith("T-")]
+
+
+def test_searches_and_conversions_share_the_calls_of_one_turn(run):
+    backend = gaskets(7)
+    result, choices = run(backend, find=list(range(1, 8)), text="모두 다시 찾아 줘")
+    # 품목을 모두 찾은 뒤 남은 횟수로 환산하고, 마지막 한 번은 초안이 그대로인지 확인한다.
+    assert sent(result) == ["T-38"] + ["T-02"] * 7 + ["T-27"] * 3 + ["T-38"]
+    assert [choice["result"] for choice in choices] == ["SINGLE"] * 7
+    assert result.answer.count("20 EA입니다") == 3 and result.answer.count(PREVIEW_LIMIT) == 4
+
+
+@pytest.mark.parametrize(
+    ("lines", "first"),
+    [
+        ([], ["T-38"]),
+        ([change([1], "가스켓 3박스로", **qty("3", "박스"))], ["T-38", "T-03", "T-38"]),
+    ],
+)
+def test_nothing_is_converted_when_searches_used_every_call(run, lines, first):
+    """저장과 초안 읽기도 같은 한도에 센다."""
+    find, text = list(range(1, 14)), "가스켓 3박스로 하고 모두 다시 찾아 줘"
+    result, choices = run(gaskets(13), lines, find=find, text=text)
+    searches = MAX_TOOL_CALLS - len(first)
+    assert sent(result) == first + ["T-02"] * searches
+    assert [c["result"] for c in choices].count("SINGLE") == searches
+    assert result.answer.count(PREVIEW_LIMIT) == searches
+    assert result.answer.count(NOT_FOUND["LIMIT"]) == 13 - searches
+
+
+def test_lines_over_the_call_limit_are_told_apart_from_no_item(run):
+    rows = [line(n, f"BT-{n}", requestedQty="2", requestedUom="박스") for n in range(1, 14)]
+    backend = draft(*rows, erp=[])
+    result, choices = run(backend, find=list(range(1, 14)), text="모두 다시 찾아 줘")
+    assert len(sent(result)) == MAX_TOOL_CALLS and len(choices) == 13
+    for choice, told in zip(choices, result.answer.splitlines(), strict=True):
+        assert (choice["result"] == "LOOKUP_FAILED") == (NOT_FOUND["LIMIT"] in told)
+    assert choices[-1]["result"] == "LOOKUP_FAILED"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "박스당 10개예요",
+        "1박스 당 10개",
+        "한 박스에 10개예요",
+        "한박스에는 10개 들어 있어요",
+        "박스마다 10개",
+        "네, 한박스당 10개예요",
+        "박스별로 10개예요",
+        "한 박스가 10개예요",
+        "1박스는 10개입니다",
+        "1박스 = 10개",
+        "박스엔 10개 들어 있어요",
+        "한 박스면 10개예요",
+        "한 박스이면 10개예요",
+        "가스켓은 박스에 10개 들어 있어요",
+        "네, 박스에 10개 들어 있어요",
+        "네 박스당 10개예요",
+        "가스켓 2박스, 박스당 10개예요",
+        "M8x20 박스당 10개예요",
+    ],
+)
+def test_the_quantity_in_a_pack_is_not_saved_as_the_total(run, text):
+    backend = draft(gasket(), erp=[GASKET])
+    result, _ = run(backend, [change([1], text, **qty("10"))], text=text)
+    assert backend.saves == [] and MORE in result.answer
+
+
+@pytest.mark.parametrize(
+    ("text", "old", "unit"),
+    [
+        ("2박스는 10EA예요", "박스", "EA"),
+        ("2박스 = 10 EA", "박스", "EA"),
+        ("2박스에 10개예요", "박스", "개"),
+        ("가스켓2박스에 10개예요", "박스", "개"),
+        ("두 박스에 10개예요", "박스", "개"),
+        ("12박스에 10개예요", "박스", "개"),
+        ("2박스면 10개예요", "박스", "개"),
+        ("열한박스는 10개예요", "박스", "개"),
+        ("2.1박스에 10개예요", "박스", "개"),
+        ("박스당 5개니 10개로", "박스", "개"),
+        ("2공장당 10개로", "장", "개"),
+        ("공구 세트는 10개로 바꿔 주세요", "세트", "개"),
+        ("가스켓은 2공장에 10개로", "박스", "개"),
+        ("가스켓 2박스에서 10박스로", "박스", "박스"),
+        ("가스켓은 현장에 10개로", "장", "개"),
+        ("가스켓은 박스에 담아서 10개로", "박스", "개"),
+        ("가스켓 수량 = 10개로", None, "개"),
+        ("가스켓 2박스는 10박스로", "박스", "박스"),
+    ],
+)
+def test_a_total_after_a_similar_word_is_still_saved(run, text, old, unit):
+    backend = draft(gasket(unit=old), erp=[GASKET])
+    run(backend, [change([1], text, **qty("10", unit))], text=text)
+    assert backend.saves[0]["lines"][0]["requestedQty"] == "10"
+
+
+def test_a_draft_with_a_unit_but_no_quantity_can_be_filled(run):
+    backend = draft(line(1, "가스켓", requestedUom="박스"), erp=[GASKET])
+    run(backend, [change([1], "10개로", **qty("10"))], text="10개로")
+    assert backend.saves[0]["lines"][0]["requestedQty"] == "10"
+
+
+def test_the_quantity_in_the_only_pack_is_the_total(run):
+    backend = draft(gasket("1"), erp=[GASKET])
+    run(backend, [change([1], "1박스는 10개예요", **qty("10"))], text="1박스는 10개예요")
+    assert backend.saves[0]["lines"][0]["requestedQty"] == "10"
 
 
 def test_a_failed_second_search_is_not_reported_as_no_item(run):
@@ -275,17 +520,21 @@ def test_the_requester_is_told_when_items_could_not_be_searched(run):
 
 
 def test_searches_do_not_hit_the_erp_all_at_once(run):
-    backend, now, most = draft(*(line(n, f"품목 {n}") for n in range(1, 13))), 0, 0
+    rows = (line(n, f"품목 {n}", requestedQty="2", requestedUom="박스") for n in range(1, 13))
+    backend, now, most = draft(*rows), 0, 0
 
     async def slow(request):
         nonlocal now, most
-        if request.url.path != "/tools/v1/erp/items":
+        if request.url.path.endswith("/draft"):
             return backend(request)
         now += 1
         most = max(most, now)
         await asyncio.sleep(0.01)
         now -= 1
-        return httpx.Response(200, json={"data": {"result": "NONE", "items": []}})
+        # 주문 수량 환산(T-27)도 백엔드가 ERP를 조회하므로 같은 제한 안에서 부른다.
+        if request.url.path.endswith("/uom-conversion"):
+            return refuse(503)(request)
+        return answer("SINGLE", SHORT)(request)
 
     slow.version = 3
     _, choices = run(slow, find=list(range(1, 13)), text="다시 찾아 줘")
