@@ -189,10 +189,17 @@ async def run(
     if real or ai_judge:
         load_dotenv(ROOT / ".env")
     version = versions(ids, prompt, local_anthropic_model().model if real else "mock")
-    report = {"versions": version, "runs": []}
+    run_id = uuid4().hex
+    report = {
+        "versions": version,
+        "runId": run_id,
+        "caseCount": len(ids),
+        "repetitions": repeat,
+        "runs": [],
+    }
     if phoenix:
         try:
-            await phoenix.start(ids, repeat, version)
+            await phoenix.start(ids, repeat, version | {"runId": run_id})
             report["experiment"] = phoenix.experiment
         except (httpx.HTTPError, ValueError, KeyError, TypeError):
             report["experiment"] = None

@@ -67,21 +67,37 @@ def local_anthropic_model(*, upper: bool = False, timeout: float = 60) -> BaseCh
     )
 
 
-def is_transient(exc: Exception) -> bool:
-    """Whether the same call may work a moment later: a busy or broken server, a lost connection."""
+def retry_wait(exc: Exception) -> float | None:
+    """Seconds the server asks to wait before the same call. 0 when it names none.
+
+    None when the call would fail again. Only a busy or broken server and a lost connection pass.
+    """
     status = getattr(exc, "status_code", None)  # Anthropic
     response = getattr(exc, "response", None)
+    headers = getattr(response, "headers", {})
     if isinstance(response, dict):  # Bedrock
-        status = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+        answer = response.get("ResponseMetadata", {})
+        status, headers = answer.get("HTTPStatusCode"), answer.get("HTTPHeaders", {})
     if isinstance(status, int):
-        return status in (408, 429) or status >= 500
+        # A 429 like a busy one, but it lasts until the month ends or the limit is raised.
+        if getattr(exc, "error_code", None) == "enforced_spend_limit_reached":
+            return None
+        again = status in (408, 429) or status >= 500
+        if headers.get("x-should-retry") in ("true", "false"):
+            again = headers["x-should-retry"] == "true"
+        try:
+            # shortcut: only seconds are read. A date leaves the usual wait.
+            wait = float(headers.get("retry-after", 0))
+        except ValueError:
+            wait = 0.0
+        return wait if again else None
     # Only a library that is already loaded can have raised it. Loading one here would take seconds.
     lost = []
     if anthropic := sys.modules.get("anthropic"):
         lost += [anthropic.APIConnectionError]
     if aws := sys.modules.get("botocore.exceptions"):
         lost += [aws.ConnectionError, aws.HTTPClientError]
-    return isinstance(exc, tuple(lost))
+    return 0.0 if isinstance(exc, tuple(lost)) else None
 
 
 def bedrock_client(*, read_timeout: float = 5, attempts: int = 3):

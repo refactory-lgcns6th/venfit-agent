@@ -177,7 +177,7 @@
             "evidenceRefs": [
               "b24303ae-73db-52b2-b7e7-f3bb28e3ced5"
             ],
-            "status": "FOUND",
+            "status": "CONFIRMED",
             "validUntil": "2027-01-31T23:59:59Z"
           }
         ]
@@ -592,8 +592,17 @@
     "response": {
       "data": {
         "evalRunId": "f7e6c065-c8af-581c-b035-dbd11f329815",
-        "callNo": 1,
-        "callsRemaining": 2
+        "callsRemaining": 2,
+        "targets": [
+          {
+            "vendorId": "vendor-2",
+            "metaCodes": [
+              "QUALITY_CERT"
+            ]
+          }
+        ],
+        "waitingTargets": [],
+        "callNo": 1
       },
       "meta": {
         "asOf": "2026-12-23T01:00:00Z",
@@ -634,10 +643,10 @@
     },
     "response": {
       "data": {
-        "storageRef": "synthetic/vendor-2",
-        "text": "<data>나래기공 밸브 품질 인증 ISO 9001</data>",
+        "storageRef": "synthetic/vendor-2.example.invalid/cert",
+        "text": "<data>\n나래기공 밸브 품질 인증 ISO 9001\n</data>",
         "fetchedAt": "2026-12-23T01:00:00Z",
-        "trustLevel": "SYNTHETIC"
+        "trustLevel": "UNTRUSTED"
       },
       "meta": {
         "asOf": "2026-12-23T01:00:00Z",
@@ -654,7 +663,9 @@
     },
     "body": {
       "evalRunId": "f7e6c065-c8af-581c-b035-dbd11f329815",
+      "callNo": 1,
       "metaCode": "QUALITY_CERT",
+      "metaVersion": 1,
       "validUntil": "2027-06-30",
       "result": "FOUND",
       "value": "ISO 9001",

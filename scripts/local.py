@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import json
 import os
 import subprocess
 import sys
@@ -81,6 +82,11 @@ def main():
     exp.add_argument("--real", action="store_true", help="Paid Anthropic model")
     exp.add_argument("--judge", action="store_true", help="Paid AI grading")
     exp.add_argument("--prompt", type=Path, help="Custom system prompt for paid model")
+    export = commands.add_parser("export", help="비식별 실험 결과를 JSON으로 출력")
+    source = export.add_mutually_exclusive_group(required=True)
+    source.add_argument("--report", type=Path, help="eval 또는 turns 로컬 보고서")
+    source.add_argument("--experiment", help="로컬 Phoenix 실험 ID")
+    export.add_argument("--offline", action="store_true", help="로컬 보고서만 사용")
     intents = commands.add_parser("intents", help="Score requester intent classification")
     intents.add_argument("--real", action="store_true", help="Paid Anthropic model")
     scopes = commands.add_parser("scopes", help="Score splitting goods from excluded services")
@@ -97,6 +103,43 @@ def main():
     rev.add_argument("verdict", choices=["pass", "fail"])
     rev.add_argument("reason")
     args = parser.parse_args()
+    if args.cmd == "export":
+        import httpx
+
+        from tests.fakes.phoenix import Phoenix
+        from tests.result_export import MissingPlanError
+        from tests.result_export import export as read_results
+
+        if args.offline and args.experiment:
+            parser.error("--offline은 --report와 함께 사용하세요.")
+        if args.report and (
+            args.report.resolve().parent != REPORTS.resolve() or args.report.suffix != ".json"
+        ):
+            parser.error("evals/reports 아래의 실험 보고서를 지정하세요.")
+        try:
+            data = json.loads(args.report.read_text(encoding="utf-8")) if args.report else None
+            output = asyncio.run(
+                read_results(
+                    report=data,
+                    experiment=args.experiment,
+                    phoenix=None if args.offline else Phoenix(),
+                )
+            )
+        except MissingPlanError:
+            parser.error(
+                "예정 사례 수와 반복 횟수를 확인할 수 없습니다. 원래 Phoenix 실험에 연결해 "
+                "--offline 없이 다시 추출하세요."
+            )
+        except httpx.HTTPError:
+            parser.error(
+                "Phoenix 조회 실패. 로컬 보고서만 확인하려면 --report와 --offline을 사용하세요."
+            )
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
+            parser.error(
+                "실험 형식, 버전, Trace ID와 회차별 판정을 확인하세요. 결과를 내보내지 않았습니다."
+            )
+        print(json.dumps(output, allow_nan=False))
+        return
     if args.cmd == "eval" and args.offline and (args.real or args.judge):
         parser.error("--offline에서는 유료 모델과 AI 채점을 실행할 수 없습니다.")
     if args.cmd == "serve":

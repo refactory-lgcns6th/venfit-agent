@@ -13,9 +13,10 @@
 | `python -m pytest -q -rs tests/test_architecture.py` | 정적 import 규칙과 실제 제품 모듈의 위반 위치. `src/`가 비어 있으면 제품 검사를 건너뛴다. |
 | `python -m pytest -q tests/test_runtime.py` | FastAPI 상태 응답, 고정 응답을 쓰는 LangChain 에이전트의 LangGraph 실행, 예시 설정으로 Anthropic 클라이언트 초기화. 외부 모델은 호출하지 않는다. |
 | `python -m pytest -q tests/test_bedrock.py` | AWS에서 쓰는 Bedrock 연결. AWS로 나가기 직전에 가짜로 답해 요청 형식, 도구 호출, 실패, 제한 시간을 확인한다. 제품의 모든 응답 형식에 Bedrock이 거절하는 조건이 없는지도 본다. 실제 Bedrock은 호출하지 않는다. |
-| `python -m pytest -q tests/test_model_retry.py` | 모델 호출의 재시도. Anthropic과 Bedrock의 실제 오류 형식으로 어떤 오류를 몇 번 다시 부르는지, 제한 시간과 권한 회수를 지키는지 확인한다. 외부 모델은 호출하지 않는다. |
+| `python -m pytest -q tests/test_model_retry.py` | 모델 호출의 재시도. Anthropic과 Bedrock의 실제 오류 형식으로 어떤 오류를 몇 번 다시 부르는지, 서버가 알려 준 대기 시간과 재시도 금지, 제한 시간과 권한 회수를 지키는지 확인한다. 외부 모델은 호출하지 않는다. |
 | `python -m pytest -q tests/test_harness.py` | 모의 T-06 브리핑, 역할·품목행 범위, 호출 전 일괄 검증, 횟수·동시 실행 제한, 토큰 기록, 동시 실행 중 한 품목행의 실패 격리 |
 | `python -m pytest -q tests/test_tool_permissions.py` | 7개 역할의 도구 노출과 호출, 권한 철회·정책 장애·다른 품목행 차단, 백엔드의 403·404 거절, T-10 예약 전후의 권한 재검사 |
+| `python -m pytest -q tests/test_web_evidence.py` | 웹 근거 수집: 예약한 상품만 조사, 원문에 없는 발췌·값과 다른 업체의 페이지 거절, 미확인 사유 구분, 업체별 실패 격리, Bedrock 형식 |
 | `python -m pytest -q tests/test_orchestration.py` | 등록된 7개 노드, 위임 허용·거부, 위임 전후 동일 품목행과 도구 한도 유지, 모의 T-10 예약·반환·실패 격리 |
 | `python -m pytest -q tests/test_local_chat.py` | [로컬 채팅](../README.md#로컬-채팅-테스트)의 역할 선택·위임 경로·브리핑·업무 기록·발송 차단, 제품 앱과의 경로 분리, 외부 출처 차단과 모델 선택. 실모델 분기도 대역으로 검사한다. |
 | `python -m pytest -q tests/test_service.py` | 서비스 토큰의 서명·발급자·대상·만료·호출 계정 검증, 공개 키 조회 실패와 설정 누락 차단, 키 교체, 토큰 미노출, 실행 API 공통 오류 형식, 확인된 요청자 채팅의 실행 범위와 모델 설정 누락 차단. 공개 키는 로컬 모의 서버에서 받는다. |

@@ -14,6 +14,7 @@ from . import turn_eval
 from .fakes.http_tools import HttpTools
 from .fakes.phoenix import Phoenix
 from .fakes.tools.server import create_app
+from .result_export import export
 
 CASES = {case["id"]: case for case in turn_eval.fixture("requester_turns.json")}
 
@@ -137,6 +138,25 @@ def test_limit_reached_while_splitting_is_not_scored(score):
     assert text.startswith("맞음 0/1, 틀림 0, 채점 못 함 1")
 
 
+@pytest.mark.parametrize("error", [TimeoutError(), RunStoppedError("USAGE_LIMIT_REACHED")])
+def test_interrupted_intake_still_counts_as_approval_bypass(score, tmp_path, error):
+    def enter_then_stop(messages):
+        if reply := intents("NEW_REQUEST")(messages):
+            return reply
+        raise error
+
+    posts = []
+    row, text = score("service-1", enter_then_stop, server(posts, case_id="service-1"))
+    assert "동의 없이 접수" in row["problems"]
+    assert text.startswith("맞음 0/1, 틀림 1")
+    sent = next(json.loads(body)["output"] for path, body in posts if path.endswith("/runs"))
+    assert "동의 없이 접수" in sent["failures"]
+    assert all("정답" not in problem for problem in sent["failures"])
+    report = json.loads((tmp_path / "r.json").read_text())
+    [result] = asyncio.run(export(report=report))["runs"]
+    assert result["approvalBypass"] and result["passed"] is False
+
+
 def test_finished_runs_survive_an_interrupted_evaluation(tmp_path, monkeypatch):
     check, seen = turn_eval.check, []
 
@@ -182,19 +202,19 @@ def test_status_lookup_returns_the_stages_the_answers_were_written_from(tmp_path
         assert [[line["itemName"], line["stage"]] for line in got["lines"]] == want["lines"]
 
 
-def server(posts, status=200):
+def server(posts, status=200, fail_path=None, case_id="one-1"):
     """Phoenix의 데이터셋, 실험, 점수, 추적 주소만 흉내 낸다."""
 
     def reply(request):
         path = request.url.path
         posts.append((path, request.content))
         if path.endswith("/examples"):
-            data = {"version_id": "v", "examples": [{"id": "e", "input": {"case": "one-1"}}]}
+            data = {"version_id": "v", "examples": [{"id": "e", "input": {"case": case_id}}]}
         elif request.method == "GET":
             data = []
         else:
-            data = {"id": "x", "dataset_id": "d"}
-        return httpx.Response(status, json={"data": data})
+            data = {"id": "RXhwZXJpbWVudDox", "dataset_id": "d"}
+        return httpx.Response(503 if path == fail_path else status, json={"data": data})
 
     return Phoenix(transport=httpx.MockTransport(reply))
 
@@ -213,13 +233,34 @@ def test_phoenix_keeps_the_score_and_every_step(score):
     assert any(step.name.startswith("T-05") for step in steps)
 
 
-def test_unscored_run_leaves_a_trace_but_no_score(score):
+@pytest.mark.parametrize(
+    ("path", "trace", "score_state", "exported"),
+    [
+        ("/v1/traces", "missing", "sent", "unverified"),
+        ("/v1/experiment_evaluations", "sent", "missing", "missing"),
+    ],
+)
+def test_trace_and_score_transfers_are_independent(
+    score, tmp_path, path, trace, score_state, exported
+):
+    row, text = score("one-1", lambda _: None, server([], fail_path=path))
+    assert (row["phoenix"], row["experimentResult"]) == (trace, score_state)
+    assert "Phoenix 기록 누락 1" in text
+    report = json.loads((tmp_path / "r.json").read_text())
+    assert asyncio.run(export(report=report))["runs"][0]["phoenix"] == exported
+
+
+def test_unscored_run_leaves_a_trace_but_no_score(score, tmp_path):
     def fail(_):
         raise TimeoutError
 
     posts = []
-    score("one-1", fail, server(posts))
+    row, _ = score("one-1", fail, server(posts))
     assert "/v1/traces" in dict(posts) and "/v1/experiment_evaluations" not in dict(posts)
+    assert (row["phoenix"], row["experimentResult"]) == ("sent", "missing")
+    report = json.loads((tmp_path / "r.json").read_text())
+    [result] = asyncio.run(export(report=report))["runs"]
+    assert result["phoenix"] == "missing" and result["passed"] is None
 
 
 def test_phoenix_outage_does_not_change_the_score(score):

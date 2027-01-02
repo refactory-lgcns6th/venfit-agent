@@ -52,6 +52,7 @@ class Converse:
 
     def __init__(self, reply):
         self.reply, self.urls, self.sent = reply, [], []
+        self.error_headers = {}
 
     def attach(self, client):
         client.meta.events.register("before-send.bedrock-runtime", self.answer)
@@ -70,6 +71,7 @@ class Converse:
             status = reply
             names = {400: "ValidationException", 403: "AccessDeniedException"}
             headers["x-amzn-ErrorType"] = names.get(status, "ThrottlingException")
+            headers |= self.error_headers
             answer = {"message": f"refused {request.body}"}
         else:
             stop = "tool_use" if "toolUse" in reply[-1] else "end_turn"

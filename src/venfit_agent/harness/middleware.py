@@ -8,7 +8,7 @@ from langchain.agents.structured_output import StructuredOutputValidationError
 from langchain.messages import AIMessage, ToolMessage
 from langchain.tools import BaseTool
 
-from .model import is_transient
+from .model import retry_wait
 from .permissions import PermissionDeniedError, RunStoppedError, ToolPolicy
 from .progress import start_call
 from .state import RunState, ToolArtifact, ToolError
@@ -27,7 +27,11 @@ class CallError(Exception):
 
 
 class TransientError(CallError):
-    """The model was busy or cut off, so the same call may work a moment later."""
+    """The model was busy or cut off, so the same call may work after this many seconds or more."""
+
+    def __init__(self, code: str, wait: float):
+        super().__init__(code)
+        self.wait = wait
 
 
 def validate_batch(state: RunState, message: AIMessage, tools: dict[str, BaseTool]) -> None:
@@ -69,10 +73,11 @@ class ExecutionMiddleware(AgentMiddleware):
             for delay in (*RETRY_DELAYS, None):
                 try:
                     return await self._call_model(request, handler, ends)
-                except TransientError:
+                except TransientError as exc:
                     if delay is None:
                         raise
-                    delay *= uniform(1, 1.5)  # Calls that failed together do not return together.
+                    # Calls that failed together do not return together.
+                    delay = max(delay * uniform(1, 1.5), exc.wait)
                     if clock() + delay >= ends:
                         raise
                     await asyncio.sleep(delay)
@@ -111,8 +116,10 @@ class ExecutionMiddleware(AgentMiddleware):
                 },
             )
             record("ERROR")
-            error = TransientError if is_transient(exc) else CallError
-            raise error("MODEL_ERROR") from None
+            wait = retry_wait(exc)
+            if wait is None:
+                raise CallError("MODEL_ERROR") from None
+            raise TransientError("MODEL_ERROR", wait) from None
 
         message = response.result[-1] if response.result else None
         if not isinstance(message, AIMessage):
